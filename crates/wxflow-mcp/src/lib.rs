@@ -113,7 +113,7 @@ pub async fn start(
     token: String,
 ) -> Result<(SocketAddr, oneshot::Sender<()>), Box<dyn std::error::Error + Send + Sync>> {
     let config = StreamableHttpServerConfig::default()
-        .with_legacy_session_mode(true)
+        .with_legacy_session_mode(false)
         .with_json_response(true);
 
     let service = StreamableHttpService::new(
