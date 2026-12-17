@@ -1,6 +1,7 @@
 [workspace]
 members = [
   "crates/wxflow-core",
+  "crates/wxflow-mcp",
   "src-tauri",
 ]
 resolver = "2"
