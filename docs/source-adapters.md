@@ -36,8 +36,13 @@ All paginated operations return `items`, an opaque `next_cursor`, and
 
 - Upsert by the unique provider identity within the local account.
 - Message uniqueness is scoped to a conversation and provider message ID.
-- A page is committed together with its next cursor in one database
+- A message page is committed together with its next cursor in one database
   transaction. Do not advance a checkpoint before its page is durable.
+- Local account, contact, and conversation IDs are independent of provider IDs.
+  Sender references are resolved through the local account mapping; unknown
+  senders remain nullable rather than being guessed.
+- Message direction is stored independently from message type. Re-reading a
+  page updates the existing provider message record without creating a duplicate.
 - Re-reading a page must be idempotent.
 - Preserve source timestamps and raw metadata for later reprocessing.
 - A missing record in a later provider response is not proof that it should be
