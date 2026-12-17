@@ -18,6 +18,7 @@ type McpConnectionInfo = {
 export default function App() {
   const [status, setStatus] = useState<ServiceStatus | null>(null);
   const [connection, setConnection] = useState<McpConnectionInfo | null>(null);
+  const [tokenVisible, setTokenVisible] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
@@ -99,7 +100,10 @@ export default function App() {
           </div>
           <div className="connection-field token-field">
             <span>访问 Token</span>
-            <code>{connection.token}</code>
+            <code>{tokenVisible ? connection.token : "••••••••••••••••"}</code>
+            <button type="button" onClick={() => setTokenVisible((visible) => !visible)} aria-label={tokenVisible ? "隐藏 Token" : "显示 Token"}>
+              {tokenVisible ? "隐藏 Token" : "显示 Token"}
+            </button>
             <button type="button" onClick={copyToken}>复制 Token</button>
           </div>
           <p className="connection-note">
