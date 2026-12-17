@@ -96,7 +96,7 @@ footer { padding: 32px 0 0; color: #637187; text-align: center; font-size: 11px;
   font-size: 12px;
   line-height: 1.7;
 }
-.token-field { grid-template-columns: 92px minmax(0, 1fr) auto; }
+.token-field { grid-template-columns: 92px minmax(0, 1fr) auto auto; }
 .token-field button {
   padding: 8px 12px;
   border: 1px solid #315d5a;
