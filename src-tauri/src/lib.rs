@@ -6,7 +6,7 @@ use std::{
     sync::Mutex,
 };
 
-use tauri::{Manager, path::BaseDirectory};
+use tauri::Manager;
 use tokio::sync::oneshot;
 
 pub struct RuntimeState {
@@ -28,7 +28,12 @@ impl RuntimeState {
 fn load_or_create_token(app_data_dir: &PathBuf) -> Result<String, Box<dyn std::error::Error>> {
     let token_path = app_data_dir.join("mcp.token");
     if token_path.exists() {
-        return Ok(fs::read_to_string(token_path)?.trim().to_string());
+        let token = fs::read_to_string(token_path)?;
+        let token = token.trim();
+        if token.len() >= 32 {
+            return Ok(token.to_string());
+        }
+        return Err("existing MCP token is invalid; remove mcp.token to regenerate it".into());
     }
 
     let token = uuid::Uuid::new_v4().to_string() + &uuid::Uuid::new_v4().simple().to_string();
@@ -65,7 +70,7 @@ pub fn run() {
             )?;
 
             app.manage(RuntimeState {
-                database_ready: database.ping().await.is_ok(),
+                database_ready: true,
                 endpoint: format!("http://{address}/mcp"),
                 token,
                 shutdown: Mutex::new(Some(shutdown)),
@@ -76,9 +81,9 @@ pub fn run() {
         .build(tauri::generate_context!())
         .expect("error while building wxflow desktop application");
 
-    app.run(|_handle, event| {
+    app.run(|handle, event| {
         if let tauri::RunEvent::Exit = event {
-            if let Some(state) = _handle.try_state::<RuntimeState>() {
+            if let Some(state) = handle.try_state::<RuntimeState>() {
                 if let Ok(mut guard) = state.shutdown.lock() {
                     if let Some(shutdown) = guard.take() {
                         let _ = shutdown.send(());
