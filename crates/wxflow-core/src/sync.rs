@@ -122,6 +122,13 @@ impl SyncStore {
         .await?;
 
         for message in &page.items {
+            if message.source_conversation_id != source_conversation_id {
+                return Err(sqlx::Error::Protocol(format!(
+                    "message {} belongs to a different source conversation",
+                    message.source_message_id
+                )));
+            }
+
             let sender_contact_id: Option<String> = match message.sender_source_contact_id.as_deref() {
                 Some(source_id) => sqlx::query_scalar(
                     "SELECT id FROM contact WHERE account_id = ? AND source_contact_id = ?",
