@@ -1,0 +1,196 @@
+use serde_json::Value;
+use sqlx::{sqlite::SqliteRow, Row, SqlitePool};
+use uuid::Uuid;
+
+use crate::source::{
+    MessageDirection, SourceAccount, SourceContact, SourceConversation, SourcePage, SourceMessage,
+};
+
+#[derive(Debug, Clone)]
+pub struct SyncStore {
+    pool: SqlitePool,
+}
+
+impl SyncStore {
+    pub fn new(pool: SqlitePool) -> Self {
+        Self { pool }
+    }
+
+    pub async fn upsert_account(
+        &self,
+        source_type: &str,
+        account: &SourceAccount,
+    ) -> Result<String, sqlx::Error> {
+        let id = Uuid::new_v4().to_string();
+        let row: SqliteRow = sqlx::query(
+            "INSERT INTO source_account (id, source_type, source_account_id, display_name, status)
+             VALUES (?, ?, ?, ?, ?)
+             ON CONFLICT (source_type, source_account_id) DO UPDATE SET
+               display_name = excluded.display_name,
+               status = excluded.status,
+               updated_at = CURRENT_TIMESTAMP
+             RETURNING id",
+        )
+        .bind(id)
+        .bind(source_type)
+        .bind(&account.source_account_id)
+        .bind(&account.display_name)
+        .bind(&account.status)
+        .fetch_one(&self.pool)
+        .await?;
+        row.try_get("id")
+    }
+
+    pub async fn upsert_contacts(
+        &self,
+        local_account_id: &str,
+        contacts: &[SourceContact],
+    ) -> Result<u64, sqlx::Error> {
+        let mut tx = self.pool.begin().await?;
+        for contact in contacts {
+            sqlx::query(
+                "INSERT INTO contact
+                   (id, account_id, source_contact_id, display_name, remark, contact_type,
+                    first_seen_at, last_seen_at)
+                 VALUES (?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
+                 ON CONFLICT (account_id, source_contact_id) DO UPDATE SET
+                   display_name = excluded.display_name,
+                   remark = excluded.remark,
+                   contact_type = excluded.contact_type,
+                   last_seen_at = CURRENT_TIMESTAMP,
+                   updated_at = CURRENT_TIMESTAMP",
+            )
+            .bind(Uuid::new_v4().to_string())
+            .bind(local_account_id)
+            .bind(&contact.source_contact_id)
+            .bind(&contact.display_name)
+            .bind(&contact.remark)
+            .bind(&contact.contact_type)
+            .execute(&mut *tx)
+            .await?;
+        }
+        tx.commit().await?;
+        Ok(contacts.len() as u64)
+    }
+
+    pub async fn upsert_conversations(
+        &self,
+        local_account_id: &str,
+        conversations: &[SourceConversation],
+    ) -> Result<u64, sqlx::Error> {
+        let mut tx = self.pool.begin().await?;
+        for conversation in conversations {
+            sqlx::query(
+                "INSERT INTO conversation
+                   (id, account_id, source_conversation_id, conversation_type, title, last_message_at)
+                 VALUES (?, ?, ?, ?, ?, ?)
+                 ON CONFLICT (account_id, source_conversation_id) DO UPDATE SET
+                   conversation_type = excluded.conversation_type,
+                   title = excluded.title,
+                   last_message_at = excluded.last_message_at,
+                   updated_at = CURRENT_TIMESTAMP",
+            )
+            .bind(Uuid::new_v4().to_string())
+            .bind(local_account_id)
+            .bind(&conversation.source_conversation_id)
+            .bind(&conversation.conversation_type)
+            .bind(&conversation.title)
+            .bind(&conversation.last_message_at)
+            .execute(&mut *tx)
+            .await?;
+        }
+        tx.commit().await?;
+        Ok(conversations.len() as u64)
+    }
+
+    /// Persists one provider page and its cursor atomically. A failed message
+    /// write rolls back the checkpoint as well, so the next sync can retry it.
+    pub async fn persist_message_page(
+        &self,
+        local_account_id: &str,
+        source_conversation_id: &str,
+        page: &SourcePage<SourceMessage>,
+    ) -> Result<u64, sqlx::Error> {
+        let mut tx = self.pool.begin().await?;
+        let conversation_id: String = sqlx::query_scalar(
+            "SELECT id FROM conversation
+             WHERE account_id = ? AND source_conversation_id = ?",
+        )
+        .bind(local_account_id)
+        .bind(source_conversation_id)
+        .fetch_one(&mut *tx)
+        .await?;
+
+        for message in &page.items {
+            let sender_contact_id: Option<String> = match message.sender_source_contact_id.as_deref() {
+                Some(source_id) => sqlx::query_scalar(
+                    "SELECT id FROM contact WHERE account_id = ? AND source_contact_id = ?",
+                )
+                .bind(local_account_id)
+                .bind(source_id)
+                .fetch_optional(&mut *tx)
+                .await?,
+                None => None,
+            };
+
+            let raw_metadata = message
+                .raw_metadata
+                .as_ref()
+                .map(Value::to_string);
+
+            sqlx::query(
+                "INSERT INTO message
+                   (id, conversation_id, source_message_id, sender_contact_id, message_type,
+                    content_text, source_created_at, raw_metadata_json, direction)
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                 ON CONFLICT (conversation_id, source_message_id) DO UPDATE SET
+                   sender_contact_id = excluded.sender_contact_id,
+                   message_type = excluded.message_type,
+                   content_text = excluded.content_text,
+                   source_created_at = excluded.source_created_at,
+                   raw_metadata_json = excluded.raw_metadata_json,
+                   direction = excluded.direction",
+            )
+            .bind(Uuid::new_v4().to_string())
+            .bind(&conversation_id)
+            .bind(&message.source_message_id)
+            .bind(sender_contact_id)
+            .bind(&message.message_type)
+            .bind(&message.content_text)
+            .bind(&message.source_created_at)
+            .bind(raw_metadata)
+            .bind(direction_name(&message.direction))
+            .execute(&mut *tx)
+            .await?;
+        }
+
+        sqlx::query(
+            "INSERT INTO sync_checkpoint
+               (id, account_id, scope_type, source_scope_id, cursor, last_success_at, last_error)
+             VALUES (?, ?, 'messages', ?, ?, CURRENT_TIMESTAMP, NULL)
+             ON CONFLICT (account_id, scope_type, source_scope_id) DO UPDATE SET
+               cursor = excluded.cursor,
+               last_success_at = CURRENT_TIMESTAMP,
+               last_error = NULL,
+               updated_at = CURRENT_TIMESTAMP",
+        )
+        .bind(Uuid::new_v4().to_string())
+        .bind(local_account_id)
+        .bind(source_conversation_id)
+        .bind(&page.next_cursor)
+        .execute(&mut *tx)
+        .await?;
+
+        tx.commit().await?;
+        Ok(page.items.len() as u64)
+    }
+}
+
+fn direction_name(direction: &MessageDirection) -> &'static str {
+    match direction {
+        MessageDirection::Incoming => "incoming",
+        MessageDirection::Outgoing => "outgoing",
+        MessageDirection::System => "system",
+        MessageDirection::Unknown => "unknown",
+    }
+}
