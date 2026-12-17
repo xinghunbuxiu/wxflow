@@ -14,3 +14,5 @@ tauri-build = { version = "2" }
 [dependencies]
 tauri = { version = "2" }
 wxflow-core = { path = "../crates/wxflow-core" }
+wxflow-mcp = { path = "../crates/wxflow-mcp" }
+uuid = { version = "1", features = ["v4"] }
