@@ -1,0 +1,65 @@
+# Source adapter contract
+
+wxflow owns the normalized data model and persistence. A source adapter is an
+edge component: it reads from an upstream client and translates provider data
+into the types in `wxflow_core::source`.
+
+## Boundary
+
+- The core must not import WeFlow types, database layouts, private IPC structs,
+  or provider-specific identifiers.
+- Every source record keeps its original provider ID. wxflow assigns its own
+  stable local ID when persisting it.
+- Provider cursors are opaque. Store them in `sync_checkpoint`; do not infer
+  cursor meaning or manufacture a cursor from timestamps.
+- Preserve provider timestamps as supplied, including timezone and precision.
+- Preserve message direction and type. Unknown or unsupported message types
+  remain represented as unknown/raw metadata rather than being silently
+  converted to plain text.
+- Adapter errors should identify the operation and provider, but must not log
+  message bodies, access tokens, cookies, or database keys.
+
+## Required operations
+
+The initial `SourceAdapter` contract covers:
+
+1. List source accounts.
+2. Page through contacts.
+3. Page through conversations.
+4. Page through messages in a conversation.
+5. Search messages.
+
+All paginated operations return `items`, an opaque `next_cursor`, and
+`has_more`. wxflow controls page limits and checkpoint persistence.
+
+## Synchronization rules
+
+- Upsert by the unique provider identity within the local account.
+- Message uniqueness is scoped to a conversation and provider message ID.
+- A page is committed together with its next cursor in one database
+  transaction. Do not advance a checkpoint before its page is durable.
+- Re-reading a page must be idempotent.
+- Preserve source timestamps and raw metadata for later reprocessing.
+- A missing record in a later provider response is not proof that it should be
+  deleted locally.
+
+## WeFlow integration
+
+A future WeFlow adapter may call its documented local integration operations
+(accounts, contacts, conversations, message listing, search, and export).
+It must live in a separate adapter module and map responses into the normalized
+contract. No WeFlow implementation code or private data structures belong in
+`wxflow-core`.
+
+Live event streaming is not assumed. Initial synchronization uses pagination
+and explicit refresh; event-driven updates can be added only after the source
+client's delivery and reconnect semantics have been verified.
+
+## Operational constraints
+
+- The MCP endpoint remains loopback-only by default.
+- Source access remains local; no conversation content is sent to a cloud
+  service by wxflow itself.
+- Do not implement message sending in this initial adapter.
+- Verify the source client's platform and licensing before selecting or
+  distributing a concrete adapter.
