@@ -68,4 +68,22 @@ Licensing, registration, subscriptions, cloud sync, and multi-device features ar
 
 ## Project status
 
-The repository contains initial product and architecture contracts plus the desktop/core project skeleton. The skeleton is not yet a complete WeChat integration or a production-ready MCP implementation. Build and platform validation must be performed in a development environment.
+The repository now contains:
+- a Tauri 2 + React/Vite desktop shell;
+- a Rust core with SQLite initialization and the first migration;
+- a local MCP Streamable HTTP service with a per-install bearer token;
+- startup/shutdown wiring and a basic runtime status screen;
+- a macOS GitHub Actions build check.
+
+The WeChat source adapter is not connected yet. The current MCP surface only exposes runtime status and the locally configured account list. The project still needs a successful CI build and hands-on desktop validation before this skeleton should be treated as runnable.
+
+## Development
+
+Prerequisites: Rust stable, Node.js 22+, and the platform prerequisites documented by Tauri 2.
+
+```bash
+npm install
+npm run tauri dev
+```
+
+The app creates its data directory using the operating system's application-data location. It stores `wxflow.sqlite3` and `mcp.token` there. The MCP server binds to an OS-assigned port on `127.0.0.1`; the desktop UI displays its endpoint and token. The token file is restricted to owner read/write permissions on Unix systems.
