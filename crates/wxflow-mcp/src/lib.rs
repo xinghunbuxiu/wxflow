@@ -36,6 +36,29 @@ struct AccountListArgs {
     limit: Option<i64>,
 }
 
+
+#[derive(Debug, schemars::JsonSchema, serde::Deserialize)]
+struct ScopedListArgs {
+    /// Optional local wxflow account ID. Omit to list across local accounts.
+    account_id: Option<String>,
+    /// Maximum number of records to return (1-200).
+    limit: Option<i64>,
+}
+#[derive(Debug, schemars::JsonSchema, serde::Deserialize)]
+struct MessageListArgs {
+    /// Local wxflow conversation ID.
+    conversation_id: String,
+    /// Maximum number of messages to return (1-200).
+    limit: Option<i64>,
+}
+#[derive(Debug, schemars::JsonSchema, serde::Deserialize)]
+struct MessageSearchArgs {
+    /// Text to search for in locally stored message bodies.
+    query: String,
+    /// Maximum number of matches to return (1-100).
+    limit: Option<i64>,
+}
+
 #[tool_router(server_handler)]
 impl WxflowMcp {
     #[tool(description = "Return the local wxflow service status. No conversation content is returned.")]
@@ -78,6 +101,58 @@ impl WxflowMcp {
             )
         })
     }
+
+    #[tool(description = "List contacts already stored in the local wxflow database. Does not access the network.")]
+    async fn list_contacts(&self, Parameters(args): Parameters<ScopedListArgs>) -> Result<String, rmcp::ErrorData> {
+        let limit=args.limit.unwrap_or(100).clamp(1,200);
+        let rows=sqlx::query_as::<_,(String,String,Option<String>,String)>(
+            "SELECT id,display_name,remark,contact_type FROM contact WHERE (? IS NULL OR account_id=?) ORDER BY display_name COLLATE NOCASE LIMIT ?")
+            .bind(&args.account_id).bind(&args.account_id).bind(limit).fetch_all(&self.pool).await.map_err(db_error)?;
+        let items:Vec<serde_json::Value>=rows.into_iter().map(|(id,display_name,remark,contact_type)|serde_json::json!({
+            "id":id,"displayName":display_name,"remark":remark,"contactType":contact_type
+        })).collect();
+        serde_json::to_string(&items).map_err(json_error)
+    }
+
+    #[tool(description = "List conversations already stored in the local wxflow database. Does not access the network.")]
+    async fn list_conversations(&self, Parameters(args): Parameters<ScopedListArgs>) -> Result<String, rmcp::ErrorData> {
+        let limit=args.limit.unwrap_or(100).clamp(1,200);
+        let rows=sqlx::query_as::<_,(String,Option<String>,String,Option<String>)>(
+            "SELECT id,title,conversation_type,last_message_at FROM conversation WHERE (? IS NULL OR account_id=?) ORDER BY last_message_at DESC LIMIT ?")
+            .bind(&args.account_id).bind(&args.account_id).bind(limit).fetch_all(&self.pool).await.map_err(db_error)?;
+        let items:Vec<serde_json::Value>=rows.into_iter().map(|(id,title,conversation_type,last_message_at)|serde_json::json!({
+            "id":id,"title":title,"conversationType":conversation_type,"lastMessageAt":last_message_at
+        })).collect();
+        serde_json::to_string(&items).map_err(json_error)
+    }
+
+    #[tool(description = "List messages from one locally stored conversation, newest first. Does not send messages or access the network.")]
+    async fn list_messages(&self, Parameters(args): Parameters<MessageListArgs>) -> Result<String, rmcp::ErrorData> {
+        let limit=args.limit.unwrap_or(100).clamp(1,200);
+        let rows=sqlx::query_as::<_,(String,String,String,Option<String>,String)>(
+            "SELECT id,direction,message_type,content_text,source_created_at FROM message WHERE conversation_id=? ORDER BY source_created_at DESC LIMIT ?")
+            .bind(&args.conversation_id).bind(limit).fetch_all(&self.pool).await.map_err(db_error)?;
+        let items:Vec<serde_json::Value>=rows.into_iter().map(|(id,direction,message_type,content_text,created_at)|serde_json::json!({
+            "id":id,"direction":direction,"messageType":message_type,"contentText":content_text,"createdAt":created_at
+        })).collect();
+        serde_json::to_string(&items).map_err(json_error)
+    }
+
+    #[tool(description = "Search message text already stored in the local wxflow database. Search is local and read-only.")]
+    async fn search_messages(&self, Parameters(args): Parameters<MessageSearchArgs>) -> Result<String, rmcp::ErrorData> {
+        let query=args.query.trim();
+        if query.is_empty() { return Err(rmcp::ErrorData::invalid_params("query must not be empty",None)); }
+        let limit=args.limit.unwrap_or(50).clamp(1,100);
+        let pattern=format!("%{query}%");
+        let rows=sqlx::query_as::<_,(String,String,Option<String>,Option<String>,String)>(
+            "SELECT m.id,m.conversation_id,c.title,m.content_text,m.source_created_at FROM message m JOIN conversation c ON c.id=m.conversation_id WHERE m.content_text LIKE ? COLLATE NOCASE ORDER BY m.source_created_at DESC LIMIT ?")
+            .bind(pattern).bind(limit).fetch_all(&self.pool).await.map_err(db_error)?;
+        let items:Vec<serde_json::Value>=rows.into_iter().map(|(id,conversation_id,title,content_text,created_at)|serde_json::json!({
+            "id":id,"conversationId":conversation_id,"conversationTitle":title,"contentText":content_text,"createdAt":created_at
+        })).collect();
+        serde_json::to_string(&items).map_err(json_error)
+    }
+}
 }
 
 async fn health() -> &'static str {
