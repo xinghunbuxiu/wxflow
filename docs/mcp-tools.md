@@ -14,7 +14,14 @@ MCP is the local AI-facing interface. Tool names and schemas should remain stabl
 - Do not require registration, a cloud account, online activation, or a license server.
 - LAN access is deferred and, if ever added, requires explicit opt-in, authentication, and a clear security warning.
 
-## Initial tools
+## Implemented baseline tools
+
+- `get_service_status()`
+- `list_accounts(limit?)`
+
+These are the only tools exposed by the current skeleton. `list_accounts` returns an empty list until a source adapter writes account records into the local database.
+
+## Planned initial tools
 
 ### Service and source
 - `get_service_status()`
