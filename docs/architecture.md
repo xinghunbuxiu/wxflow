@@ -141,7 +141,19 @@ The system should provide the reason, supporting messages, suggested timing, and
 
 Registration, license keys, subscriptions, cloud sync, and multi-device accounts are not part of the initial architecture or runtime dependency graph. If needed later, implement them as optional distribution/account services. Local data access and core features must not become unusable merely because a remote authorization service is unavailable.
 
-## 8. Implementation sequence
+## 8. Current implementation baseline
+
+The repository currently has:
+- a Tauri 2 host and React/Vite UI;
+- a Rust workspace with `wxflow-core` and `wxflow-mcp`;
+- SQLite initialization and a first migration for local metadata, source accounts, contacts, conversations, messages, sync checkpoints, customer facts/evidence, and follow-up tasks;
+- a Streamable HTTP MCP endpoint bound to loopback on an OS-assigned port;
+- a per-install bearer token stored in the application data directory;
+- MCP tools `get_service_status` and `list_accounts`.
+
+This is an initial integration baseline, not yet a verified production build. The WeChat adapter, ingestion jobs, message search, and customer analysis are not implemented.
+
+## 9. Implementation sequence
 
 1. Establish Tauri 2 + React/Vite desktop shell and Rust core workspace.
 2. Implement local configuration, service status, and SQLite migrations.
