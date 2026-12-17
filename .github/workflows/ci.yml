@@ -8,9 +8,25 @@ on:
 
 jobs:
   build:
-    runs-on: macos-latest
+    # Ubuntu hosted runners are less constrained and sufficient for compile/build
+    # validation. Native macOS packaging remains a separate release check.
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+
+      - name: Install Tauri system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            build-essential \
+            curl \
+            file \
+            libayatana-appindicator3-dev \
+            librsvg2-dev \
+            libssl-dev \
+            libwebkit2gtk-4.1-dev \
+            libxdo-dev \
+            wget
 
       - name: Install Rust
         uses: dtolnay/rust-toolchain@stable
@@ -25,6 +41,7 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: 22
+          cache: npm
 
       - name: Install frontend dependencies
         run: npm install
