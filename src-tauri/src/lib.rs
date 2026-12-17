@@ -62,12 +62,14 @@ pub fn run() {
             let database_path = app_data_dir.join("wxflow.sqlite3");
             let database = tauri::async_runtime::block_on(
                 wxflow_core::LocalDatabase::connect(&database_path),
-            )?;
+            )
+            .map_err(|error| std::io::Error::other(error.to_string()))?;
 
             let token = load_or_create_token(&app_data_dir)?;
             let (address, shutdown) = tauri::async_runtime::block_on(
                 wxflow_mcp::start(database.pool(), token.clone()),
-            )?;
+            )
+            .map_err(|error| std::io::Error::other(error.to_string()))?;
 
             app.manage(RuntimeState {
                 database_ready: true,
