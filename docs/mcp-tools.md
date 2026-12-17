@@ -9,7 +9,10 @@ MCP is the local AI-facing interface. Tool names and schemas should remain stabl
 - Message results include stable wxflow IDs and source IDs where available.
 - Time filters use ISO 8601 timestamps with timezone offsets.
 - Tool errors use stable error codes and actionable messages.
-- Bind to loopback by default. LAN access requires explicit opt-in and authentication.
+- Bind to `127.0.0.1` only by default; do not listen on LAN interfaces.
+- Require a per-install local credential (or an equivalent OS-protected authorization mechanism) for MCP requests; loopback binding alone is not authorization.
+- Do not require registration, a cloud account, online activation, or a license server.
+- LAN access is deferred and, if ever added, requires explicit opt-in, authentication, and a clear security warning.
 
 ## Initial tools
 
