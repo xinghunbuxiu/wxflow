@@ -72,3 +72,43 @@ footer { padding: 32px 0 0; color: #637187; text-align: center; font-size: 11px;
   .next-step { align-items: flex-start; padding: 18px; }
   .coming-soon { display: none; }
 }
+
+.connection-panel {
+  margin-top: 18px;
+  padding: 24px 28px;
+  border: 1px solid #263448;
+  border-radius: 18px;
+  background: rgba(17, 28, 43, .82);
+}
+.connection-state { color: #8ce2ca; font-size: 11px; }
+.connection-field {
+  display: grid;
+  grid-template-columns: 92px minmax(0, 1fr);
+  align-items: center;
+  gap: 12px;
+  margin-top: 18px;
+}
+.connection-field > span { color: #8190a5; font-size: 12px; }
+.connection-field code {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  color: #dce7f4;
+  font-size: 12px;
+  line-height: 1.7;
+}
+.token-field { grid-template-columns: 92px minmax(0, 1fr) auto; }
+.token-field button {
+  padding: 8px 12px;
+  border: 1px solid #315d5a;
+  border-radius: 8px;
+  color: #91e4cd;
+  background: #173b3b;
+  cursor: pointer;
+  font-size: 11px;
+}
+.connection-note { margin: 16px 0 0; color: #64758b; font-size: 11px; }
+@media (max-width: 680px) {
+  .connection-panel { padding: 20px; }
+  .connection-field, .token-field { grid-template-columns: 1fr; gap: 8px; }
+  .token-field button { justify-self: start; }
+}
