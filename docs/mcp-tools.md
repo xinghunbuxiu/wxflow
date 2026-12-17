@@ -1,0 +1,56 @@
+# wxflow MCP tool contract
+
+MCP is the local AI-facing interface. Tool names and schemas should remain stable even if the underlying source adapter changes.
+
+## General rules
+- Read tools are safe and side-effect free.
+- Write tools may only modify wxflow-owned derived data, never the upstream WeChat database.
+- List/search tools support pagination with bounded page sizes.
+- Message results include stable wxflow IDs and source IDs where available.
+- Time filters use ISO 8601 timestamps with timezone offsets.
+- Tool errors use stable error codes and actionable messages.
+- Bind to loopback by default. LAN access requires explicit opt-in and authentication.
+
+## Initial tools
+
+### Service and source
+- `get_service_status()`
+- `list_accounts()`
+- `list_contacts(account_id, query?, cursor?, limit?)`
+- `list_conversations(account_id, contact_id?, query?, since?, until?, cursor?, limit?)`
+
+### Messages
+- `get_messages(conversation_id, before?, after?, cursor?, limit?)`
+- `search_messages(account_id, query, contact_id?, conversation_id?, since?, until?, cursor?, limit?)`
+
+### Conversation understanding
+- `summarize_conversation(conversation_id, since?, until?, refresh=false)`
+- `analyze_conversation(conversation_id, focus?)`
+
+Analysis separates explicit statements, events and commitments, unresolved questions, possible interpretations, confidence, and evidence references.
+
+### Customer memory
+- `get_contact_profile(contact_id)`
+- `list_customer_facts(contact_id, lifecycle_state?, evidence_kind?)`
+- `record_customer_fact(contact_id, fact_key, fact_value, evidence_kind, evidence_message_ids, confidence)`
+- `review_customer_fact(fact_id, decision, corrected_value?)`
+
+The AI client may propose facts. The tool validates referenced message IDs and records provenance. An inference must not be silently upgraded to an explicit statement.
+
+### Follow-up
+- `list_followup_tasks(contact_id?, status?, due_before?, cursor?, limit?)`
+- `create_followup_task(contact_id, title, rationale, suggested_action, related_message_ids?, due_at?)`
+- `update_followup_task(task_id, status?, due_at?, note?)`
+- `draft_followup_message(contact_id, objective, tone?, context_message_ids?)`
+
+Drafting returns text only. It does not send.
+
+## Deferred tools
+
+Do not expose these in the initial release:
+- `send_message`
+- `send_file`
+- `delete_source_message`
+- `modify_source_contact`
+
+Any future sending capability must use a separately validated transport adapter with explicit recipient confirmation, preview, permission checks, idempotency, result verification, and an audit trail.
