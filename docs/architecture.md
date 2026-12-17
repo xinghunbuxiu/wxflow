@@ -3,33 +3,36 @@
 ## 1. Runtime shape
 
 ```text
-WeChat desktop / supported data source
-              |
-       Source adapter
-              |
-      Ingestion pipeline
-              |
-      Local event store
-        /           \
-Conversation      Customer
-   index           memory
-        \           /
-       Analysis and task engine
-              |
-          MCP server
-              |
-       Local AI client
+Tauri 2 desktop host
+  ├─ React + TypeScript UI
+  └─ Rust application runtime
+       ├─ Domain/core services
+       ├─ SQLite repository
+       ├─ Source adapter
+       ├─ Ingestion and analysis jobs
+       └─ Local MCP endpoint (127.0.0.1)
+                    |
+             Local AI client
 ```
 
-The desktop application owns the lifecycle of the local services. Starting the application starts the local runtime; closing or quitting the application shuts it down cleanly, subject to an explicit background/tray mode.
+The desktop application owns the lifecycle of local services. Launching the application starts the runtime. Hiding or closing the main window may leave the application running in tray mode; explicitly quitting the application shuts down its services cleanly.
 
-## 2. Core modules
+The first implementation uses a single local application process wherever practical. MCP transport must not share protocol stdout with desktop logs. If a separate stdio MCP process is added later, it must be a dedicated process with clean stdio and an explicit lifecycle contract.
+
+## 2. Technology and boundaries
 
 ### Desktop host
-- Application startup and shutdown.
-- Tray/menu integration and service health.
-- Local endpoint configuration and access control.
-- Logs, diagnostics, and data-source connection status.
+- Tauri 2 manages windows, tray integration, startup, shutdown, and platform integration.
+- React + TypeScript + Vite provides the UI.
+- Rust owns application services and access to local data.
+- UI code calls narrowly scoped Tauri commands; it does not access source databases directly.
+
+### Core
+- Domain types and business rules are independent of Tauri UI code.
+- Repositories isolate SQLite persistence.
+- Tokio coordinates asynchronous synchronization and background jobs.
+- SQLx and versioned migrations manage the local database.
+- tracing provides diagnostics; message bodies and sensitive customer details are excluded from logs by default.
 
 ### Source adapter
 - Abstracts the upstream WeChat data provider.
@@ -37,6 +40,17 @@ The desktop application owns the lifecycle of the local services. Starting the a
 - Exposes capabilities explicitly; unsupported operations must not be advertised.
 - Tracks source cursor/checkpoint for incremental synchronization.
 - Does not write to the upstream WeChat database.
+- Platform support is declared and tested per adapter, not inferred from the desktop shell.
+
+### Local MCP service
+- Provides the interface between wxflow and local AI clients.
+- Initial desktop-service direction: Streamable HTTP bound only to `127.0.0.1`.
+- Use a per-install random local credential or equivalent request authorization; do not treat loopback binding alone as sufficient authorization.
+- Do not expose the endpoint to LAN or public networks by default.
+- Keep MCP protocol traffic separate from application logs.
+- The exact MCP SDK and transport implementation will be selected when the service skeleton is implemented and tested.
+
+## 3. Core modules
 
 ### Ingestion and normalization
 - Converts source records into stable internal records.
@@ -80,21 +94,7 @@ A newer statement may supersede an older fact, but the old fact and its evidence
 - Generates message drafts in the context of the relationship and recent conversation.
 - Does not send messages in the initial milestone.
 
-### MCP server
-MCP is the contract between wxflow and local AI clients. Tools should be small, explicit, paginated, and auditable.
-
-Initial tool groups:
-- Discovery: `list_accounts`, `get_service_status`
-- Contacts: `list_contacts`, `get_contact`, `get_contact_profile`
-- Conversations: `list_conversations`, `get_messages`, `search_messages`
-- Understanding: `summarize_conversation`, `analyze_conversation`
-- Memory: `list_customer_facts`, `record_customer_fact`, `supersede_customer_fact`
-- Follow-up: `list_followup_tasks`, `create_followup_task`, `complete_followup_task`
-- Drafting: `draft_followup_message`
-
-MCP tools that mutate wxflow's own memory or task store must identify the target contact and retain an audit record. No tool in the initial milestone sends a WeChat message.
-
-## 3. Customer lifecycle
+## 4. Customer lifecycle
 
 A customer lifecycle is not a rigid one-way funnel. A contact may move between states as new evidence appears.
 
@@ -112,7 +112,7 @@ Suggested operational states:
 
 State transitions should be explainable from source events. The model may suggest a transition; the user can confirm or correct it.
 
-## 4. Proactive engagement
+## 5. Proactive engagement
 
 Proactive engagement in the first release means proactive assistance to the operator, not autonomous messaging to the customer.
 
@@ -125,22 +125,30 @@ Examples:
 
 The system should provide the reason, supporting messages, suggested timing, and a draft. Sending is a later capability requiring a separately validated transport adapter, explicit permissions, a clear recipient preview, and an auditable send result.
 
-## 5. Local data and privacy
+## 6. Local data, security, and privacy
 
+- The initial product is a single-user local application. No registration, cloud account, subscription, or online activation is required.
 - Store source data and derived data locally by default.
 - Make data directories and retention settings visible.
-- Provide export and deletion controls.
-- Keep MCP bound to loopback by default; remote/LAN access requires explicit configuration and authentication.
+- Provide export, backup, restore, and deletion controls.
+- Bind MCP to loopback by default and authorize requests with a local credential.
+- LAN access requires a deliberate opt-in, authentication, and a clear security warning.
 - Do not expose message contents in logs by default.
+- Do not send conversation data to a remote model provider unless the user explicitly configures and invokes that provider.
 - Never infer unsupported capabilities from the existence of a database or UI feature.
 
-## 6. Implementation sequence
+## 7. Future commercial layer
 
-1. Confirm runtime/platform and source-adapter capability matrix.
-2. Establish domain types and local database migrations.
-3. Implement source adapter and incremental ingestion.
-4. Implement MCP discovery and read-only conversation tools.
-5. Implement evidence-backed customer memory.
-6. Implement follow-up tasks and message drafting.
-7. Validate desktop packaging, startup, shutdown, and recovery.
-8. Research sending separately; do not couple it to ingestion or customer memory.
+Registration, license keys, subscriptions, cloud sync, and multi-device accounts are not part of the initial architecture or runtime dependency graph. If needed later, implement them as optional distribution/account services. Local data access and core features must not become unusable merely because a remote authorization service is unavailable.
+
+## 8. Implementation sequence
+
+1. Establish Tauri 2 + React/Vite desktop shell and Rust core workspace.
+2. Implement local configuration, service status, and SQLite migrations.
+3. Confirm runtime/platform and source-adapter capability matrix.
+4. Implement source adapter and incremental ingestion.
+5. Implement local MCP discovery and read-only conversation tools.
+6. Implement evidence-backed customer memory.
+7. Implement follow-up tasks and message drafting.
+8. Validate desktop packaging, startup, shutdown, backup, and recovery.
+9. Research sending separately; do not couple it to ingestion or customer memory.
