@@ -1,6 +1,6 @@
 # wxflow local data model
 
-This is a logical model, not a commitment to a specific SQL engine. Keep the first implementation small and migration-driven.
+The implementation target is local SQLite, managed through SQLx and versioned migrations. Keep the first schema small and migration-driven; do not introduce a remote database dependency.
 
 ## Source records
 
