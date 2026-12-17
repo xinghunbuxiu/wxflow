@@ -1,24 +1,47 @@
 import { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
+import "./styles.css";
 
 type ServiceStatus = {
   state: string;
   mode: string;
   database: string;
   mcp: string;
+  mcpEndpoint: string | null;
+};
+
+type McpConnectionInfo = {
+  endpoint: string;
+  token: string;
 };
 
 export default function App() {
   const [status, setStatus] = useState<ServiceStatus | null>(null);
+  const [connection, setConnection] = useState<McpConnectionInfo | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
-    invoke<ServiceStatus>("get_service_status")
-      .then(setStatus)
+    Promise.all([
+      invoke<ServiceStatus>("get_service_status"),
+      invoke<McpConnectionInfo>("get_mcp_connection_info"),
+    ])
+      .then(([nextStatus, nextConnection]) => {
+        setStatus(nextStatus);
+        setConnection(nextConnection);
+      })
       .catch((reason: unknown) => {
         setError(reason instanceof Error ? reason.message : String(reason));
       });
   }, []);
+
+  const copyToken = async () => {
+    if (!connection) return;
+    try {
+      await navigator.clipboard.writeText(connection.token);
+    } catch {
+      setError("复制失败，请手动选择并复制本地 MCP Token。");
+    }
+  };
 
   return (
     <main className="shell">
@@ -45,7 +68,7 @@ export default function App() {
             <p className="eyebrow">RUNTIME</p>
             <h2>本地服务</h2>
           </div>
-          <span className={status ? "status-dot" : "status-dot pending"} />
+          <span className={status?.state === "running" ? "status-dot" : "status-dot pending"} />
         </div>
         {error ? (
           <p className="error-text">读取服务状态失败：{error}</p>
@@ -60,6 +83,30 @@ export default function App() {
           <p className="muted">正在读取本地服务状态…</p>
         )}
       </section>
+
+      {connection && (
+        <section className="connection-panel">
+          <div className="section-heading">
+            <div>
+              <p className="eyebrow">MODEL CONTEXT PROTOCOL</p>
+              <h2>本地 MCP 连接</h2>
+            </div>
+            <span className="connection-state">仅本机可访问</span>
+          </div>
+          <div className="connection-field">
+            <span>Endpoint</span>
+            <code>{connection.endpoint}</code>
+          </div>
+          <div className="connection-field token-field">
+            <span>访问 Token</span>
+            <code>{connection.token}</code>
+            <button type="button" onClick={copyToken}>复制 Token</button>
+          </div>
+          <p className="connection-note">
+            Token 保存在本机应用数据目录的 mcp.token 文件中。不要分享给其他人。
+          </p>
+        </section>
+      )}
 
       <section className="next-step">
         <div className="next-icon">01</div>
