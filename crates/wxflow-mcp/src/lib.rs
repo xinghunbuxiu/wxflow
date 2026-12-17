@@ -10,7 +10,7 @@ use axum::{
 };
 use rmcp::{
     handler::server::wrapper::Parameters,
-    schemars, tool, tool_router, ServiceExt,
+    schemars, tool, tool_router,
     transport::streamable_http_server::{
         session::local::LocalSessionManager, StreamableHttpServerConfig, StreamableHttpService,
     },
