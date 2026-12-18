@@ -66,6 +66,7 @@ pub fn run() {
             commands::get_wechat_key_acquisition_readiness,
             commands::inspect_wechat_database,
             commands::read_wechat_database_messages,
+            commands::get_wechat_media_account_metadata,
             commands::read_wechat_database_resources,\n            commands::decode_wechat_image_dat,
             commands::link_wechat_resources_to_messages
         ])
