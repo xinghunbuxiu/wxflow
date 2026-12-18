@@ -325,6 +325,58 @@ pub fn decode_validated_image_dat_v2(
     }
 }
 
+
+/// Read and decode one account-local DAT file without following symlinks.
+/// The caller supplies the account-name candidate explicitly because directory
+/// suffix conventions vary between WeChat installations.
+pub fn decode_image_dat_v2_file(
+    account_root: &Path,
+    relative_path: &str,
+    uin: &str,
+    account_name: &str,
+) -> Result<DecodedMediaImage, String> {
+    use std::io::Read;
+    const MAX_DAT_BYTES: u64 = 64 * 1024 * 1024;
+    let relative = Path::new(relative_path);
+    if relative.as_os_str().is_empty() || relative.is_absolute()
+        || relative.components().any(|part| !matches!(part, std::path::Component::Normal(_)))
+    {
+        return Err("媒体文件路径必须是账号目录内的相对路径".to_owned());
+    }
+    let root_meta = fs::symlink_metadata(account_root)
+        .map_err(|error| format!("检查微信账号目录失败: {error}"))?;
+    if root_meta.file_type().is_symlink() || !root_meta.is_dir() {
+        return Err("微信账号目录必须是普通目录".to_owned());
+    }
+    let root = account_root.canonicalize()
+        .map_err(|error| format!("解析微信账号目录失败: {error}"))?;
+    let source = root.join(relative);
+    let source_meta = fs::symlink_metadata(&source)
+        .map_err(|error| format!("检查 DAT 文件失败: {error}"))?;
+    if source_meta.file_type().is_symlink() || !source_meta.is_file() || source_meta.len() > MAX_DAT_BYTES {
+        return Err("DAT 文件类型无效、为符号链接或超过 64 MiB".to_owned());
+    }
+    let canonical_source = source.canonicalize()
+        .map_err(|error| format!("解析 DAT 文件路径失败: {error}"))?;
+    if !canonical_source.starts_with(&root) {
+        return Err("DAT 文件越过微信账号目录边界".to_owned());
+    }
+    let mut file = fs::File::open(&canonical_source)
+        .map_err(|error| format!("打开 DAT 文件失败: {error}"))?;
+    let mut encoded = Vec::with_capacity(source_meta.len() as usize);
+    file.take(MAX_DAT_BYTES + 1).read_to_end(&mut encoded)
+        .map_err(|error| format!("读取 DAT 文件失败: {error}"))?;
+    if encoded.len() as u64 > MAX_DAT_BYTES {
+        encoded.zeroize();
+        return Err("DAT 文件超过 64 MiB 安全上限".to_owned());
+    }
+    let key = derive_image_dat_v2_key(uin, account_name)?;
+    let xor = image_dat_v2_xor_byte(uin)?;
+    let result = decode_validated_image_dat_v2(&encoded, &key, xor);
+    encoded.zeroize();
+    result
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
