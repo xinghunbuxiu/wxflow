@@ -78,7 +78,7 @@ impl SyncCoordinator {
 
         for account in accounts {
             let local_account_id = match self.store
-                .upsert_account(adapter.source_type(), &account).await
+                .upsert_account(adapter.source_type(), adapter.source_instance_id(), &account).await
             {
                 Ok(id) => id,
                 Err(error) => {
@@ -250,6 +250,7 @@ mod tests {
         ImportBundleV1 {
             schema_version: 1,
             source_type: "wx_export".into(),
+            source_instance_id: "test-import-instance".into(),
             exported_at: "2026-12-18T12:00:00+08:00".into(),
             accounts: vec![ImportAccount {
                 source_account_id: "self".into(),
