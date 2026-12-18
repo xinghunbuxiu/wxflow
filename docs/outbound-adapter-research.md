@@ -75,3 +75,12 @@ macOS accessibility implementation reference: [axuielement crate](https://docs.r
 A platform diagnostic command now exposes the official WeChat window's accessibility tree without sending input or reading control values/message bodies. It returns bounded control metadata only (roles, titles, descriptions, identifiers, names and classes), with a depth and node budget. macOS uses the AXUIElement API after the user grants Accessibility permission; Windows uses the native UI Automation control view. The desktop presents this tree for inspection so stable WeChat-specific recipient, composer and outgoing-message selectors can be grounded in the actual installed client rather than guessed from another version.
 
 This diagnostic is a prerequisite for implementing selectors, not a send feature. No keyboard action, click, text entry or message submission is exposed by this inspection command.
+
+
+## Accessibility diagnostics hardening
+
+The UI-tree diagnostic now matches top-level windows by the actual WeChat process ID rather than by a loose window-title substring. It reports Windows UI Automation control type, automation ID, class, process ID, runtime ID, focusability, enabled/off-screen state and bounded hierarchy. On macOS it supports both `WeChat` and `Weixin` process names and reports AX roles, subroles, identifiers, enabled and focused state.
+
+Privacy rule: text-bearing UI controls are redacted. macOS static-text labels and unknown-role titles/descriptions are not emitted; Windows Text and ListItem names are not emitted. AXValue, UIA Value, message body and composer contents are never read. The tree is still a local diagnostic and may contain control labels such as button names or window titles, so users should review it before sharing.
+
+The diagnostic uses the public `axuielement` 0.10 API on macOS and `uiautomation` 0.26 on Windows. This remains read-only; it does not click, type, paste, or submit.
