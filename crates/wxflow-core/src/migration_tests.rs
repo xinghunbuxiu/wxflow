@@ -215,6 +215,8 @@ async fn outbound_delivery_migrations_create_safe_dispatch_state() {
 
     sqlx::query("INSERT INTO engagement_delivery_event (id,item_id,attempt_no,event_type) VALUES ('event-deferred','dispatch-item',0,'deferred')")
         .execute(&pool).await.unwrap();
+    sqlx::query("INSERT INTO engagement_delivery_event (id,item_id,attempt_no,event_type) VALUES ('event-retry','dispatch-item',0,'retry_authorized')")
+        .execute(&pool).await.unwrap();
     sqlx::query("INSERT INTO engagement_delivery_hold (item_id,resolution,reason) VALUES ('dispatch-item','pending','uncertain result')")
         .execute(&pool).await.unwrap();
     sqlx::query("INSERT INTO engagement_account_dispatch_lock (account_id,item_id,lease_token,lease_expires_at) VALUES ('dispatch-account','dispatch-item','lease-1',datetime('now','+1 minute'))")
