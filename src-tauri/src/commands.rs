@@ -744,6 +744,42 @@ pub struct AccountSummary {
     pub archived_at: Option<String>,
 }
 
+#[tauri::command]
+pub fn open_local_wechat_attachment(account_root: String, relative_path: String) -> Result<(), String> {
+    use std::path::{Component, Path};
+    use std::process::Command;
+
+    let root = Path::new(&account_root).canonicalize()
+        .map_err(|error| format!("无法定位微信账号目录：{error}"))?;
+    let relative = Path::new(&relative_path);
+    if relative.as_os_str().is_empty()
+        || relative.components().any(|component| !matches!(component, Component::Normal(_)))
+    {
+        return Err("附件路径必须是账号目录内的相对文件路径".to_owned());
+    }
+    let target = root.join(relative).canonicalize()
+        .map_err(|error| format!("附件文件不存在或无法访问：{error}"))?;
+    if !target.starts_with(&root) {
+        return Err("拒绝打开账号目录之外的文件".to_owned());
+    }
+    let metadata = std::fs::metadata(&target)
+        .map_err(|error| format!("读取附件属性失败：{error}"))?;
+    if !metadata.is_file() {
+        return Err("附件目标不是普通文件".to_owned());
+    }
+
+    #[cfg(target_os = "macos")]
+    let mut command = Command::new("open");
+    #[cfg(target_os = "windows")]
+    let mut command = Command::new("explorer.exe");
+    #[cfg(all(not(target_os = "macos"), not(target_os = "windows")))]
+    let mut command = Command::new("xdg-open");
+
+    command.arg(&target).spawn()
+        .map_err(|error| format!("调用系统文件打开器失败：{error}"))?;
+    Ok(())
+}
+
 #[derive(Debug, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LocalConversationSummary {
