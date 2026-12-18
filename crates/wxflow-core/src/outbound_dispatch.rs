@@ -28,6 +28,7 @@ struct ClaimedItem {
     contact_id: String,
     source_contact_id: String,
     conversation_id: String,
+    source_conversation_id: String,
     conversation_type: String,
     message_text: String,
     idempotency_key: String,
@@ -155,18 +156,18 @@ pub async fn dispatch_one(
     };
 
     let row = sqlx::query_as::<_,(
-        String,String,String,String,String,String,String,String,String,
+        String,String,String,String,String,String,String,String,String,String,
         i64,i64,i64,Option<String>,Option<String>,Option<String>
     )>(
         "SELECT i.id,p.account_id,a.source_account_id,c.id,c.source_contact_id,
-                v.id,v.conversation_type,i.message_text,i.idempotency_key,
+                v.id,v.source_conversation_id,v.conversation_type,i.message_text,i.idempotency_key,
                 i.attempt_count,p.max_per_day,p.max_per_hour,
                 p.quiet_hours_start,p.quiet_hours_end,p.quiet_hours_timezone
          FROM engagement_plan_item i
          JOIN engagement_plan p ON p.id=i.plan_id
          JOIN source_account a ON a.id=p.account_id
          JOIN contact c ON c.id=i.contact_id AND c.account_id=p.account_id AND c.contact_type='individual'
-         JOIN conversation v ON v.id=i.conversation_id AND v.account_id=p.account_id
+         JOIN conversation v ON v.id=i.conversation_id AND v.account_id=p.account_id AND v.source_conversation_id=c.source_contact_id
          WHERE i.id=? AND i.lease_token=?"
     ).bind(&item_id).bind(&lease).fetch_optional(&mut *tx).await
       .map_err(|e| format!("load claimed outbound item: {e}"))?;
@@ -185,10 +186,10 @@ pub async fn dispatch_one(
 
     let item = ClaimedItem {
         id: row.0, account_id: row.1, source_account_id: row.2,
-        contact_id: row.3, source_contact_id: row.4, conversation_id: row.5,
-        conversation_type: row.6, message_text: row.7,
-        idempotency_key: row.8, attempt_no: row.9, max_per_day: row.10,
-        max_per_hour: row.11, quiet_hours_start: row.12, quiet_hours_end: row.13, quiet_hours_timezone: row.14,
+        contact_id: row.3, source_contact_id: row.4, conversation_id: row.5, source_conversation_id: row.6,
+        conversation_type: row.7, message_text: row.8,
+        idempotency_key: row.9, attempt_no: row.10, max_per_day: row.11,
+        max_per_hour: row.12, quiet_hours_start: row.13, quiet_hours_end: row.14, quiet_hours_timezone: row.15,
     };
 
     if item.conversation_type != "direct" {
@@ -250,8 +251,8 @@ pub async fn dispatch_one(
          JOIN contact ct ON ct.id=i.contact_id AND ct.account_id=p.account_id AND ct.contact_type='individual'
          WHERE i.id=? AND i.lease_token=? AND i.status='sending'
            AND p.status='approved' AND c.conversation_type='direct'
-           AND ct.source_contact_id=?"
-    ).bind(&item.id).bind(&lease).bind(&item.source_contact_id)
+           AND ct.source_contact_id=? AND c.source_conversation_id=?"
+    ).bind(&item.id).bind(&lease).bind(&item.source_contact_id).bind(&item.source_conversation_id)
       .fetch_optional(pool).await.map_err(|e| format!("recheck outbound authorization: {e}"))?;
     if still_approved.is_none() {
         let mut tx=pool.begin().await.map_err(|e| format!("begin authorization release: {e}"))?;
@@ -263,7 +264,7 @@ pub async fn dispatch_one(
     let request=OutboundMessage {
         account_id:item.account_id.clone(), source_account_id:item.source_account_id.clone(),
         contact_id:item.contact_id.clone(), source_contact_id:item.source_contact_id.clone(),
-        conversation_id:item.conversation_id.clone(), message_text:item.message_text.clone(),
+        conversation_id:item.conversation_id.clone(), source_conversation_id:item.source_conversation_id.clone(), message_text:item.message_text.clone(),
         idempotency_key:item.idempotency_key.clone(),
     };
 
@@ -272,7 +273,8 @@ pub async fn dispatch_one(
         Ok(Ok(receipt)) => {
             if receipt.provider_message_id.trim().is_empty()
                 || receipt.verified_source_account_id != item.source_account_id
-                || receipt.verified_source_contact_id != item.source_contact_id {
+                || receipt.verified_source_contact_id != item.source_contact_id
+                || receipt.verified_source_conversation_id != item.source_conversation_id {
                 let reason="transport receipt is empty or account/recipient identity does not match".to_owned();
                 record_unknown(pool,&item,&lease,"receipt_identity_mismatch",&reason).await?;
                 return Ok(DispatchOutcome::OutcomeUnknown { item_id, reason });
