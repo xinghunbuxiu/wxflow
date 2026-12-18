@@ -468,7 +468,7 @@ mod tests {
     fn classifies_xml_and_json_without_rewriting_payload_text() {
         let xml = "<msg><appmsg><title>hello</title></appmsg></msg>";
         assert_eq!(classify_payload(Some(xml), MessageContentStatus::PlainText), MessagePayloadKind::Xml);
-        assert_eq!(classify_payload(Some("{\\"title\\":\\"hello\\"}"), MessageContentStatus::PlainText), MessagePayloadKind::Json);
+        assert_eq!(classify_payload(Some("{\"title\":\"hello\"}"), MessageContentStatus::PlainText), MessagePayloadKind::Json);
         assert_eq!(classify_payload(Some("ordinary message"), MessageContentStatus::PlainText), MessagePayloadKind::Text);
         assert_eq!(classify_payload(None, MessageContentStatus::BinaryContent), MessagePayloadKind::BinaryOrUnavailable);
     }
