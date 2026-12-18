@@ -169,3 +169,8 @@ connection.
 The desktop app accepts the documented [wxflow JSON Bundle v1](import-bundle-v1.md)
 format through its local import panel. This is an interchange contract; an
 external provider/export converter must map source data into this format.
+
+
+## Provider instances
+
+See [Provider instance lifecycle](provider-instance-lifecycle.md) for the required three-level identity model, independent lifecycle transitions, sidecar supervision, platform split, and acceptance tests. This contract is not yet implemented: the current database still identifies accounts by `(source_type, source_account_id)`. The migration that introduces durable `source_instance_id` and replaces that uniqueness constraint is a prerequisite for claiming multiple independent runtime instances.
