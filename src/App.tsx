@@ -76,6 +76,16 @@ type NativeImportResult = {
   };
   shardErrors: string[];
 };
+type NativeContactImportReport = {
+  localAccountId: string;
+  databasesRead: number;
+  contactsRead: number;
+  contactsImported: number;
+  skippedInvalidRows: number;
+  skippedOversizedFields: number;
+  shardErrors: string[];
+};
+
 
 type WeChatMediaAccountMetadata = {
   accountDirectory: string;
@@ -234,6 +244,10 @@ export default function App() {
   const [nativeImporting, setNativeImporting] = useState<string | null>(null);
   const [nativeImportErrors, setNativeImportErrors] = useState<Record<string, string>>({});
   const [nativeImportReports, setNativeImportReports] = useState<Record<string, NativeImportResult>>({});
+  const [nativeContactImporting, setNativeContactImporting] = useState<string | null>(null);
+  const [nativeContactImportErrors, setNativeContactImportErrors] = useState<Record<string, string>>({});
+  const [nativeContactImportReports, setNativeContactImportReports] = useState<Record<string, NativeContactImportReport>>({});
+
 
 
   useEffect(() => {
@@ -419,6 +433,38 @@ export default function App() {
       }));
     } finally {
       setNativeImporting(null);
+    }
+  };
+
+
+  const importNativeWechatContacts = async (account: WeChatAccountDiscovery) => {
+    const key = account.accountPath;
+    const contactDatabases = account.databases.filter((database) => database.category === "contact");
+    if (contactDatabases.length === 0) {
+      setNativeContactImportErrors((current) => ({ ...current, [key]: "没有发现联系人数据库。" }));
+      return;
+    }
+    setNativeContactImporting(key);
+    setNativeContactImportErrors((current) => ({ ...current, [key]: "" }));
+    try {
+      const report = await invoke<NativeContactImportReport>("import_native_wechat_contacts", {
+        accountRoot: account.accountPath,
+        sourceAccountId: account.accountId,
+        displayName: account.accountId,
+        contactDatabases: contactDatabases.map((database) => ({
+          relativePath: database.relativePath,
+          keyCandidate: databaseKeyCandidates[account.accountPath + "::" + database.relativePath]?.trim() || null,
+        })),
+      });
+      setNativeContactImportReports((current) => ({ ...current, [key]: report }));
+      setAccounts(await invoke<AccountSummary[]>("list_accounts"));
+    } catch (reason) {
+      setNativeContactImportErrors((current) => ({
+        ...current,
+        [key]: reason instanceof Error ? reason.message : String(reason),
+      }));
+    } finally {
+      setNativeContactImporting(null);
     }
   };
 
@@ -649,6 +695,28 @@ export default function App() {
                     {nativeImporting === account.accountPath ? "正在导入消息…" : "导入消息到客户库"}
                   </button>
                   {nativeImportErrors[account.accountPath] && <small className="error-text">{nativeImportErrors[account.accountPath]}</small>}
+                  <button
+                    type="button"
+                    disabled={nativeContactImporting !== null}
+                    onClick={() => void importNativeWechatContacts(account)}
+                  >
+                    {nativeContactImporting === account.accountPath ? "正在导入联系人…" : "导入联系人资料"}
+                  </button>
+                  {nativeContactImportErrors[account.accountPath] && <small className="error-text">{nativeContactImportErrors[account.accountPath]}</small>}
+                  {nativeContactImportReports[account.accountPath] && (
+                    <div className="schema-report">
+                      <small>
+                        联系人库 {nativeContactImportReports[account.accountPath].databasesRead} 个；
+                        读取 {nativeContactImportReports[account.accountPath].contactsRead} 个；
+                        写入 {nativeContactImportReports[account.accountPath].contactsImported} 个联系人。
+                      </small>
+                      <small>
+                        无效行 {nativeContactImportReports[account.accountPath].skippedInvalidRows}；
+                        超长字段 {nativeContactImportReports[account.accountPath].skippedOversizedFields}
+                      </small>
+                      {nativeContactImportReports[account.accountPath].shardErrors.map((failure) => <small className="error-text" key={failure}>分片未导入：{failure}</small>)}
+                    </div>
+                  )}
                   {nativeImportReports[account.accountPath] && (
                     <div className="schema-report">
                       <strong>本地客户库导入完成</strong>
