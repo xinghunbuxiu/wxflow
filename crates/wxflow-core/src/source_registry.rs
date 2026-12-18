@@ -1,0 +1,121 @@
+use std::{collections::HashMap, sync::Arc};
+
+use crate::source::{SourceAdapter, SourceCapabilities, SourcePlatform};
+
+/// Owns registered source adapters. Providers are optional: an unavailable
+/// provider must never prevent the local database or MCP service from starting.
+#[derive(Clone, Default)]
+pub struct SourceRegistry {
+    adapters: HashMap<&'static str, Arc<dyn SourceAdapter>>,
+}
+
+impl SourceRegistry {
+    pub fn new() -> Self { Self::default() }
+
+    /// Register one provider under its stable source type.
+    /// Duplicate registrations are rejected instead of silently replacing one.
+    pub fn register(&mut self, adapter: Arc<dyn SourceAdapter>) -> Result<(), RegistryError> {
+        let source_type = adapter.source_type();
+        if self.adapters.contains_key(source_type) {
+            return Err(RegistryError::AlreadyRegistered(source_type.to_owned()));
+        }
+        self.adapters.insert(source_type, adapter);
+        Ok(())
+    }
+
+    pub fn get(&self, source_type: &str) -> Result<Arc<dyn SourceAdapter>, RegistryError> {
+        self.adapters.get(source_type).cloned()
+            .ok_or_else(|| RegistryError::NotRegistered(source_type.to_owned()))
+    }
+
+    /// Returns only adapters that explicitly declare support for this build target.
+    pub fn available(&self) -> Vec<(&'static str, SourceCapabilities)> {
+        self.adapters.iter().filter_map(|(source_type, adapter)| {
+            let capabilities = adapter.capabilities();
+            supports_current_platform(&capabilities.supported_platforms)
+                .then_some((*source_type, capabilities))
+        }).collect()
+    }
+
+    pub fn get_for_current_platform(
+        &self,
+        source_type: &str,
+    ) -> Result<Arc<dyn SourceAdapter>, RegistryError> {
+        let adapter = self.get(source_type)?;
+        let capabilities = adapter.capabilities();
+        if !supports_current_platform(&capabilities.supported_platforms) {
+            return Err(RegistryError::UnsupportedPlatform {
+                source_type: source_type.to_owned(),
+                current: current_platform_name(),
+            });
+        }
+        Ok(adapter)
+    }
+}
+
+pub fn supports_current_platform(supported: &[SourcePlatform]) -> bool {
+    if supported.contains(&SourcePlatform::Any) { return true; }
+
+    #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
+    { supported.contains(&SourcePlatform::WindowsX64) }
+
+    #[cfg(all(target_os = "macos", target_arch = "x86_64"))]
+    { supported.contains(&SourcePlatform::MacosIntel) }
+
+    #[cfg(not(any(
+        all(target_os = "windows", target_arch = "x86_64"),
+        all(target_os = "macos", target_arch = "x86_64")
+    )))]
+    { false }
+}
+
+fn current_platform_name() -> &'static str {
+    #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
+    { "windows_x64" }
+    #[cfg(all(target_os = "macos", target_arch = "x86_64"))]
+    { "macos_intel" }
+    #[cfg(not(any(
+        all(target_os = "windows", target_arch = "x86_64"),
+        all(target_os = "macos", target_arch = "x86_64")
+    )))]
+    { "unsupported_build_target" }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RegistryError {
+    AlreadyRegistered(String),
+    NotRegistered(String),
+    UnsupportedPlatform { source_type: String, current: &'static str },
+}
+
+impl std::fmt::Display for RegistryError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::AlreadyRegistered(source_type) =>
+                write!(f, "source adapter '{source_type}' is already registered"),
+            Self::NotRegistered(source_type) =>
+                write!(f, "source adapter '{source_type}' is not registered"),
+            Self::UnsupportedPlatform { source_type, current } =>
+                write!(f, "source adapter '{source_type}' does not support current platform '{current}'"),
+        }
+    }
+}
+impl std::error::Error for RegistryError {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn platform_neutral_adapter_is_available_on_current_build() {
+        assert!(supports_current_platform(&[SourcePlatform::Any]));
+    }
+
+    #[test]
+    fn platform_limited_adapter_is_not_assumed_available() {
+        #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
+        assert!(!supports_current_platform(&[SourcePlatform::MacosIntel]));
+        #[cfg(all(target_os = "macos", target_arch = "x86_64"))]
+        assert!(!supports_current_platform(&[SourcePlatform::WindowsX64]));
+    }
+}
