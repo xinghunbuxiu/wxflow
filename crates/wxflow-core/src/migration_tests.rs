@@ -46,6 +46,12 @@ async fn source_instance_migration_preserves_existing_graph_and_foreign_keys() {
         .execute(&pool).await.unwrap();
     sqlx::raw_sql(include_str!("../migrations/0008_customer_event_evidence_excerpt.sql"))
         .execute(&pool).await.unwrap();
+    sqlx::raw_sql(include_str!("../migrations/0009_customer_activity_history.sql"))
+        .execute(&pool).await.unwrap();
+    sqlx::raw_sql(include_str!("../migrations/0010_account_archival.sql"))
+        .execute(&pool).await.unwrap();
+    sqlx::raw_sql(include_str!("../migrations/0011_sync_observability.sql"))
+        .execute(&pool).await.unwrap();
     sqlx::raw_sql(include_str!("../migrations/0012_message_observation_retention.sql"))
         .execute(&pool).await.unwrap();
 
