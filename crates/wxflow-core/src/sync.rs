@@ -262,7 +262,7 @@ impl SyncStore {
                 .await?;
                 if valid_timestamp == 0 {
                     return Err(sqlx::Error::Protocol(format!(
-                        "message {} has an invalid RFC3339 source timestamp",
+                        "message {} has an invalid ISO-8601 source timestamp or missing timezone",
                         message.source_message_id
                     )));
                 }
@@ -789,6 +789,8 @@ mod tests {
         let merged = merge_metadata(Some(existing), Some(incoming)).unwrap();
         assert_eq!(merged, serde_json::json!({"a":{"b":1,"c":2},"stable":true}));
         assert_eq!(merge_metadata(Some(serde_json::json!({"keep":1})), Some(serde_json::json!({}))),
+            Some(serde_json::json!({"keep":1})));
+        assert_eq!(merge_metadata(Some(serde_json::json!({"keep":1})), Some(Value::Null)),
             Some(serde_json::json!({"keep":1})));
     }
 
