@@ -361,6 +361,7 @@ pub struct WeChatNativeContactImportReport {
     pub databases_read: usize,
     pub contacts_read: usize,
     pub contacts_imported: usize,
+    pub source_observations_saved: usize,
     pub skipped_invalid_rows: usize,
     pub skipped_oversized_fields: usize,
     pub shard_errors: Vec<String>,
@@ -438,11 +439,29 @@ pub async fn import_native_wechat_contacts(
     let contacts_imported = store.upsert_contacts(&local_account_id, &source_contacts).await
         .map_err(|error| format!("写入微信联系人失败: {error}"))? as usize;
 
+    let source_observations: Vec<_> = contacts.values().map(|contact| (
+        contact.username.clone(),
+        serde_json::json!({
+            "username": contact.username,
+            "nickname": contact.nickname,
+            "remark": contact.remark,
+            "alias": contact.alias,
+            "mobile": contact.mobile,
+            "signature": contact.signature,
+            "avatarUrl": contact.avatar_url,
+            "nativeContactType": contact.contact_type,
+        }),
+    )).collect();
+    let source_observations_saved = store.append_contact_source_observations(
+        &local_account_id, "wechat-native", &source_observations,
+    ).await.map_err(|error| format!("保存微信联系人来源快照失败: {error}"))? as usize;
+
     Ok(WeChatNativeContactImportReport {
         local_account_id,
         databases_read,
         contacts_read,
         contacts_imported,
+        source_observations_saved,
         skipped_invalid_rows,
         skipped_oversized_fields,
         shard_errors,
