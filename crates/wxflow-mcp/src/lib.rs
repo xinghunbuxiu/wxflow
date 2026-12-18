@@ -240,6 +240,7 @@ impl WxflowMcp {
             "SELECT c.id,c.account_id,c.display_name,c.remark,c.contact_type,a.display_name,a.source_type FROM contact c JOIN source_account a ON a.id=c.account_id WHERE c.id=?"
         ).bind(args.contact_id.trim()).fetch_optional(&self.pool).await.map_err(db_error)?
             .ok_or_else(|| rmcp::ErrorData::invalid_params("contact_id was not found", None))?;
+        ensure_individual_contact_type(&contact.4)?;
         let rows = sqlx::query_as::<_, (String,String,String,String,f64,String,String,String,Option<String>,Option<String>)>(
             "SELECT id,fact_key,fact_value,evidence_kind,confidence,review_state,lifecycle_state,first_observed_at,last_confirmed_at,superseded_by_fact_id FROM customer_fact WHERE contact_id=? ORDER BY updated_at DESC"
         ).bind(&args.contact_id).fetch_all(&self.pool).await.map_err(db_error)?;
@@ -305,6 +306,7 @@ impl WxflowMcp {
     }
     #[tool(description = "List a contact's dated customer events with their source message references.")]
     async fn list_customer_events(&self, Parameters(args): Parameters<ContactIdArgs>) -> Result<String, rmcp::ErrorData> {
+        ensure_individual_contact(&self.pool, &args.contact_id).await?;
         let rows=sqlx::query_as::<_,(String,String,String,String,String)>("SELECT id,event_type,description,occurred_at,status FROM customer_event WHERE contact_id=? ORDER BY occurred_at DESC")
             .bind(&args.contact_id).fetch_all(&self.pool).await.map_err(db_error)?;
         let mut out=Vec::new();
@@ -317,6 +319,7 @@ impl WxflowMcp {
     }
     #[tool(description = "List follow-up tasks for a contact, including status, due date, rationale and suggested action.")]
     async fn list_followup_tasks(&self, Parameters(args): Parameters<ContactIdArgs>) -> Result<String, rmcp::ErrorData> {
+        ensure_individual_contact(&self.pool, &args.contact_id).await?;
         let rows=sqlx::query_as::<_,(String,Option<String>,Option<String>,String,String,String,Option<String>,String)>("SELECT id,related_conversation_id,related_event_id,title,rationale,suggested_action,due_at,status FROM followup_task WHERE contact_id=? ORDER BY due_at")
             .bind(&args.contact_id).fetch_all(&self.pool).await.map_err(db_error)?;
         let items:Vec<serde_json::Value>=rows.into_iter().map(|(id,conversation,event,title,rationale,action,due,status)|serde_json::json!({"id":id,"relatedConversationId":conversation,"relatedEventId":event,"title":title,"rationale":rationale,"suggestedAction":action,"dueAt":due,"status":status})).collect();
@@ -334,6 +337,7 @@ impl WxflowMcp {
         let contact=sqlx::query_as::<_,(String,String,String,Option<String>,String)>("SELECT id,account_id,display_name,remark,contact_type FROM contact WHERE id=?")
             .bind(&args.contact_id).fetch_optional(&self.pool).await.map_err(db_error)?
             .ok_or_else(||rmcp::ErrorData::invalid_params("contact_id was not found",None))?;
+        ensure_individual_contact_type(&contact.4)?;
         let facts=sqlx::query_as::<_,(String,String,String,String,f64,String,String)>("SELECT id,fact_key,fact_value,evidence_kind,confidence,review_state,lifecycle_state FROM customer_fact WHERE contact_id=? ORDER BY updated_at DESC")
             .bind(&args.contact_id).fetch_all(&self.pool).await.map_err(db_error)?;
         let events=sqlx::query_as::<_,(String,String,String,String,String)>("SELECT id,event_type,description,occurred_at,status FROM customer_event WHERE contact_id=? ORDER BY occurred_at DESC LIMIT 100")
@@ -354,6 +358,7 @@ impl WxflowMcp {
 
     #[tool(description = "List the full audit history for one customer fact, including prior/current values, review state, lifecycle state, action, note and change time.")]
     async fn list_customer_fact_history(&self, Parameters(args): Parameters<FactIdArgs>) -> Result<String, rmcp::ErrorData> {
+        ensure_individual_fact_contact(&self.pool, &args.fact_id).await?;
         let rows=sqlx::query_as::<_,(String,String,Option<String>,Option<String>,Option<String>,Option<String>,Option<String>,Option<String>,Option<String>,String)>(
             "SELECT id,action,previous_fact_value,new_fact_value,previous_review_state,new_review_state,previous_lifecycle_state,new_lifecycle_state,note,changed_at FROM customer_fact_history WHERE fact_id=? ORDER BY changed_at"
         ).bind(&args.fact_id).fetch_all(&self.pool).await.map_err(db_error)?;
@@ -372,6 +377,31 @@ impl WxflowMcp {
         Ok(serde_json::json!({"eventId":args.event_id,"status":args.status,"updated":true}).to_string())
     }
 
+}
+
+async fn ensure_individual_contact(pool: &SqlitePool, contact_id: &str) -> Result<(), rmcp::ErrorData> {
+    let contact_type: Option<String> = sqlx::query_scalar("SELECT contact_type FROM contact WHERE id = ?")
+        .bind(contact_id.trim()).fetch_optional(pool).await.map_err(db_error)?;
+    let contact_type = contact_type.ok_or_else(|| rmcp::ErrorData::invalid_params("contact_id was not found", None))?;
+    ensure_individual_contact_type(&contact_type)
+}
+
+async fn ensure_individual_fact_contact(pool: &SqlitePool, fact_id: &str) -> Result<(), rmcp::ErrorData> {
+    let contact_type: Option<String> = sqlx::query_scalar(
+        "SELECT c.contact_type FROM customer_fact f JOIN contact c ON c.id=f.contact_id WHERE f.id=?"
+    ).bind(fact_id.trim()).fetch_optional(pool).await.map_err(db_error)?;
+    let contact_type = contact_type.ok_or_else(|| rmcp::ErrorData::invalid_params("fact_id was not found", None))?;
+    ensure_individual_contact_type(&contact_type)
+}
+
+fn ensure_individual_contact_type(contact_type: &str) -> Result<(), rmcp::ErrorData> {
+    let normalized = contact_type.trim().to_ascii_lowercase();
+    if matches!(normalized.as_str(), "group" | "chatroom" | "group_chat" | "official" | "official_account" | "service_account" | "subscription_account") {
+        return Err(rmcp::ErrorData::invalid_params(
+            "group chats and official accounts cannot be managed as individual customers", None
+        ));
+    }
+    Ok(())
 }
 
 async fn health() -> &'static str {
