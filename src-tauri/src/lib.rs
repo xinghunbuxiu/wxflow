@@ -15,6 +15,7 @@ pub struct RuntimeState {
     token: String,
     shutdown: Mutex<Option<oneshot::Sender<()>>>,
     sync_store: wxflow_core::sync::SyncStore,
+    database_pool: sqlx::SqlitePool,
 }
 
 impl RuntimeState {
@@ -55,7 +56,8 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             commands::get_service_status,
             commands::get_mcp_connection_info,
-            commands::import_bundle
+            commands::import_bundle,
+            commands::list_accounts
         ])
         .setup(|app| {
             let app_data_dir = app.path().app_data_dir()?;
@@ -79,6 +81,7 @@ pub fn run() {
                 token,
                 shutdown: Mutex::new(Some(shutdown)),
                 sync_store: wxflow_core::sync::SyncStore::new(database.pool()),
+                database_pool: database.pool(),
             });
 
             Ok(())
