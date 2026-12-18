@@ -209,6 +209,63 @@ pub fn fingerprint_database(
     }
 }
 
+
+/// Open one discovered database through a wxflow-owned snapshot, validate an
+/// optional per-database key candidate, and return a structural-only report.
+pub fn inspect_database_file(
+    account_root: &std::path::Path,
+    relative_path: &str,
+    cache_root: &std::path::Path,
+    key_candidate: Option<&str>,
+) -> Result<DatabaseSchemaReport, String> {
+    use std::path::Component;
+
+    let account_root = account_root.canonicalize()
+        .map_err(|error| format!("无法解析微信账号目录: {error}"))?;
+    let relative = std::path::Path::new(relative_path);
+    if relative.as_os_str().is_empty()
+        || relative.components().any(|component| !matches!(component, Component::Normal(_)))
+    {
+        return Err("数据库相对路径无效".to_owned());
+    }
+
+    let db_storage = account_root.join("db_storage").canonicalize()
+        .map_err(|error| format!("无法解析微信数据库目录: {error}"))?;
+    if !db_storage.starts_with(&account_root) {
+        return Err("微信数据库目录越过账号目录边界".to_owned());
+    }
+
+    let source_path = account_root.join(relative);
+    let source_path = source_path.canonicalize()
+        .map_err(|error| format!("无法解析数据库文件: {error}"))?;
+    if !source_path.starts_with(&db_storage) {
+        return Err("数据库文件不在账号 db_storage 目录内".to_owned());
+    }
+
+    let snapshot = crate::wechat_db::DatabaseSnapshot::capture(&source_path, cache_root)?;
+    let format = crate::wechat_db::detect_format(snapshot.path())?;
+    let key = match (format, key_candidate) {
+        (crate::wechat_db::DatabaseFormat::PlainSqlite, None) => None,
+        (crate::wechat_db::DatabaseFormat::PlainSqlite, Some(_)) => {
+            return Err("该文件已经是普通 SQLite，不应传入加密数据库密钥".to_owned());
+        }
+        (crate::wechat_db::DatabaseFormat::EncryptedOrUnknown, None) => {
+            return Err("该数据库已加密或格式未知；需要匹配此数据库的密钥候选".to_owned());
+        }
+        (crate::wechat_db::DatabaseFormat::EncryptedOrUnknown, Some(candidate)) => {
+            let candidate = crate::wechat_keys::DatabaseKeyCandidate::parse(candidate)?;
+            if !candidate.matches_database(snapshot.path())? {
+                return Err("密钥候选的数据库盐值与此文件不匹配".to_owned());
+            }
+            Some(candidate.into_database_key())
+        }
+    };
+
+    let opened = crate::wechat_db::open_snapshot_readonly(snapshot, key.as_ref())?;
+    let schemas = crate::wechat_db::inspect_schema(opened.connection())?;
+    Ok(fingerprint_database(relative_path.to_owned(), &schemas))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
