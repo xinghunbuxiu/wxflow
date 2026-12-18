@@ -6,6 +6,7 @@ use wxflow_core::{
     source::SourceAdapter,
     source_registry::SourceRegistry,
     sync_coordinator::{SyncCoordinator, SyncReport},
+    provider_instance::{ProviderInstance, ProviderInstanceStore, ProviderPlatform},
 };
 
 use crate::RuntimeState;
@@ -81,4 +82,28 @@ pub async fn list_accounts(state: State<'_, RuntimeState>) -> Result<Vec<Account
         id, source_type, source_instance_id, source_account_id, display_name, status, sync_state, last_sync_at, last_sync_error
     }).collect())
     .map_err(|error| format!("读取账号列表失败：{error}"))
+}
+
+#[tauri::command]
+pub async fn list_provider_instances(
+    state: State<'_, RuntimeState>,
+) -> Result<Vec<ProviderInstance>, String> {
+    ProviderInstanceStore::new(state.database_pool.clone())
+        .list()
+        .await
+        .map_err(|error| format!("读取数据源实例失败：{error}"))
+}
+
+#[tauri::command]
+pub async fn create_provider_instance(
+    source_type: String,
+    display_name: String,
+    platform: ProviderPlatform,
+    config_json: String,
+    state: State<'_, RuntimeState>,
+) -> Result<ProviderInstance, String> {
+    ProviderInstanceStore::new(state.database_pool.clone())
+        .create(&source_type, &display_name, platform, &config_json)
+        .await
+        .map_err(|error| format!("创建数据源实例失败：{error}"))
 }
