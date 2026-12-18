@@ -105,12 +105,12 @@ type EngagementNotification = {
 };
 type PendingEngagementPlan = {
   planId: string; title: string; objective: string; rationale: string; status: string; recipientCount: number;
-  maxPerDay: number; maxPerHour: number; quietHoursStart: string | null; quietHoursEnd: string | null; createdAt: string;
+  maxPerDay: number; maxPerHour: number; quietHoursStart: string | null; quietHoursEnd: string | null; quietHoursTimezone: string | null; createdAt: string;
 };
 type EngagementPlanPreview = {
   planId: string; title: string; objective: string; rationale: string; status: string;
   recipientCount: number; maxPerDay: number; maxPerHour: number; quietHoursStart: string | null;
-  quietHoursEnd: string | null; offset: number; limit: number; totalMatching: number; hasMore: boolean;
+  quietHoursEnd: string | null; quietHoursTimezone: string | null; offset: number; limit: number; totalMatching: number; hasMore: boolean;
   recipientQuery: string | null; approvalScope: string;
   summary: { matchedRecipients: number; awaitingApproval: number; queued: number; sent: number; scheduled: number; withEvidence: number };
   items: Array<{ itemId: string; contactId: string; recipientName: string; conversationId: string;
@@ -918,7 +918,7 @@ export default function App() {
         {pendingEngagementPlans.length > 0 ? pendingEngagementPlans.map((plan) => <div className="schema-report" key={plan.planId}>
           <strong>{plan.title} · {plan.recipientCount.toLocaleString()} 位客户</strong>
           <small>目标：{plan.objective}</small><small>策略依据：{plan.rationale}</small>
-          <small>限速：每天 {plan.maxPerDay} 条、每小时 {plan.maxPerHour} 条；免打扰：{plan.quietHoursStart && plan.quietHoursEnd ? plan.quietHoursStart + "-" + plan.quietHoursEnd : "未设置"}</small>
+          <small>限速：每天 {plan.maxPerDay} 条、每小时 {plan.maxPerHour} 条；免打扰：{plan.quietHoursStart && plan.quietHoursEnd ? plan.quietHoursStart + "-" + plan.quietHoursEnd + "（" + (plan.quietHoursTimezone || "时区未配置") + "）" : "未设置"}</small>
           <small>当前状态：{plan.status === "pending_approval" ? "待确认" : plan.status === "approved" ? "执行已授权" : "已暂停"}</small>
           <div className="engagement-actions">
             <button type="button" disabled={engagementBusy} onClick={() => void openEngagementPreview(plan.planId)}>查看方案抽样与证据</button>
