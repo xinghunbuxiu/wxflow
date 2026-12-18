@@ -39,6 +39,7 @@ type AccountSummary = {
   syncState: string;
   lastSyncAt: string | null;
   lastSyncError: string | null;
+  archivedAt: string | null;
 };
 
 type McpConnectionInfo = {
@@ -233,6 +234,15 @@ export default function App() {
         setError(reason instanceof Error ? reason.message : String(reason));
       });
   }, []);
+
+  const toggleAccountArchive = async (account: AccountSummary) => {
+    try {
+      await invoke(account.archivedAt ? "restore_source_account" : "archive_source_account", { accountId: account.id });
+      setAccounts(await invoke<AccountSummary[]>("list_accounts"));
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : String(reason));
+    }
+  };
 
   const handleImport = async (event: ChangeEvent<HTMLInputElement>) => {
     const file = event.currentTarget.files?.[0];
@@ -526,7 +536,9 @@ export default function App() {
                   <strong>{account.displayName || account.sourceAccountId}</strong>
                   <span>{account.sourceType} · 实例 {account.sourceInstanceId} · {account.sourceAccountId}</span>
                 </div>
-                <span className={account.syncState === "completed" ? "account-state complete" : account.syncState === "failed" ? "account-state failed" : "account-state"}>{account.syncState}</span>
+                <span className={account.archivedAt ? "account-state" : account.syncState === "completed" ? "account-state complete" : account.syncState === "failed" ? "account-state failed" : "account-state"}>{account.archivedAt ? "已归档" : account.syncState}</span>
+                <button type="button" className="secondary-button" onClick={() => void toggleAccountArchive(account)}>{account.archivedAt ? "恢复账号" : "归档账号"}</button>
+                {account.archivedAt && <p className="muted account-error">归档于 {account.archivedAt}；本地消息和客户历史均保留。</p>}
                 {account.lastSyncError && <p className="error-text account-error">{account.lastSyncError}</p>}
               </article>
             ))}
