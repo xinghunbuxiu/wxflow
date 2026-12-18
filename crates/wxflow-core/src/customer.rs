@@ -437,6 +437,37 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn lifecycle_updates_reject_group_contacts_at_storage_boundary() {
+        let (db, store, path) = fixture().await;
+        let fact = store.record_fact("c1", "need", "quotation", "explicit", 0.9, &["m1".into()])
+            .await.unwrap();
+        let event = store.create_event(
+            "c1", "quotation_requested", "Requested a quotation",
+            "2026-12-18T10:00:00+08:00", &["m1".into()],
+        ).await.unwrap();
+        let task = store.create_followup_task(
+            "c1", Some("v1"), Some(&event), "Prepare quote",
+            "Customer requested a quote", "Prepare the quote", None,
+        ).await.unwrap();
+
+        sqlx::query("UPDATE contact SET contact_type='group' WHERE id='c1'")
+            .execute(&db.pool()).await.unwrap();
+
+        assert!(store.review_fact(&fact, "confirmed", "current", None, None).await.is_err());
+        assert!(store.update_event_status(&event, "resolved").await.is_err());
+        assert!(store.update_followup_task(&task, "planned", None).await.is_err());
+
+        let states: (String, String, String) = sqlx::query_as(
+            "SELECT
+               (SELECT review_state FROM customer_fact WHERE id=?),
+               (SELECT status FROM customer_event WHERE id=?),
+               (SELECT status FROM followup_task WHERE id=?)"
+        ).bind(&fact).bind(&event).bind(&task).fetch_one(&db.pool()).await.unwrap();
+        assert_eq!(states, ("unreviewed".into(), "open".into(), "suggested".into()));
+        drop(store); drop(db); let _ = fs::remove_file(path);
+    }
+
+    #[tokio::test]
     async fn events_tasks_and_versioned_summaries_are_persisted() {
         let (db, store, path) = fixture().await;
         let event = store.create_event("c1","quotation_requested","Customer requested a quotation","2026-12-18T10:00:00+08:00",&["m1".into()]).await.unwrap();
