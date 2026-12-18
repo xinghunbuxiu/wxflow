@@ -58,6 +58,8 @@ pub fn run() {
             commands::get_mcp_connection_info,
             commands::import_bundle,
             commands::list_accounts,
+            commands::list_local_conversations,
+            commands::read_local_conversation_timeline,
             commands::archive_source_account,
             commands::restore_source_account,
             commands::list_provider_instances,
