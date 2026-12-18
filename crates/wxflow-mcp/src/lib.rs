@@ -789,7 +789,7 @@ impl WxflowMcp {
             .map_err(|e|rmcp::ErrorData::invalid_params(e.to_string(),None))?;
         Ok(serde_json::json!({"taskId":args.task_id,"status":args.status,"dueAt":args.due_at,"updated":true}).to_string())
     }
-    #[tool(description = "Create a multi-recipient engagement plan with individually addressed message drafts. The exact recipient/draft preview is persisted as pending approval; no message is sent.")]
+    #[tool(description = "Create a multi-recipient engagement plan with individually addressed message drafts. The exact recipient/draft preview is persisted as pending approval; no message is sent. If quiet-hour start/end values are provided, quiet_hours_timezone must be a valid IANA timezone.")]
     async fn create_engagement_plan(&self, Parameters(args): Parameters<CreateEngagementPlanArgs>) -> Result<String, rmcp::ErrorData> {
         let account_id=args.account_id.trim();
         let title=args.title.trim();
@@ -832,7 +832,7 @@ impl WxflowMcp {
             .bind(&plan_id).bind(account_id).bind(title).bind(objective).bind(rationale)
             .bind(args.items.len() as i64).bind(args.max_per_day).bind(args.max_per_hour)
             .bind(args.quiet_hours_start.as_deref()).bind(args.quiet_hours_end.as_deref())
-            .bind(args.quiet_hours_timezone.as_deref())
+            .bind(args.quiet_hours_timezone.as_deref().map(str::trim))
             .execute(&mut *tx).await.map_err(db_error)?;
         for item in &args.items {
             let contact_id=item.contact_id.trim();
