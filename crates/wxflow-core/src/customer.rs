@@ -406,6 +406,8 @@ mod tests {
         let replacement=store.record_fact("c1","need","quotation_and_delivery","explicit",0.99,&["m1".into()]).await.unwrap();
         store.review_fact(&fact,"corrected","current",Some("quotation and delivery estimate"),Some("Corrected after re-reading evidence")).await.unwrap();
         store.supersede_fact(&fact,&replacement,Some("Replacement fact")).await.unwrap();
+        assert!(store.review_fact(&fact,"confirmed","current",None,Some("must remain superseded")).await.is_err());
+        assert!(store.review_fact(&replacement,"confirmed","superseded",None,Some("invalid transition")).await.is_err());
         let history: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM customer_fact_history WHERE fact_id = ?")
             .bind(&fact).fetch_one(&db.pool()).await.unwrap();
         assert_eq!(history, 4);
