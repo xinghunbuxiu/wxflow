@@ -123,8 +123,9 @@ Links a fact to the exact source messages that support or contradict it.
 - message_id
 - evidence_role (supports, contradicts, supersedes); contradicting evidence moves a current fact to disputed and appends fact history
 - excerpt (optional, bounded)
+- message_observation_id (nullable FK to the exact provider representation used when the evidence was recorded)
 
-Unique key: (fact_id, message_id, evidence_role).
+Unique key: (fact_id, message_id, evidence_role). Evidence is immutable and cannot be updated or deleted. New contradictory or supporting material is appended as a separate evidence record. When an observation exists, evidence pins that exact observation; legacy rows without an unambiguous matching observation remain unpinned rather than guessing.
 
 ### customer_event
 Stores dated relationship events and commitments, for example requested a quote, asked for a callback, objection raised, or purchase completed.
@@ -138,9 +139,13 @@ Stores dated relationship events and commitments, for example requested a quote,
 - created_at
 
 ### customer_event_evidence
-Links events to supporting source messages.
+Links events to supporting source messages and, when available, the exact provider observation used.
 - event_id
 - message_id
+- message_observation_id (nullable FK)
+- excerpt
+
+Customer facts and events are retained as history: withdraw/supersede facts or change event status instead of hard-deleting them. Fact/event evidence and their history tables are append-only.
 
 ### followup_task
 Tracks an action for the operator.
@@ -183,7 +188,7 @@ Tracks backfill and incremental sync jobs.
 1. Source message identity is scoped to its source conversation/account.
 2. Re-importing the same source message must be idempotent.
 3. Derived summaries, facts, events, and tasks must retain provenance.
-4. A fact update must not erase previous evidence or prior values.
+4. A fact update must not erase previous evidence or prior values; evidence pins the source observation when available.
 5. Inferred facts remain distinguishable from explicit statements.
 6. Customer lifecycle status is derived from events and tasks, not a destructive field on the contact row.
 7. Group conversations must not accidentally become individual customer profiles.
