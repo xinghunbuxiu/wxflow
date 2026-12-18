@@ -37,6 +37,7 @@ type AccountSummary = {
   displayName: string | null;
   status: string;
   syncState: string;
+  syncStage: string | null;
   lastSyncAt: string | null;
   lastSyncError: string | null;
   archivedAt: string | null;
@@ -539,7 +540,8 @@ export default function App() {
                 <span className={account.archivedAt ? "account-state" : account.syncState === "completed" ? "account-state complete" : account.syncState === "failed" ? "account-state failed" : "account-state"}>{account.archivedAt ? "已归档" : account.syncState}</span>
                 <button type="button" className="secondary-button" onClick={() => void toggleAccountArchive(account)}>{account.archivedAt ? "恢复账号" : "归档账号"}</button>
                 {account.archivedAt && <p className="muted account-error">归档于 {account.archivedAt}；本地消息和客户历史均保留。</p>}
-                {account.lastSyncError && <p className="error-text account-error">{account.lastSyncError}</p>}
+                {account.syncState === "running" && account.syncStage && <small className="muted">同步阶段：{({ contacts: "联系人", conversations: "会话", messages: "消息" } as Record<string, string>)[account.syncStage] ?? account.syncStage}</small>}
+                 {account.lastSyncError && <p className="error-text account-error">{account.lastSyncError}</p>}
               </article>
             ))}
           </div>
