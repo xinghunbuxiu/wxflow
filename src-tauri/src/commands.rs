@@ -346,6 +346,109 @@ pub async fn import_native_wechat_messages(
     Ok(WeChatNativeImportResult { report, shard_errors })
 }
 
+
+#[derive(Debug, Clone, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WeChatNativeContactImportInput {
+    pub relative_path: String,
+    pub key_candidate: Option<String>,
+}
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WeChatNativeContactImportReport {
+    pub local_account_id: String,
+    pub databases_read: usize,
+    pub contacts_read: usize,
+    pub contacts_imported: usize,
+    pub skipped_invalid_rows: usize,
+    pub skipped_oversized_fields: usize,
+    pub shard_errors: Vec<String>,
+}
+
+#[tauri::command]
+pub async fn import_native_wechat_contacts(
+    account_root: String,
+    source_account_id: String,
+    display_name: Option<String>,
+    contact_databases: Vec<WeChatNativeContactImportInput>,
+    app: tauri::AppHandle,
+    state: State<'_, RuntimeState>,
+) -> Result<WeChatNativeContactImportReport, String> {
+    if source_account_id.trim().is_empty() {
+        return Err("微信来源账号标识不能为空".to_owned());
+    }
+    if contact_databases.is_empty() || contact_databases.len() > 16 {
+        return Err("请选择 1 到 16 个微信联系人数据库".to_owned());
+    }
+    let cache_root = app.path().app_cache_dir()
+        .map_err(|error| format!("无法获取 wxflow 缓存目录: {error}"))?
+        .join("wechat-snapshots");
+    let account_path = std::path::Path::new(&account_root);
+    let mut contacts = std::collections::BTreeMap::<String, wxflow_core::wechat_contacts::NativeWeChatContact>::new();
+    let mut shard_errors = Vec::new();
+    let mut databases_read = 0usize;
+    let mut skipped_invalid_rows = 0usize;
+    let mut skipped_oversized_fields = 0usize;
+
+    for input in &contact_databases {
+        match wxflow_core::wechat_contacts::read_contacts_from_database_file(
+            account_path,
+            &input.relative_path,
+            &cache_root,
+            input.key_candidate.as_deref(),
+            50_000,
+        ) {
+            Ok(read) => {
+                databases_read += 1;
+                skipped_invalid_rows += read.skipped_invalid_rows;
+                skipped_oversized_fields += read.skipped_oversized_fields;
+                for contact in read.contacts {
+                    contacts.entry(contact.username.clone()).or_insert(contact);
+                    if contacts.len() >= 50_000 { break; }
+                }
+            }
+            Err(error) => shard_errors.push(format!("{}：{error}", input.relative_path)),
+        }
+        if contacts.len() >= 50_000 { break; }
+    }
+    if databases_read == 0 {
+        return Err(format!("没有可读取的联系人数据库：{}", shard_errors.join("；")));
+    }
+
+    let store = wxflow_core::sync::SyncStore::new(state.database_pool.clone());
+    let account = wxflow_core::source::SourceAccount {
+        source_account_id: source_account_id.clone(),
+        display_name,
+        status: "active".to_owned(),
+    };
+    let local_account_id = store.upsert_account("wechat-native", &source_account_id, &account)
+        .await.map_err(|error| format!("创建本地微信账号映射失败: {error}"))?;
+    let source_contacts: Vec<_> = contacts.values().map(|contact| wxflow_core::source::SourceContact {
+        source_contact_id: contact.username.clone(),
+        display_name: contact.nickname.as_deref()
+            .filter(|value| !value.trim().is_empty())
+            .or(contact.alias.as_deref())
+            .unwrap_or(&contact.username)
+            .to_owned(),
+        remark: contact.remark.clone(),
+        contact_type: "individual".to_owned(),
+    }).collect();
+    let contacts_read = source_contacts.len();
+    let contacts_imported = store.upsert_contacts(&local_account_id, &source_contacts).await
+        .map_err(|error| format!("写入微信联系人失败: {error}"))? as usize;
+
+    Ok(WeChatNativeContactImportReport {
+        local_account_id,
+        databases_read,
+        contacts_read,
+        contacts_imported,
+        skipped_invalid_rows,
+        skipped_oversized_fields,
+        shard_errors,
+    })
+}
+
 #[tauri::command]
 pub fn get_service_status(state: State<'_, RuntimeState>) -> wxflow_core::status::RuntimeStatus {
     state.status()
