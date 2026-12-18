@@ -55,6 +55,13 @@ pub fn read_wechat_database_messages(
 }
 
 
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WeChatMediaInspection {
+    pub index: wxflow_core::wechat_resources::NativeMessageResourceRead,
+    pub attribution: wxflow_core::wechat_media_index::MediaAttributionReport,
+}
+
 #[tauri::command]
 pub fn read_wechat_database_resources(
     account_root: String,
@@ -62,7 +69,7 @@ pub fn read_wechat_database_resources(
     key_candidate: Option<String>,
     row_limit: Option<usize>,
     app: tauri::AppHandle,
-) -> Result<wxflow_core::wechat_resources::NativeMessageResourceRead, String> {
+) -> Result<WeChatMediaInspection, String> {
     let cache_root = app.path().app_cache_dir()
         .map_err(|error| format!("无法获取 wxflow 缓存目录: {error}"))?
         .join("wechat-snapshots");
@@ -73,11 +80,16 @@ pub fn read_wechat_database_resources(
         key_candidate.as_deref(),
     )?;
     let schemas = wxflow_core::wechat_db::inspect_schema(opened.connection())?;
-    wxflow_core::wechat_resources::read_message_resource_rows(
+    let index = wxflow_core::wechat_resources::read_message_resource_rows(
         opened.connection(),
         &schemas,
         row_limit.unwrap_or(500),
-    )
+    )?;
+    let attribution = wxflow_core::wechat_media_index::attribute_media_files(
+        std::path::Path::new(&account_root),
+        &index,
+    )?;
+    Ok(WeChatMediaInspection { index, attribution })
 }
 
 #[tauri::command]
