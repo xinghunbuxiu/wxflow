@@ -1010,7 +1010,7 @@ pub async fn get_engagement_delivery_readiness(
           SUM(CASE WHEN status='queued' THEN 1 ELSE 0 END),
           SUM(CASE WHEN status='sending' THEN 1 ELSE 0 END),
           SUM(CASE WHEN status='sent' THEN 1 ELSE 0 END),
-          SUM(CASE WHEN status='failed' THEN 1 ELSE 0 END),
+          SUM(CASE WHEN status='failed' AND NOT EXISTS(SELECT 1 FROM engagement_delivery_hold h WHERE h.item_id=engagement_plan_item.id AND h.resolution='pending') THEN 1 ELSE 0 END),
           SUM(CASE WHEN status='cancelled' THEN 1 ELSE 0 END),
           SUM(CASE WHEN EXISTS(SELECT 1 FROM engagement_delivery_hold h WHERE h.item_id=engagement_plan_item.id AND h.resolution='pending') THEN 1 ELSE 0 END)
          FROM engagement_plan_item")
