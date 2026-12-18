@@ -22,13 +22,23 @@ The database reader does not acquire keys itself. The observed desktop format us
 
 Before SQLCipher access, `DatabaseSnapshot` copies the database and its `-wal` sidecar into a wxflow-owned private cache directory and checks source file metadata for stability. SQLite may create its `-shm` file only inside that cache. This is necessary because current message data can remain in WAL pages; reading only the main database can silently omit recent messages. Snapshot acquisition retries when the source changes during copying.
 
-### 3. Next implementation stages
+### 3. Schema fingerprinting and message decoding
+
+`wxflow_core::wechat_schema` identifies message shards from the `Msg_*` table prefix plus required column signatures, not from a fixed table name. It also recognizes the observed contact, chat-room, group-member, session, sender-map, message-resource, resource-detail, and voice-resource table signatures. FTS shadow tables are classified as auxiliary. Unknown tables are retained as unknown and counted; a partial or unfamiliar table is not treated as a message table.
+
+`wxflow_core::wechat_messages` reads bounded pages from each recognized message table. It extracts local/server IDs, message type, sort sequence, timestamp, sender row ID, and content. The `Name2Id` sender map is read from the same database file only; row IDs are never reused across shards. The `Msg_<hash>` suffix remains an opaque conversation reference until a verified session mapping exists.
+
+Content decoding uses the `WCDB_CT_message_content` marker. Marker 0 or an unmarked UTF-8 value is treated as plain text; marker 4 or the Zstandard frame magic selects bounded Zstandard decompression. Output is capped at 16 MiB per message. Unsupported markers, invalid UTF-8, oversized content, and decompression errors are explicit statuses, not guessed text. Each table query has a configurable hard limit and results are sorted by timestamp/local ID.
+
+The desktop UI exposes structural inspection and an explicit first-20-message preview. A temporary key candidate can be entered for development verification; it is passed only to the current native command and is not stored in SQLite or configuration.
+
+### 4. Next implementation stages
 
 1. macOS Apple Silicon: discover the running WeChat process and implement an explicit, permission-aware, versioned key-acquisition provider. Do not silently re-sign, patch, or modify the WeChat application; do not request root as an automatic prerequisite.
 2. Validate candidate key material against each database independently; never assume one account-wide or global key.
 3. Read the database schema and map contacts, sessions, message shards and media indexes using observed table/column signatures. A message shard may contain a separate message table for each conversation; discover these by schema signature rather than assuming one fixed table name.
-4. Decode message content while preserving raw values and explicit unsupported-format gaps.
-5. Add WAL-aware snapshot consistency and incremental change detection.
+4. Expand message decoding for structured XML, group sender prefixes, rich-message protobuf metadata, and media references while preserving unsupported-format gaps.
+5. Add stronger WAL-aware snapshot consistency and incremental change detection.
 6. Add Windows x64 and macOS Intel key-acquisition providers against the same core interfaces.
 
 ## Format research notes
