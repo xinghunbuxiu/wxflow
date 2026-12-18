@@ -14,6 +14,7 @@ pub struct RuntimeState {
     endpoint: String,
     token: String,
     shutdown: Mutex<Option<oneshot::Sender<()>>>,
+    sync_store: wxflow_core::sync::SyncStore,
 }
 
 impl RuntimeState {
@@ -53,7 +54,8 @@ pub fn run() {
     let app = tauri::Builder::default()
         .invoke_handler(tauri::generate_handler![
             commands::get_service_status,
-            commands::get_mcp_connection_info
+            commands::get_mcp_connection_info,
+            commands::import_bundle
         ])
         .setup(|app| {
             let app_data_dir = app.path().app_data_dir()?;
@@ -76,6 +78,7 @@ pub fn run() {
                 endpoint: format!("http://{address}/mcp"),
                 token,
                 shutdown: Mutex::new(Some(shutdown)),
+                sync_store: wxflow_core::sync::SyncStore::new(database.pool()),
             });
 
             Ok(())
