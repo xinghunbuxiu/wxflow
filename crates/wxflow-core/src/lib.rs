@@ -12,6 +12,7 @@ pub mod wechat_db;
 pub mod wechat_keys;
 pub mod wechat_schema;
 pub mod wechat_messages;
+pub mod wechat_media;
 
 use std::path::Path;
 
