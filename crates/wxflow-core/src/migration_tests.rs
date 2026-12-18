@@ -49,6 +49,29 @@ async fn source_instance_migration_preserves_existing_graph_and_foreign_keys() {
     sqlx::raw_sql(include_str!("../migrations/0012_message_observation_retention.sql"))
         .execute(&pool).await.unwrap();
 
+    sqlx::query("INSERT INTO message_observation (id,message_id,source_created_at,content_text) VALUES ('observation-old','message-old','2026-12-18T10:00:00+08:00','Need a quote')")
+        .execute(&pool).await.unwrap();
+    sqlx::raw_sql(include_str!("../migrations/0013_customer_evidence_observation.sql"))
+        .execute(&pool).await.unwrap();
+
+    let pinned_observation: Option<String> = sqlx::query_scalar(
+        "SELECT message_observation_id FROM customer_fact_evidence WHERE fact_id='fact-old' AND message_id='message-old'"
+    ).fetch_one(&pool).await.unwrap();
+    assert_eq!(pinned_observation.as_deref(), Some("observation-old"));
+
+    let fact_delete = sqlx::query("DELETE FROM customer_fact WHERE id='fact-old'")
+        .execute(&pool).await;
+    assert!(fact_delete.is_err(), "customer facts must be withdrawn or superseded, not hard-deleted");
+    let evidence_update = sqlx::query("UPDATE customer_fact_evidence SET excerpt='rewritten' WHERE fact_id='fact-old'")
+        .execute(&pool).await;
+    assert!(evidence_update.is_err(), "evidence records must be immutable");
+
+    sqlx::query("INSERT INTO customer_event (id,contact_id,event_type,description,occurred_at) VALUES ('event-old','contact-old','quote','Requested quote','2026-12-18T10:00:00+08:00')")
+        .execute(&pool).await.unwrap();
+    let event_delete = sqlx::query("DELETE FROM customer_event WHERE id='event-old'")
+        .execute(&pool).await;
+    assert!(event_delete.is_err(), "customer events must be retained as history");
+
     let contact_delete = sqlx::query("DELETE FROM contact WHERE id='contact-old'")
         .execute(&pool).await;
     assert!(contact_delete.is_err(), "historical contacts must not be hard-deleted");
