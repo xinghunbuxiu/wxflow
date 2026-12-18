@@ -184,9 +184,6 @@ impl CustomerStore {
             return Err(invalid("task title, rationale and suggested action are required"));
         }
         let mut tx = self.pool.begin().await?;
-        let account_id: String = sqlx::query_scalar("SELECT account_id FROM contact WHERE id = ?")
-            .bind(contact_id).fetch_optional(&mut *tx).await?
-            .ok_or_else(|| invalid("contact was not found"))?;
         ensure_individual_customer(&mut tx, contact_id).await?;
         if let Some(conversation_id) = conversation_id {
             let valid: Option<i64> = sqlx::query_scalar(
@@ -199,7 +196,7 @@ impl CustomerStore {
         }
         if let Some(event_id) = event_id {
             let valid: Option<i64> = sqlx::query_scalar("SELECT 1 FROM customer_event WHERE id = ? AND contact_id = ?")
-                .bind(event_id).bind(contact_id).fetch_optional(&self.pool).await?;
+                .bind(event_id).bind(contact_id).fetch_optional(&mut *tx).await?;
             if valid.is_none() { return Err(invalid("related event does not belong to this contact")); }
         }
         let id = Uuid::new_v4().to_string();
@@ -209,7 +206,8 @@ impl CustomerStore {
              VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'suggested')"
         ).bind(&id).bind(contact_id).bind(conversation_id).bind(event_id)
             .bind(title.trim()).bind(rationale.trim()).bind(suggested_action.trim()).bind(due_at)
-            .execute(&self.pool).await?;
+            .execute(&mut *tx).await?;
+        tx.commit().await?;
         Ok(id)
     }
 
