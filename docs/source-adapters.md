@@ -134,3 +134,23 @@ path on both Windows x64 and macOS Intel.
 The adapter is an ingestion source, not a live connection to WeChat. A future
 Windows wxauto bridge can provide live reads independently without changing
 this portable fallback.
+
+
+## Sync coordinator
+
+SyncCoordinator now connects the runtime registry to SyncStore. It resolves a
+provider for the current native platform, validates its required read
+capabilities, fetches accounts and all contact/conversation/message pages, and
+persists normalized records. Message pages and their continuation cursor are
+stored transactionally through SyncStore.
+
+The first coordinator deliberately performs a full idempotent scan. It does
+not claim incremental synchronization merely because a provider returns a
+cursor; durable resume/checkpoint policy for contacts and conversations is a
+separate step. Pagination is guarded against missing/repeated cursors and
+unbounded loops. A failed provider call stops the run and returns an error;
+already committed pages remain safe to replay.
+
+ImportBundleAdapter can therefore populate the same local database on Windows
+x64 and macOS Intel. It remains an explicit import source, not a live WeChat
+connection.
