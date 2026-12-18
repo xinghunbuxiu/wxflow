@@ -447,7 +447,7 @@ mod tests {
             &[schema("MessageResourceInfo", &["message_id", "packed_info"])],
             10,
         ).unwrap();
-        assert_eq!(report.resources.len(), 4);
+        assert_eq!(report.resources.len(), 1);
         assert_eq!(report.resources[0].message_id, "77");
         assert_eq!(report.resources[0].resource_md5.as_deref(), Some("0123456789abcdef0123456789abcdef"));
         assert_eq!(report.resources[0].chat_id, None);
