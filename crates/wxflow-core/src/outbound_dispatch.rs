@@ -53,6 +53,30 @@ pub async fn dispatch_one(
 
     let lease = Uuid::new_v4().to_string();
     let mut tx = pool.begin().await.map_err(|e| format!("begin queue claim: {e}"))?;
+    sqlx::query(
+        "INSERT OR IGNORE INTO engagement_delivery_hold (item_id,resolution,reason)
+         SELECT id,'pending','Worker lease expired during submission; delivery outcome must be reconciled'
+         FROM engagement_plan_item WHERE status='sending' AND lease_expires_at IS NOT NULL
+           AND datetime(lease_expires_at)<=datetime('now')"
+    ).execute(&mut *tx).await.map_err(|e| format!("quarantine expired outbound leases: {e}"))?;
+    sqlx::query(
+        "INSERT INTO engagement_delivery_event (id,item_id,attempt_no,event_type,provider_type,detail_code,detail_summary)
+         SELECT lower(hex(randomblob(16))),id,attempt_count,'outcome_unknown','wechat',
+                'worker_lease_expired','Worker lease expired while submission outcome was unknown'
+         FROM engagement_plan_item WHERE status='sending' AND lease_expires_at IS NOT NULL
+           AND datetime(lease_expires_at)<=datetime('now')
+           AND NOT EXISTS(SELECT 1 FROM engagement_delivery_event e
+             WHERE e.item_id=engagement_plan_item.id AND e.attempt_no=engagement_plan_item.attempt_count
+               AND e.event_type='outcome_unknown')"
+    ).execute(&mut *tx).await.map_err(|e| format!("audit expired outbound leases: {e}"))?;
+    sqlx::query(
+        "UPDATE engagement_plan_item SET status='failed',
+         last_error='OUTCOME_UNKNOWN: worker lease expired during submission',
+         lease_token=NULL,lease_expires_at=NULL,updated_at=CURRENT_TIMESTAMP
+         WHERE status='sending' AND lease_expires_at IS NOT NULL
+           AND datetime(lease_expires_at)<=datetime('now')"
+    ).execute(&mut *tx).await.map_err(|e| format!("close expired outbound leases: {e}"))?;
+
     let claimed_id: Option<String> = sqlx::query_scalar(
         "UPDATE engagement_plan_item
          SET status='sending',attempt_count=attempt_count+1,
@@ -247,11 +271,7 @@ async fn release_claim(
 }
 
 async fn mark_unknown(pool:&SqlitePool,item:&ClaimedItem,lease:&str,code:&str,reason:&str)->Result<(),String>{
-    record_unknown(pool,item,lease,code,reason).await?;
-    let mut tx=pool.begin().await.map_err(|e|format!("begin unknown outcome update: {e}"))?;
-    sqlx::query("UPDATE engagement_delivery_hold SET resolution='pending',reason=?,updated_at=CURRENT_TIMESTAMP WHERE item_id=?")
-        .bind(reason).bind(&item.id).execute(&mut *tx).await.map_err(|e|format!("update unknown delivery hold: {e}"))?;
-    tx.commit().await.map_err(|e|format!("commit unknown outcome: {e}"))
+    record_unknown(pool,item,lease,code,reason).await
 }
 
 async fn record_unknown(pool:&SqlitePool,item:&ClaimedItem,lease:&str,code:&str,reason:&str)->Result<(),String>{
