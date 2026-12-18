@@ -27,6 +27,7 @@ pub enum ResourceMessageLinkStatus {
 pub struct LinkedMessageIdentity {
     pub table_name: String,
     pub conversation_ref: String,
+    pub conversation_username: Option<String>,
     pub local_id: Option<i64>,
     pub server_id: Option<i64>,
     pub create_time: Option<i64>,
@@ -48,6 +49,7 @@ fn identity(message: &NativeWeChatMessage) -> LinkedMessageIdentity {
     LinkedMessageIdentity {
         table_name: message.table_name.clone(),
         conversation_ref: message.conversation_ref.clone(),
+        conversation_username: message.conversation_username.clone(),
         local_id: message.local_id,
         server_id: message.server_id,
         create_time: message.create_time,
@@ -135,6 +137,7 @@ mod tests {
         NativeWeChatMessage {
             table_name: table.to_owned(),
             conversation_ref: table.trim_start_matches("Msg_").to_owned(),
+            conversation_username: None,
             local_id: Some(local_id),
             server_id: Some(server_id),
             local_type: Some(1),
