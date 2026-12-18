@@ -119,6 +119,12 @@ impl ProviderInstanceStore {
         id: &str,
         enabled: bool,
     ) -> Result<ProviderInstance, ProviderInstanceError> {
+        let current = self.get(source_type, id).await?;
+        if !enabled && matches!(current.lifecycle_state.as_str(), "starting" | "ready" | "degraded") {
+            return Err(ProviderInstanceError::MustStopBeforeDisabling(
+                current.lifecycle_state,
+            ));
+        }
         sqlx::query(
             "UPDATE source_instance SET enabled = ?, updated_at = CURRENT_TIMESTAMP WHERE source_type = ? AND id = ?",
         ).bind(enabled as i64).bind(source_type).bind(id).execute(&self.pool).await?;
@@ -139,9 +145,16 @@ impl ProviderInstanceStore {
                 to: next_state.to_owned(),
             });
         }
-        sqlx::query(
-            "UPDATE source_instance SET lifecycle_state = ?, last_error = ?, last_started_at = CASE WHEN ? = 'starting' THEN CURRENT_TIMESTAMP ELSE last_started_at END, updated_at = CURRENT_TIMESTAMP WHERE source_type = ? AND id = ?",
-        ).bind(next_state).bind(error).bind(next_state).bind(source_type).bind(id).execute(&self.pool).await?;
+        if next_state == "starting" && !current.enabled {
+            return Err(ProviderInstanceError::DisabledCannotStart);
+        }
+        let result = sqlx::query(
+            "UPDATE source_instance SET lifecycle_state = ?, last_error = ?, last_started_at = CASE WHEN ? = 'starting' THEN CURRENT_TIMESTAMP ELSE last_started_at END, updated_at = CURRENT_TIMESTAMP WHERE source_type = ? AND id = ? AND lifecycle_state = ?",
+        ).bind(next_state).bind(error).bind(next_state).bind(source_type).bind(id)
+            .bind(&current.lifecycle_state).execute(&self.pool).await?;
+        if result.rows_affected() != 1 {
+            return Err(ProviderInstanceError::ConcurrentTransition);
+        }
         self.get(source_type, id).await
     }
 }
@@ -168,6 +181,9 @@ pub enum ProviderInstanceError {
     NotFound(String),
     InvalidInput(String),
     InvalidTransition { from: String, to: String },
+    MustStopBeforeDisabling(String),
+    DisabledCannotStart,
+    ConcurrentTransition,
 }
 
 impl From<sqlx::Error> for ProviderInstanceError {
@@ -181,8 +197,82 @@ impl std::fmt::Display for ProviderInstanceError {
             Self::NotFound(id) => write!(f, "provider instance '{id}' was not found"),
             Self::InvalidInput(message) => write!(f, "{message}"),
             Self::InvalidTransition { from, to } => write!(f, "invalid provider lifecycle transition: {from} -> {to}"),
+            Self::MustStopBeforeDisabling(state) => write!(f, "provider must leave '{state}' before it can be disabled"),
+            Self::DisabledCannotStart => write!(f, "disabled provider cannot enter starting state"),
+            Self::ConcurrentTransition => write!(f, "provider lifecycle changed concurrently; reload the instance"),
         }
     }
 }
 
 impl std::error::Error for ProviderInstanceError {}
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use sqlx::sqlite::SqlitePoolOptions;
+
+    async fn store() -> ProviderInstanceStore {
+        let pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        sqlx::query(
+            "CREATE TABLE source_instance (
+                id TEXT NOT NULL,
+                source_type TEXT NOT NULL,
+                display_name TEXT NOT NULL,
+                platform TEXT NOT NULL,
+                lifecycle_state TEXT NOT NULL DEFAULT 'configured',
+                enabled INTEGER NOT NULL DEFAULT 1,
+                config_json TEXT NOT NULL DEFAULT '{}',
+                last_error TEXT,
+                created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                last_started_at TEXT,
+                PRIMARY KEY (source_type, id)
+            )"
+        ).execute(&pool).await.unwrap();
+        ProviderInstanceStore::new(pool)
+    }
+
+    #[tokio::test]
+    async fn lifecycle_rejects_invalid_transitions_and_disabled_start() {
+        let store = store().await;
+        let instance = store.create("wxauto", "Work account", ProviderPlatform::WindowsX64, "{}").await.unwrap();
+
+        let invalid = store.transition("wxauto", &instance.id, "ready", None).await.unwrap_err();
+        assert!(matches!(invalid, ProviderInstanceError::InvalidTransition { .. }));
+
+        store.set_enabled("wxauto", &instance.id, false).await.unwrap();
+        let disabled_start = store.transition("wxauto", &instance.id, "starting", None).await.unwrap_err();
+        assert!(matches!(disabled_start, ProviderInstanceError::DisabledCannotStart));
+    }
+
+    #[tokio::test]
+    async fn active_provider_must_stop_before_disable() {
+        let store = store().await;
+        let instance = store.create("wxauto", "Work account", ProviderPlatform::WindowsX64, "{}").await.unwrap();
+        store.transition("wxauto", &instance.id, "starting", None).await.unwrap();
+        store.transition("wxauto", &instance.id, "ready", None).await.unwrap();
+
+        let error = store.set_enabled("wxauto", &instance.id, false).await.unwrap_err();
+        assert!(matches!(error, ProviderInstanceError::MustStopBeforeDisabling(_)));
+
+        store.transition("wxauto", &instance.id, "disconnected", None).await.unwrap();
+        let disabled = store.set_enabled("wxauto", &instance.id, false).await.unwrap();
+        assert!(!disabled.enabled);
+    }
+
+    #[tokio::test]
+    async fn lifecycle_transition_records_start_and_clears_old_error() {
+        let store = store().await;
+        let instance = store.create("wxauto", "Work account", ProviderPlatform::WindowsX64, "{}").await.unwrap();
+        store.transition("wxauto", &instance.id, "starting", None).await.unwrap();
+        let ready = store.transition("wxauto", &instance.id, "ready", None).await.unwrap();
+        assert!(ready.last_started_at.is_some());
+        assert_eq!(ready.lifecycle_state, "ready");
+        assert_eq!(ready.last_error, None);
+    }
+}
