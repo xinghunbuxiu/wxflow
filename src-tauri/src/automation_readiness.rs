@@ -4,9 +4,7 @@
 #[cfg(target_os = "macos")]
 pub fn inspect() -> serde_json::Value {
     let trusted=axuielement::prelude::is_process_trusted();
-    let process=["WeChat","Weixin"].iter().any(|name|
-        std::process::Command::new("pgrep").args(["-x",name]).output()
-            .map(|output|output.status.success()).unwrap_or(false));
+    let process=crate::wechat_accessibility::wechat_process_ids().map(|ids|!ids.is_empty()).unwrap_or(false);
     serde_json::json!({
         "platform":"macos",
         "accessibilityPermission":trusted,
@@ -25,12 +23,7 @@ pub fn inspect() -> serde_json::Value {
 
 #[cfg(target_os = "windows")]
 pub fn inspect() -> serde_json::Value {
-    let process=std::process::Command::new("tasklist")
-        .args(["/FO","CSV","/NH"])
-        .output().map(|output|{
-            let list=String::from_utf8_lossy(&output.stdout);
-            list.contains("WeChat.exe") || list.contains("Weixin.exe")
-        }).unwrap_or(false);
+    let process=crate::wechat_accessibility::wechat_process_ids().map(|ids|!ids.is_empty()).unwrap_or(false);
     let automation= uiautomation::UIAutomation::new().is_ok();
     serde_json::json!({
         "platform":"windows_x64",
