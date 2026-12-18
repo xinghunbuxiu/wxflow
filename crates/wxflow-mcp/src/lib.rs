@@ -554,14 +554,25 @@ impl WxflowMcp {
             return Err(rmcp::ErrorData::invalid_params("provide 1-30 candidates", None));
         }
         let mut results = Vec::with_capacity(args.candidates.len());
+        let mut created = 0usize;
+        let mut duplicates = 0usize;
+        let mut errors = 0usize;
         for candidate in args.candidates {
             let result = self.propose_customer_insight(Parameters(candidate)).await;
             match result {
-                Ok(value) => results.push(serde_json::json!({"status":"saved","result":serde_json::from_str::<serde_json::Value>(&value).unwrap_or(serde_json::Value::String(value))})),
-                Err(error) => results.push(serde_json::json!({"status":"error","message":error.message})),
+                Ok(value) => {
+                    let payload=serde_json::from_str::<serde_json::Value>(&value).unwrap_or(serde_json::Value::String(value));
+                    let duplicate=payload.get("duplicate").and_then(|v|v.as_bool()).unwrap_or(false);
+                    if duplicate { duplicates+=1; } else { created+=1; }
+                    results.push(serde_json::json!({"status":if duplicate {"duplicate"} else {"created"},"result":payload}));
+                },
+                Err(error) => {
+                    errors+=1;
+                    results.push(serde_json::json!({"status":"error","message":error.message}));
+                },
             }
         }
-        serde_json::to_string(&serde_json::json!({"count":results.len(),"results":results,"atomic":false})).map_err(json_error)
+        serde_json::to_string(&serde_json::json!({"count":results.len(),"created":created,"duplicates":duplicates,"errors":errors,"results":results,"atomic":false})).map_err(json_error)
     }
 
     #[tool(description = "List reviewable customer insight candidates and their pinned source evidence. Accepted candidates remain hypotheses until separately reviewed into customer memory.")]
