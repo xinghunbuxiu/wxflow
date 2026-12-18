@@ -84,6 +84,12 @@ The account inventory UI exposes the import action and reports skipped rows,
 duplicate replays and per-shard failures. Original WeChat databases remain
 read-only and are opened through private WAL-aware snapshots.
 
+### Native contact import and provenance
+
+The native contact reader recognizes the contact table by its schema signature and reads only bounded, explicitly selected contact databases. A username is required as the stable source identity; nickname, remark, alias, mobile, signature, avatar URL and native type fields are extracted when present. No contact is matched by nickname or phone number.
+
+The desktop action `导入联系人资料` imports normalized nickname/remark fields into the account's contact records. The complete source row is also appended to `contact_source_observation` as immutable JSON provenance, so fields not yet promoted to normalized customer columns are not discarded. Re-imports create new source observations rather than rewriting old snapshots. The source contact observation table is append-only and retains the original source type and observation time. The reader is bounded to 50,000 rows per database and 16 selected contact databases per operation; malformed usernames and oversized fields are counted rather than guessed.
+
 ### Cross-database message/resource association
 
 `wxflow_core::wechat_message_link` performs exact association between `MessageResourceInfo` rows and message rows read from message shards. It prefers the server message ID and, when both IDs exist, requires the server and local IDs to identify the same row. A local-ID-only fallback is accepted only when unique across every supplied shard. Duplicate candidates are returned as ambiguous; conflicting IDs are unmatched. The linker never uses timestamps, conversation names, filenames, or array order to guess a message.
