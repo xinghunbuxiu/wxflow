@@ -32,6 +32,7 @@ type SyncReport = {
 type AccountSummary = {
   id: string;
   sourceType: string;
+  sourceInstanceId: string;
   sourceAccountId: string;
   displayName: string | null;
   status: string;
@@ -214,7 +215,7 @@ export default function App() {
               <article className="account-row" key={account.id}>
                 <div className="account-main">
                   <strong>{account.displayName || account.sourceAccountId}</strong>
-                  <span>{account.sourceType} · {account.sourceAccountId}</span>
+                  <span>{account.sourceType} · 实例 {account.sourceInstanceId} · {account.sourceAccountId}</span>
                 </div>
                 <span className={account.syncState === "completed" ? "account-state complete" : account.syncState === "failed" ? "account-state failed" : "account-state"}>{account.syncState}</span>
                 {account.lastSyncError && <p className="error-text account-error">{account.lastSyncError}</p>}
