@@ -1,0 +1,288 @@
+//! Read-only discovery and key derivation for versioned WeChat media caches.
+//!
+//! This module is deliberately separate from SQLCipher database credentials.
+//! UIN discovery is conservative: only statistic filenames matching
+//! `key_<decimal UIN>_*.statistic` are accepted. No key material is persisted.
+
+use std::{
+    fs,
+    path::{Path, PathBuf},
+};
+use md5::{Digest, Md5};
+use serde::Serialize;
+use zeroize::{Zeroize, ZeroizeOnDrop};
+
+const MAX_STATISTIC_FILES: usize = 256;
+const MAX_SCAN_DEPTH: usize = 4;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MediaAccountMetadata {
+    /// Account directory name, retained exactly for traceability.
+    pub account_directory: String,
+    /// Candidate account name used by the reported V2 media derivation.
+    /// A numeric trailing directory suffix is removed only when unambiguous.
+    pub normalized_account_name: String,
+    pub account_name_normalization: AccountNameNormalization,
+    pub uin_candidates: Vec<UinCandidate>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AccountNameNormalization {
+    Unchanged,
+    NumericSuffixRemoved,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UinCandidate {
+    pub value: String,
+    pub source_file: String,
+}
+
+#[derive(Zeroize, ZeroizeOnDrop)]
+pub struct MediaCacheKey([u8; 16]);
+
+impl MediaCacheKey {
+    pub fn as_bytes(&self) -> &[u8; 16] {
+        &self.0
+    }
+}
+
+impl std::fmt::Debug for MediaCacheKey {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("MediaCacheKey([REDACTED])")
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MediaDatV2Header {
+    pub xor_tail_length: usize,
+    pub aes_prefix_length: usize,
+}
+
+/// Discover candidate UIN values from account-local statistic filenames.
+/// This does not read file contents or inspect process memory.
+pub fn discover_media_account_metadata(account_root: &Path) -> Result<MediaAccountMetadata, String> {
+    let metadata = fs::symlink_metadata(account_root)
+        .map_err(|e| format!("读取微信账号目录失败: {e}"))?;
+    if metadata.file_type().is_symlink() || !metadata.is_dir() {
+        return Err("账号目录必须是普通目录，拒绝符号链接".to_owned());
+    }
+    let canonical_root = account_root.canonicalize()
+        .map_err(|e| format!("解析微信账号目录失败: {e}"))?;
+
+    let account_directory = canonical_root.file_name()
+        .map(|v| v.to_string_lossy().into_owned())
+        .ok_or_else(|| "账号目录缺少名称".to_owned())?;
+    let (normalized_account_name, account_name_normalization) =
+        normalize_account_directory_name(&account_directory);
+
+    let mut pending = vec![(canonical_root.clone(), 0usize)];
+    let mut candidates = std::collections::BTreeMap::<String, String>::new();
+    let mut scanned = 0usize;
+
+    while let Some((directory, depth)) = pending.pop() {
+        let entries = match fs::read_dir(&directory) {
+            Ok(v) => v,
+            Err(_) => continue,
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let file_type = match entry.file_type() {
+                Ok(v) => v,
+                Err(_) => continue,
+            };
+            if file_type.is_symlink() {
+                continue;
+            }
+            if file_type.is_dir() && depth < MAX_SCAN_DEPTH {
+                let name = path.file_name().unwrap_or_default().to_string_lossy().to_ascii_lowercase();
+                if depth == 0 || name.contains("statistic") || name == "statistics" {
+                    pending.push((path, depth + 1));
+                }
+                continue;
+            }
+            if !file_type.is_file() {
+                continue;
+            }
+            let Some(file_name) = path.file_name().map(|v| v.to_string_lossy()) else {
+                continue;
+            };
+            let Some(uin) = parse_statistic_uin(&file_name) else {
+                continue;
+            };
+            scanned += 1;
+            if scanned > MAX_STATISTIC_FILES {
+                return Err("UIN 统计文件数量超过安全扫描上限".to_owned());
+            }
+            let canonical_file = match path.canonicalize() {
+                Ok(v) if v.starts_with(&canonical_root) => v,
+                _ => continue,
+            };
+            let relative = canonical_file.strip_prefix(&canonical_root)
+                .unwrap_or(&canonical_file).to_string_lossy().replace('\\', "/");
+            candidates.entry(uin).or_insert(relative);
+        }
+    }
+
+    let uin_candidates = candidates.into_iter()
+        .map(|(value, source_file)| UinCandidate { value, source_file })
+        .collect();
+
+    Ok(MediaAccountMetadata {
+        account_directory,
+        normalized_account_name,
+        account_name_normalization,
+        uin_candidates,
+    })
+}
+
+/// Only remove a final underscore + decimal suffix. Other directory names are
+/// preserved byte-for-byte; this avoids guessing that arbitrary suffixes are IDs.
+pub fn normalize_account_directory_name(value: &str) -> (String, AccountNameNormalization) {
+    if let Some((base, suffix)) = value.rsplit_once('_') {
+        if !base.is_empty() && !suffix.is_empty() && suffix.bytes().all(|b| b.is_ascii_digit()) {
+            return (base.to_owned(), AccountNameNormalization::NumericSuffixRemoved);
+        }
+    }
+    (value.to_owned(), AccountNameNormalization::Unchanged)
+}
+
+fn parse_statistic_uin(file_name: &str) -> Option<String> {
+    let lower = file_name.to_ascii_lowercase();
+    let rest = lower.strip_prefix("key_")?;
+    let (digits, suffix) = rest.split_once('_')?;
+    if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    if !suffix.ends_with(".statistic") {
+        return None;
+    }
+    // Keep decimal identity canonical without integer overflow.
+    let canonical = digits.trim_start_matches('0');
+    Some(if canonical.is_empty() { "0" } else { canonical }.to_owned())
+}
+
+/// Derive the reported WeChat 4.1.9 image-DAT V2 AES key.
+/// The first 16 lowercase MD5 hex characters are used as 16 ASCII bytes,
+/// not as the first 16 raw digest bytes.
+pub fn derive_image_dat_v2_key(uin: &str, account_name: &str) -> Result<MediaCacheKey, String> {
+    if uin.is_empty() || !uin.bytes().all(|b| b.is_ascii_digit()) {
+        return Err("UIN 必须是十进制数字字符串".to_owned());
+    }
+    if account_name.trim().is_empty() || account_name.contains('/') || account_name.contains('\\') {
+        return Err("微信账号名无效".to_owned());
+    }
+    let mut input = format!("{uin}{account_name}");
+    let digest = Md5::digest(input.as_bytes());
+    input.zeroize();
+    let mut hex = String::with_capacity(32);
+    for byte in digest {
+        use std::fmt::Write as _;
+        let _ = write!(&mut hex, "{byte:02x}");
+    }
+    let mut key = [0u8; 16];
+    key.copy_from_slice(&hex.as_bytes()[..16]);
+    hex.zeroize();
+    Ok(MediaCacheKey(key))
+}
+
+pub fn image_dat_v2_xor_byte(uin: &str) -> Result<u8, String> {
+    if uin.is_empty() || !uin.bytes().all(|b| b.is_ascii_digit()) {
+        return Err("UIN 必须是十进制数字字符串".to_owned());
+    }
+    let value = uin.parse::<u64>().map_err(|_| "UIN 超出支持范围".to_owned())?;
+    Ok((value & 0xff) as u8)
+}
+
+/// Parse the fixed 15-byte DAT V2 header and validate the segment lengths.
+pub fn parse_image_dat_v2_header(bytes: &[u8], file_size: usize) -> Result<MediaDatV2Header, String> {
+    if bytes.len() < 15 || file_size < 15 || bytes.len() < 15 {
+        return Err("DAT V2 文件头不足 15 字节".to_owned());
+    }
+    if bytes[0] != 0x07 || bytes[1] != 0x08 || bytes[2] != b'V' || bytes[3] != b'2'
+        || bytes[4] != 0x08 || bytes[5] != 0x07 {
+        return Err("DAT 文件头签名不匹配，不能按 V2 格式解密".to_owned());
+    }
+    let xor_tail_length = u32::from_le_bytes([bytes[10], bytes[11], bytes[12], bytes[13]]) as usize;
+    let aes_prefix_length = file_size.checked_sub(15)
+        .and_then(|v| v.checked_sub(xor_tail_length))
+        .ok_or_else(|| "DAT V2 分段长度超出文件边界".to_owned())?;
+    if aes_prefix_length == 0 || aes_prefix_length % 16 != 0 {
+        return Err("DAT V2 AES 段长度无效".to_owned());
+    }
+    Ok(MediaDatV2Header { xor_tail_length, aes_prefix_length })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{env, fs};
+
+    fn temp_root() -> PathBuf {
+        let p = env::temp_dir().join(format!("wxflow-media-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&p).unwrap();
+        p
+    }
+
+    #[test]
+    fn discovers_uin_candidates_from_statistic_filenames_only() {
+        let root = temp_root().join("wxid_abc_123456");
+        fs::create_dir_all(root.join("statistics")).unwrap();
+        fs::write(root.join("statistics/key_99887766_session.statistic"), b"").unwrap();
+        fs::write(root.join("statistics/key_99887766_other.statistic"), b"").unwrap();
+        fs::write(root.join("statistics/key_not-a-uin_x.statistic"), b"").unwrap();
+        fs::write(root.join("statistics/unrelated.statistic"), b"").unwrap();
+
+        let found = discover_media_account_metadata(&root).unwrap();
+        assert_eq!(found.account_directory, "wxid_abc_123456");
+        assert_eq!(found.normalized_account_name, "wxid_abc");
+        assert_eq!(found.account_name_normalization, AccountNameNormalization::NumericSuffixRemoved);
+        assert_eq!(found.uin_candidates.len(), 1);
+        assert_eq!(found.uin_candidates[0].value, "99887766");
+        fs::remove_dir_all(root.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn does_not_strip_non_numeric_account_suffixes() {
+        let (name, mode) = normalize_account_directory_name("wxid_abc_extra");
+        assert_eq!(name, "wxid_abc_extra");
+        assert_eq!(mode, AccountNameNormalization::Unchanged);
+    }
+
+    #[test]
+    fn derives_ascii_hex_key_and_xor_byte() {
+        let key = derive_image_dat_v2_key("123456", "wxid_demo").unwrap();
+        let expected = format!("{:x}", Md5::digest(b"123456wxid_demo"));
+        assert_eq!(key.as_bytes(), &expected.as_bytes()[..16]);
+        assert_eq!(image_dat_v2_xor_byte("123456").unwrap(), 0x40);
+        assert!(format!("{key:?}").contains("REDACTED"));
+    }
+
+    #[test]
+    fn parses_v2_header_and_rejects_bad_lengths() {
+        let mut header = [0u8; 15];
+        header[..6].copy_from_slice(&[0x07, 0x08, b'V', b'2', 0x08, 0x07]);
+        header[10..14].copy_from_slice(&16u32.to_le_bytes());
+        let parsed = parse_image_dat_v2_header(&header, 15 + 32 + 16).unwrap();
+        assert_eq!(parsed.aes_prefix_length, 32);
+        assert_eq!(parsed.xor_tail_length, 16);
+        assert!(parse_image_dat_v2_header(&header, 15 + 16 + 17).is_err());
+    }
+
+    #[test]
+    fn rejects_symlink_account_roots() {
+        let root = temp_root();
+        let target = root.join("target");
+        fs::create_dir_all(&target).unwrap();
+        #[cfg(unix)]
+        {
+            let link = root.join("link");
+            std::os::unix::fs::symlink(&target, &link).unwrap();
+            assert!(discover_media_account_metadata(&link).is_err());
+        }
+        fs::remove_dir_all(root).unwrap();
+    }
+}
