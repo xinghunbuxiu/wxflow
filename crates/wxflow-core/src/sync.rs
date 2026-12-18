@@ -223,10 +223,56 @@ impl SyncStore {
                 None => None,
             };
 
-            let raw_metadata = message
-                .raw_metadata
-                .as_ref()
-                .map(Value::to_string);
+            let existing: Option<(Option<String>, String)> = sqlx::query_as(
+                "SELECT raw_metadata_json, source_created_at FROM message
+                 WHERE conversation_id=? AND source_message_id=?"
+            )
+            .bind(&conversation_id)
+            .bind(&message.source_message_id)
+            .fetch_optional(&mut *tx)
+            .await?;
+
+            let incoming_timestamp = message.source_created_at.trim();
+            if incoming_timestamp.is_empty() && existing.is_none() {
+                return Err(sqlx::Error::Protocol(format!(
+                    "new message {} has no source timestamp",
+                    message.source_message_id
+                )));
+            }
+            if !incoming_timestamp.is_empty() {
+                let valid_timestamp: i64 = sqlx::query_scalar(
+                    "SELECT CASE
+                       WHEN julianday(?) IS NOT NULL
+                        AND instr(?, 'T') > 0
+                        AND (
+                          upper(substr(trim(?), -1)) = 'Z'
+                          OR (
+                            substr(trim(?), -6, 1) IN ('+', '-')
+                            AND substr(trim(?), -3, 1) = ':'
+                          )
+                        )
+                       THEN 1 ELSE 0 END"
+                )
+                .bind(incoming_timestamp)
+                .bind(incoming_timestamp)
+                .bind(incoming_timestamp)
+                .bind(incoming_timestamp)
+                .bind(incoming_timestamp)
+                .fetch_one(&mut *tx)
+                .await?;
+                if valid_timestamp == 0 {
+                    return Err(sqlx::Error::Protocol(format!(
+                        "message {} has an invalid RFC3339 source timestamp",
+                        message.source_message_id
+                    )));
+                }
+            }
+
+            let existing_metadata = existing.as_ref()
+                .and_then(|(raw, _)| raw.as_deref())
+                .and_then(|raw| serde_json::from_str::<Value>(raw).ok());
+            let merged_metadata = merge_metadata(existing_metadata, message.raw_metadata.clone());
+            let raw_metadata = merged_metadata.map(|value| value.to_string());
 
             sqlx::query(
                 "INSERT INTO message
@@ -246,7 +292,8 @@ impl SyncStore {
                      ELSE message.content_text
                    END,
                    source_created_at = CASE
-                     WHEN trim(excluded.source_created_at) <> '' THEN excluded.source_created_at
+                     WHEN julianday(message.source_created_at) IS NULL
+                       THEN excluded.source_created_at
                      ELSE message.source_created_at
                    END,
                    raw_metadata_json = COALESCE(excluded.raw_metadata_json, message.raw_metadata_json),
@@ -429,6 +476,33 @@ async fn ensure_account_active(
     }
 }
 
+/// Merge provider metadata without allowing an empty or partial replay to
+/// erase fields already captured. Nested objects are merged recursively.
+fn merge_metadata(existing: Option<Value>, incoming: Option<Value>) -> Option<Value> {
+    fn merge_values(existing: &mut Value, incoming: Value) {
+        match (existing, incoming) {
+            (Value::Object(existing), Value::Object(incoming)) => {
+                for (key, value) in incoming {
+                    match existing.get_mut(&key) {
+                        Some(previous) => merge_values(previous, value),
+                        None => { existing.insert(key, value); }
+                    }
+                }
+            }
+            (existing, incoming) => *existing = incoming,
+        }
+    }
+
+    match (existing, incoming) {
+        (Some(mut existing), Some(incoming)) => {
+            merge_values(&mut existing, incoming);
+            Some(existing)
+        }
+        (Some(existing), None) | (None, Some(existing)) => Some(existing),
+        (None, None) => None,
+    }
+}
+
 fn direction_name(direction: &MessageDirection) -> &'static str {
     match direction {
         MessageDirection::Incoming => "incoming",
@@ -601,6 +675,66 @@ mod tests {
             "SELECT cursor FROM sync_checkpoint WHERE account_id=? AND scope_type='messages' AND source_scope_id='conversation-1'"
         ).bind(&account_id).fetch_one(&pool).await.unwrap();
         assert_eq!(cursor.as_deref(), Some("cursor-2"));
+    }
+
+    #[tokio::test]
+    async fn invalid_nonempty_message_timestamp_rolls_back_page_and_checkpoint() {
+        let (pool, store, account_id) = setup().await;
+        let mut invalid = message("bad-time", "conversation-1", "must not persist");
+        invalid.source_created_at = "yesterday sometime".into();
+        let result = store.persist_message_page(&account_id, "conversation-1", &SourcePage {
+            items: vec![invalid],
+            next_cursor: Some("must-not-advance".into()),
+            has_more: true,
+        }).await;
+        assert!(result.is_err());
+
+        let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM message")
+            .fetch_one(&pool).await.unwrap();
+        let checkpoint_count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM sync_checkpoint")
+            .fetch_one(&pool).await.unwrap();
+        assert_eq!(count, 0);
+        assert_eq!(checkpoint_count, 0);
+    }
+
+    #[tokio::test]
+    async fn message_metadata_replay_merges_fields_instead_of_replacing_them() {
+        let (pool, store, account_id) = setup().await;
+        let mut first = message("metadata-merge", "conversation-1", "body");
+        first.raw_metadata = Some(serde_json::json!({
+            "source": {"database": "message.db", "table": "Msg_1"},
+            "format": "text"
+        }));
+        store.persist_message_page(&account_id, "conversation-1", &SourcePage {
+            items: vec![first], next_cursor: None, has_more: false,
+        }).await.unwrap();
+
+        let mut replay = message("metadata-merge", "conversation-1", "body");
+        replay.raw_metadata = Some(serde_json::json!({
+            "source": {"row_id": 42}
+        }));
+        store.persist_message_page(&account_id, "conversation-1", &SourcePage {
+            items: vec![replay], next_cursor: None, has_more: false,
+        }).await.unwrap();
+
+        let raw: String = sqlx::query_scalar(
+            "SELECT raw_metadata_json FROM message WHERE source_message_id='metadata-merge'"
+        ).fetch_one(&pool).await.unwrap();
+        let value: Value = serde_json::from_str(&raw).unwrap();
+        assert_eq!(value["source"]["database"], "message.db");
+        assert_eq!(value["source"]["table"], "Msg_1");
+        assert_eq!(value["source"]["row_id"], 42);
+        assert_eq!(value["format"], "text");
+    }
+
+    #[test]
+    fn metadata_merge_preserves_existing_values_and_accepts_new_fields() {
+        let existing = serde_json::json!({"a":{"b":1},"stable":true});
+        let incoming = serde_json::json!({"a":{"c":2}});
+        let merged = merge_metadata(Some(existing), Some(incoming)).unwrap();
+        assert_eq!(merged, serde_json::json!({"a":{"b":1,"c":2},"stable":true}));
+        assert_eq!(merge_metadata(Some(serde_json::json!({"keep":1})), Some(serde_json::json!({}))),
+            Some(serde_json::json!({"keep":1})));
     }
 
     #[tokio::test]
