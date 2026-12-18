@@ -714,7 +714,7 @@ export default function App() {
                           图片/视频索引命中 {resourcePreviews[`${account.accountPath}::${db.relativePath}`].attribution.resourceMatches.filter((item) => item.candidates.length > 0).length} 条；
                           文件名索引命中 {resourcePreviews[`${account.accountPath}::${db.relativePath}`].attribution.fileMatches.filter((item) => item.candidates.length > 0).length} 条
                         </strong>
-                        {resourcePreviews[${account.accountPath}::${db.relativePath}].attribution.resourceMatches.slice(0, 20).map((match) => (
+                        {resourcePreviews[`${account.accountPath}::${db.relativePath}`].attribution.resourceMatches.slice(0, 20).map((match) => (
                           <div key={match.messageId}>
                             <small>{match.chatUsername ?? "会话未知"} · 消息 {match.messageId} · {match.status}</small>
                             {match.candidates.map((file) => {
