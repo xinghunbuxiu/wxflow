@@ -1,0 +1,167 @@
+//! Bridge the native, read-only WeChat shard reader into wxflow's normalized store.
+//!
+//! This is an explicit import operation, not a live provider: database files are
+//! independently snapshotted/opened and all records retain their native IDs in
+//! raw metadata. Unknown direction and unresolved conversation identity remain
+//! explicit instead of being guessed.
+
+use std::collections::BTreeMap;
+
+use serde::Serialize;
+use serde_json::json;
+use sqlx::SqlitePool;
+
+use crate::{
+    source::{MessageDirection, SourceAccount, SourceContact, SourceConversation, SourceMessage, SourcePage},
+    sync::SyncStore,
+    wechat_messages::NativeWeChatMessage,
+};
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NativeImportReport {
+    pub local_account_id: String,
+    pub source_messages_read: usize,
+    pub source_messages_imported: usize,
+    pub contacts_imported: usize,
+    pub conversations_imported: usize,
+    pub messages_without_stable_id: usize,
+    pub messages_without_timestamp: usize,
+}
+
+/// Import messages extracted from selected native WeChat message shards.
+/// Contacts/conversations are derived only from verified username mappings in
+/// the message reader. Unresolved table hashes are kept as opaque conversation IDs.
+pub async fn import_native_messages(
+    pool: SqlitePool,
+    source_account_id: &str,
+    display_name: Option<&str>,
+    messages: Vec<NativeWeChatMessage>,
+) -> Result<NativeImportReport, String> {
+    if source_account_id.trim().is_empty() {
+        return Err("微信来源账号标识不能为空".to_owned());
+    }
+    if messages.len() > 100_000 {
+        return Err("单次原生消息导入超过 100000 条安全上限".to_owned());
+    }
+
+    let store = SyncStore::new(pool.clone());
+    let account = SourceAccount {
+        source_account_id: source_account_id.to_owned(),
+        display_name: display_name.map(str::to_owned),
+        status: "active".to_owned(),
+    };
+    let local_account_id = store.upsert_account("wechat-native", source_account_id, &account)
+        .await.map_err(|error| format!("创建本地微信账号映射失败: {error}"))?;
+
+    let mut contacts = BTreeMap::<String, SourceContact>::new();
+    let mut conversations = BTreeMap::<String, SourceConversation>::new();
+    let mut grouped = BTreeMap::<String, Vec<SourceMessage>>::new();
+    let mut without_id = 0usize;
+    let mut without_timestamp = 0usize;
+
+    for message in &messages {
+        if let Some(username) = message.sender_username.as_deref()
+            .filter(|value| !value.trim().is_empty())
+        {
+            contacts.entry(username.to_owned()).or_insert_with(|| SourceContact {
+                source_contact_id: username.to_owned(),
+                display_name: username.to_owned(),
+                remark: None,
+                contact_type: "unknown".to_owned(),
+            });
+        }
+        let conversation_id = message.conversation_username.as_deref()
+            .filter(|value| !value.trim().is_empty())
+            .map(str::to_owned)
+            .unwrap_or_else(|| format!("native-table:{}", message.conversation_ref));
+        let title = message.conversation_username.clone()
+            .filter(|value| !value.trim().is_empty());
+        conversations.entry(conversation_id.clone())
+            .and_modify(|conversation| {
+                if let Some(timestamp) = message.create_time {
+                    let incoming = timestamp;
+                    let current = conversation.last_message_at.as_deref()
+                        .and_then(|value| value.parse::<i64>().ok());
+                    if current.is_none_or(|current| incoming > current) {
+                        conversation.last_message_at = Some(timestamp.to_string());
+                    }
+                }
+            })
+            .or_insert_with(|| SourceConversation {
+                source_conversation_id: conversation_id.clone(),
+                conversation_type: "unknown".to_owned(),
+                title,
+                last_message_at: message.create_time.map(|value| value.to_string()),
+            });
+
+        let stable_id = match (message.server_id, message.local_id) {
+            (Some(server), Some(local)) => format!("server:{server}:local:{local}"),
+            (Some(server), None) => format!("server:{server}"),
+            (None, Some(local)) => format!("{}:local:{local}", message.table_name),
+            (None, None) => { without_id += 1; continue; }
+        };
+        let Some(timestamp) = message.create_time else {
+            without_timestamp += 1;
+            continue;
+        };
+        let timestamp_text: String = sqlx::query_scalar(
+            "SELECT strftime('%Y-%m-%dT%H:%M:%SZ', ?, 'unixepoch')"
+        )
+        .bind(timestamp)
+        .fetch_one(&pool).await
+        .map_err(|error| format!("转换微信消息时间失败: {error}"))?;
+        let source_message = SourceMessage {
+            source_message_id: stable_id,
+            source_conversation_id: conversation_id.clone(),
+            sender_source_contact_id: message.sender_username.clone()
+                .filter(|value| !value.trim().is_empty()),
+            direction: MessageDirection::Unknown,
+            message_type: message.local_type.map(|value| format!("wechat:{value}"))
+                .unwrap_or_else(|| "unknown".to_owned()),
+            content_text: message.content.clone(),
+            source_created_at: timestamp_text,
+            raw_metadata: Some(json!({
+                "origin": "wechat_native_reader",
+                "tableName": message.table_name,
+                "conversationRef": message.conversation_ref,
+                "conversationUsername": message.conversation_username,
+                "localId": message.local_id,
+                "serverId": message.server_id,
+                "localType": message.local_type,
+                "sortSeq": message.sort_seq,
+                "realSenderId": message.real_sender_id,
+                "senderUsername": message.sender_username,
+                "payloadKind": message.payload_kind,
+                "contentStatus": message.content_status,
+                "compressionType": message.compression_type,
+                "xmlMetadata": message.xml_metadata,
+            })),
+        };
+        grouped.entry(conversation_id).or_default().push(source_message);
+    }
+
+    let contact_rows: Vec<_> = contacts.into_values().collect();
+    let conversation_rows: Vec<_> = conversations.into_values().collect();
+    let contacts_imported = store.upsert_contacts(&local_account_id, &contact_rows).await
+        .map_err(|error| format!("导入微信联系人映射失败: {error}"))? as usize;
+    let conversations_imported = store.upsert_conversations(&local_account_id, &conversation_rows).await
+        .map_err(|error| format!("导入微信会话映射失败: {error}"))? as usize;
+
+    let source_messages_imported = grouped.values().map(Vec::len).sum();
+    for (conversation_id, items) in grouped {
+        let page = SourcePage { items, next_cursor: None, has_more: false };
+        store.persist_message_page(&local_account_id, &conversation_id, &page).await
+            .map_err(|error| format!("持久化微信会话 {conversation_id} 的消息失败: {error}"))?;
+    }
+
+    Ok(NativeImportReport {
+        local_account_id,
+        source_messages_read: messages.len(),
+        source_messages_imported,
+        contacts_imported,
+        conversations_imported,
+        messages_without_stable_id: without_id,
+        messages_without_timestamp: without_timestamp,
+    })
+}
