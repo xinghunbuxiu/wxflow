@@ -390,6 +390,41 @@ mod tests {
         std::fs::remove_dir_all(root).unwrap();
     }
 
+    #[test]
+    fn opens_encrypted_database_with_raw_64_hex_passphrase() {
+        let root = std::env::temp_dir().join(format!("wxflow-schema-raw-key-{}", uuid::Uuid::new_v4()));
+        let account = root.join("wxid_test");
+        let database_dir = account.join("db_storage/contact");
+        std::fs::create_dir_all(&database_dir).unwrap();
+        let database_path = database_dir.join("contact.db");
+        let raw_key = "11".repeat(32);
+        {
+            let connection = rusqlite::Connection::open(&database_path).unwrap();
+            connection.execute_batch(&format!(
+                "PRAGMA key = \"x'{}'\"; PRAGMA cipher_compatibility = 4; CREATE TABLE contact(UserName TEXT, NickName TEXT, Remark TEXT);",
+                raw_key
+            )).unwrap();
+        }
+
+        let report = inspect_database_file(
+            &account,
+            "db_storage/contact/contact.db",
+            &root.join("cache"),
+            Some(&raw_key),
+        ).unwrap();
+        assert_eq!(report.database_role, DatabaseRole::ContactStore);
+
+        let wrong_key = "22".repeat(32);
+        assert!(inspect_database_file(
+            &account,
+            "db_storage/contact/contact.db",
+            &root.join("cache"),
+            Some(&wrong_key),
+        ).is_err());
+
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
     #[cfg(unix)]
     #[test]
     fn database_inspection_rejects_symlinked_files() {
