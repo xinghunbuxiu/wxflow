@@ -291,7 +291,7 @@ mod tests {
         registry.register(adapter).unwrap();
 
         let coordinator = SyncCoordinator::new(SyncStore::new(db.pool()));
-        let first = coordinator.sync_source(&registry, "test-import-instance").await.unwrap();
+        let first = coordinator.sync_source(&registry, "wx_export", "test-import-instance").await.unwrap();
         let second = coordinator.sync_source(&registry, "test-import-instance").await.unwrap();
 
         assert_eq!(first.accounts_seen, 1);
@@ -428,8 +428,8 @@ mod tests {
         registry.register(Arc::new(ImportBundleAdapter::new(second).unwrap())).unwrap();
 
         assert_eq!(registry.available().len(), 2);
-        assert_eq!(registry.get("import-one").unwrap().source_type(), "wx_export");
-        assert_eq!(registry.get("import-two").unwrap().source_type(), "wx_export");
+        assert_eq!(registry.get("wx_export", "import-one").unwrap().source_type(), "wx_export");
+        assert_eq!(registry.get("wx_export", "import-two").unwrap().source_type(), "wx_export");
     }
 
     #[test]
