@@ -439,6 +439,48 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn archived_account_preserves_history_and_blocks_sync_until_restored() {
+        let (pool, store, account_id) = setup().await;
+        store.upsert_contacts(&account_id, &[SourceContact {
+            source_contact_id: "alice".into(),
+            display_name: "Alice".into(),
+            remark: Some("Important customer".into()),
+            contact_type: "friend".into(),
+        }]).await.unwrap();
+        store.persist_message_page(&account_id, "conversation-1", &SourcePage {
+            items: vec![message("message-1", "conversation-1", "original message")],
+            next_cursor: Some("cursor-1".into()),
+            has_more: false,
+        }).await.unwrap();
+
+        store.archive_account(&account_id).await.unwrap();
+        let archived_at: Option<String> = sqlx::query_scalar(
+            "SELECT archived_at FROM source_account WHERE id=?"
+        ).bind(&account_id).fetch_one(&pool).await.unwrap();
+        assert!(archived_at.is_some());
+
+        let retained: (i64,i64,i64) = sqlx::query_as(
+            "SELECT
+               (SELECT COUNT(*) FROM contact WHERE account_id=?),
+               (SELECT COUNT(*) FROM conversation WHERE account_id=?),
+               (SELECT COUNT(*) FROM message m JOIN conversation c ON c.id=m.conversation_id WHERE c.account_id=?)"
+        ).bind(&account_id).bind(&account_id).bind(&account_id).fetch_one(&pool).await.unwrap();
+        assert_eq!(retained, (1,1,1));
+
+        assert!(store.upsert_contacts(&account_id, &[]).await.is_err());
+        assert!(store.persist_message_page(&account_id, "conversation-1", &SourcePage {
+            items: vec![], next_cursor: Some("cursor-2".into()), has_more: false
+        }).await.is_err());
+
+        store.restore_account(&account_id).await.unwrap();
+        store.persist_message_page(&account_id, "conversation-1", &SourcePage {
+            items: vec![], next_cursor: Some("cursor-2".into()), has_more: false
+        }).await.unwrap();
+        let cursor = store.get_checkpoint_cursor(&account_id, "messages", "conversation-1").await.unwrap();
+        assert_eq!(cursor.as_deref(), Some("cursor-2"));
+    }
+
+    #[tokio::test]
     async fn invalid_message_rolls_back_page_and_checkpoint() {
         let (pool, store, account_id) = setup().await;
         let page = SourcePage {
