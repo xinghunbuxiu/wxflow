@@ -29,6 +29,17 @@ type SyncReport = {
   messagesSeen: number;
 };
 
+type AccountSummary = {
+  id: string;
+  sourceType: string;
+  sourceAccountId: string;
+  displayName: string | null;
+  status: string;
+  syncState: string;
+  lastSyncAt: string | null;
+  lastSyncError: string | null;
+};
+
 type McpConnectionInfo = {
   endpoint: string;
   token: string;
@@ -42,15 +53,18 @@ export default function App() {
   const [importing, setImporting] = useState(false);
   const [importMessage, setImportMessage] = useState<string | null>(null);
   const [importError, setImportError] = useState<string | null>(null);
+  const [accounts, setAccounts] = useState<AccountSummary[]>([]);
 
   useEffect(() => {
     Promise.all([
       invoke<ServiceStatus>("get_service_status"),
       invoke<McpConnectionInfo>("get_mcp_connection_info"),
+      invoke<AccountSummary[]>("list_accounts"),
     ])
-      .then(([nextStatus, nextConnection]) => {
+      .then(([nextStatus, nextConnection, nextAccounts]) => {
         setStatus(nextStatus);
         setConnection(nextConnection);
+        setAccounts(nextAccounts);
       })
       .catch((reason: unknown) => {
         setError(reason instanceof Error ? reason.message : String(reason));
@@ -77,6 +91,7 @@ export default function App() {
     try {
       const bundleJson = await file.text();
       const report = await invoke<SyncReport>("import_bundle", { bundleJson });
+      setAccounts(await invoke<AccountSummary[]>("list_accounts"));
       const failedAccounts = report.accountResults
         .filter((account) => account.status === "failed")
         .map((account) => account.displayName || account.sourceAccountId);
@@ -184,6 +199,29 @@ export default function App() {
         </label>
         {importMessage && <p className="import-success">{importMessage}</p>}
         {importError && <p className="error-text">{importError}</p>}
+      </section>
+
+      <section className="status-panel accounts-panel">
+        <div className="section-heading">
+          <div><p className="eyebrow">WECHAT ACCOUNTS</p><h2>微信账号</h2></div>
+          <span className="connection-state">{accounts.length} 个账号</span>
+        </div>
+        {accounts.length === 0 ? (
+          <p className="muted">尚无已导入账号。导入包含多个账号的 Bundle 后，会分别显示在这里。</p>
+        ) : (
+          <div className="account-list">
+            {accounts.map((account) => (
+              <article className="account-row" key={account.id}>
+                <div className="account-main">
+                  <strong>{account.displayName || account.sourceAccountId}</strong>
+                  <span>{account.sourceType} · {account.sourceAccountId}</span>
+                </div>
+                <span className={account.syncState === "completed" ? "account-state complete" : account.syncState === "failed" ? "account-state failed" : "account-state"}>{account.syncState}</span>
+                {account.lastSyncError && <p className="error-text account-error">{account.lastSyncError}</p>}
+              </article>
+            ))}
+          </div>
+        )}
       </section>
 
       <section className="next-step">
