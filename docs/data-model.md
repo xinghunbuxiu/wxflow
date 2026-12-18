@@ -127,6 +127,19 @@ Links a fact to the exact source messages that support or contradict it.
 
 Unique key: (fact_id, message_id, evidence_role). Evidence is immutable and cannot be updated or deleted. New contradictory or supporting material is appended as a separate evidence record. When an observation exists, evidence pins that exact observation; legacy rows without an unambiguous matching observation remain unpinned rather than guessing.
 
+### customer_insight_candidate
+Stores a reviewable hypothesis extracted from one or more source messages. Candidate types are need, purchase_intent, budget, objection, commitment, and followup. A candidate is not a customer fact, event, or task; acceptance records a human review decision only.
+- id, contact_id, optional conversation_id and analysis_run_id
+- candidate_type, description, confidence
+- review_status (pending, accepted, rejected, deferred)
+- created_at, reviewed_at
+
+### customer_insight_candidate_evidence
+Pins each candidate to source messages and, when available, the exact provider observation. Evidence is append-only and records supporting, contradicting, or contextual role.
+
+### customer_insight_candidate_history
+Append-only creation and review-decision history, including prior/new status and optional reviewer note.
+
 ### customer_event
 Stores dated relationship events and commitments, for example requested a quote, asked for a callback, objection raised, or purchase completed.
 - id
@@ -187,7 +200,7 @@ Tracks backfill and incremental sync jobs.
 
 1. Source message identity is scoped to its source conversation/account.
 2. Re-importing the same source message must be idempotent.
-3. Derived summaries, facts, events, and tasks must retain provenance.
+3. Derived summaries, facts, events, tasks, and insight candidates must retain provenance. Candidates are hypotheses and never auto-promote to facts/events/tasks.
 4. A fact update must not erase previous evidence or prior values; evidence pins the source observation when available.
 5. Inferred facts remain distinguishable from explicit statements.
 6. Customer lifecycle status is derived from events and tasks, not a destructive field on the contact row.
