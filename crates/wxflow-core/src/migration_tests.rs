@@ -206,6 +206,10 @@ async fn outbound_delivery_migrations_create_safe_dispatch_state() {
         .fetch_one(&pool).await.unwrap();
     assert_eq!(audit_index,1,"delivery audit index must survive table rebuild migrations");
 
+    let timezone_column:i64=sqlx::query_scalar("SELECT COUNT(*) FROM pragma_table_info('engagement_plan') WHERE name='quiet_hours_timezone'")
+        .fetch_one(&pool).await.unwrap();
+    assert_eq!(timezone_column,1,"engagement plans must persist their IANA quiet-hour timezone");
+
     sqlx::query("INSERT INTO source_account (id,source_type,source_account_id) VALUES ('dispatch-account','wxauto','wxid-self')")
         .execute(&pool).await.unwrap();
     sqlx::query("INSERT INTO contact (id,account_id,source_contact_id,display_name,contact_type) VALUES ('dispatch-contact','dispatch-account','wxid-customer','Customer','individual')")
