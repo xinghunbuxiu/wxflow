@@ -5,6 +5,7 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+wxflow-core = { path = "../wxflow-core" }
 axum = "0.8"
 rmcp = { version = ">=3.6.0, <4", features = ["server", "macros", "transport-streamable-http-server"] }
 serde = { version = "1", features = ["derive"] }
