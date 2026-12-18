@@ -156,7 +156,12 @@ async fn sync_one_account(
             return Err(error);
         }
     };
-    store.upsert_contacts(local_account_id, &contacts).await?;
+    if let Err(error) = store.upsert_contacts(local_account_id, &contacts).await {
+        store.record_checkpoint_error(
+            local_account_id, "contacts", "__account__", &error.to_string()
+        ).await?;
+        return Err(Box::new(error));
+    }
     store.clear_checkpoint_error(local_account_id, "contacts", "__account__").await?;
 
     store.record_sync_stage(local_account_id, "conversations").await?;
@@ -167,14 +172,30 @@ async fn sync_one_account(
             return Err(error);
         }
     };
-    store.upsert_conversations(local_account_id, &conversations).await?;
+    if let Err(error) = store.upsert_conversations(local_account_id, &conversations).await {
+        store.record_checkpoint_error(
+            local_account_id, "conversations", "__account__", &error.to_string()
+        ).await?;
+        return Err(Box::new(error));
+    }
     store.clear_checkpoint_error(local_account_id, "conversations", "__account__").await?;
 
     store.record_sync_stage(local_account_id, "messages").await?;
     let mut messages_seen = 0_u64;
     for conversation in &conversations {
         let mut cursor: Option<String> = if supports_incremental_sync {
-            store.get_checkpoint_cursor(local_account_id, "messages", &conversation.source_conversation_id).await?
+            match store.get_checkpoint_cursor(
+                local_account_id, "messages", &conversation.source_conversation_id
+            ).await {
+                Ok(cursor) => cursor,
+                Err(error) => {
+                    store.record_checkpoint_error(
+                        local_account_id, "messages", &conversation.source_conversation_id,
+                        &error.to_string()
+                    ).await?;
+                    return Err(Box::new(error));
+                }
+            }
         } else {
             None
         };
