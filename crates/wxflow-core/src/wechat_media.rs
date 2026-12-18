@@ -216,10 +216,54 @@ pub fn parse_image_dat_v2_header(bytes: &[u8], file_size: usize) -> Result<Media
     Ok(MediaDatV2Header { xor_tail_length, aes_prefix_length })
 }
 
+
+/// Decode one bounded DAT V2 payload. The returned bytes remain untrusted:
+/// callers must validate the image signature and, where available, resource digest.
+pub fn decode_image_dat_v2(bytes: &[u8], key: &MediaCacheKey, xor_byte: u8) -> Result<Vec<u8>, String> {
+    use aes::Aes128;
+    use aes::cipher::{BlockDecrypt, KeyInit, generic_array::GenericArray};
+
+    const MAX_DAT_BYTES: usize = 64 * 1024 * 1024;
+    if bytes.len() > MAX_DAT_BYTES {
+        return Err("DAT 文件超过 64 MiB 安全上限".to_owned());
+    }
+    let header = parse_image_dat_v2_header(bytes, bytes.len())?;
+    let aes_start = 15usize;
+    let aes_end = aes_start.checked_add(header.aes_prefix_length)
+        .ok_or_else(|| "DAT V2 AES 段长度溢出".to_owned())?;
+    let tail_end = aes_end.checked_add(header.xor_tail_length)
+        .ok_or_else(|| "DAT V2 XOR 段长度溢出".to_owned())?;
+    if tail_end != bytes.len() {
+        return Err("DAT V2 分段长度与文件长度不一致".to_owned());
+    }
+
+    let cipher = Aes128::new_from_slice(key.as_bytes())
+        .map_err(|_| "DAT V2 AES 密钥长度无效".to_owned())?;
+    let mut output = bytes[aes_start..aes_end].to_vec();
+    for block in output.chunks_exact_mut(16) {
+        cipher.decrypt_block(GenericArray::from_mut_slice(block));
+    }
+
+    let padding = *output.last().ok_or_else(|| "DAT V2 AES 数据为空".to_owned())? as usize;
+    if padding == 0 || padding > 16 || padding > output.len() {
+        output.zeroize();
+        return Err("DAT V2 AES PKCS#7 填充无效".to_owned());
+    }
+    let padding_start = output.len() - padding;
+    if output[padding_start..].iter().any(|byte| *byte as usize != padding) {
+        output.zeroize();
+        return Err("DAT V2 AES PKCS#7 填充校验失败".to_owned());
+    }
+    output.truncate(padding_start);
+    output.reserve(header.xor_tail_length);
+    output.extend(bytes[aes_end..tail_end].iter().map(|byte| byte ^ xor_byte));
+    Ok(output)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::{env, fs};\n    use aes::Aes128;\n    use aes::cipher::{BlockEncrypt, KeyInit, generic_array::GenericArray};
+    use std::{env, fs};
 
     fn temp_root() -> PathBuf {
         let p = env::temp_dir().join(format!("wxflow-media-{}", uuid::Uuid::new_v4()));
@@ -270,6 +314,42 @@ mod tests {
         assert_eq!(parsed.aes_prefix_length, 32);
         assert_eq!(parsed.xor_tail_length, 16);
         assert!(parse_image_dat_v2_header(&header, 15 + 16 + 17).is_err());
+    }
+
+
+    #[test]
+    fn decodes_v2_aes_prefix_and_xor_tail() {
+        use aes::Aes128;
+        use aes::cipher::{BlockEncrypt, KeyInit, generic_array::GenericArray};
+
+        let key = derive_image_dat_v2_key("123456", "wxid_demo").unwrap();
+        let xor = image_dat_v2_xor_byte("123456").unwrap();
+        let plaintext = b"wxflow-media-fixture";
+        let padding = 16 - (plaintext.len() % 16);
+        let mut padded = plaintext.to_vec();
+        padded.extend(std::iter::repeat(padding as u8).take(padding));
+        let cipher = Aes128::new_from_slice(key.as_bytes()).unwrap();
+        for block in padded.chunks_exact_mut(16) {
+            cipher.encrypt_block(GenericArray::from_mut_slice(block));
+        }
+        let tail = b"tail-bytes";
+        let mut encoded = vec![0u8; 15];
+        encoded[..6].copy_from_slice(&[0x07, 0x08, b'V', b'2', 0x08, 0x07]);
+        encoded[10..14].copy_from_slice(&(tail.len() as u32).to_le_bytes());
+        encoded.extend(padded);
+        encoded.extend(tail.iter().map(|byte| byte ^ xor));
+
+        let decoded = decode_image_dat_v2(&encoded, &key, xor).unwrap();
+        assert_eq!(decoded, [plaintext.as_slice(), tail.as_slice()].concat());
+    }
+
+    #[test]
+    fn rejects_invalid_pkcs7_padding() {
+        let key = derive_image_dat_v2_key("123456", "wxid_demo").unwrap();
+        let mut encoded = vec![0u8; 15];
+        encoded[..6].copy_from_slice(&[0x07, 0x08, b'V', b'2', 0x08, 0x07]);
+        encoded.extend([0u8; 16]);
+        assert!(decode_image_dat_v2(&encoded, &key, 0).is_err());
     }
 
     #[test]
