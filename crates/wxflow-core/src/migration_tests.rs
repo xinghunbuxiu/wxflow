@@ -64,6 +64,12 @@ async fn source_instance_migration_preserves_existing_graph_and_foreign_keys() {
         "SELECT message_observation_id FROM customer_fact_evidence WHERE fact_id='fact-old' AND message_id='message-old'"
     ).fetch_one(&pool).await.unwrap();
     assert_eq!(pinned_observation.as_deref(), Some("observation-old"));
+    let observation_update = sqlx::query("UPDATE message_observation SET content_text='rewritten' WHERE id='observation-old'")
+        .execute(&pool).await;
+    assert!(observation_update.is_err(), "source observations must be immutable");
+    let observation_delete = sqlx::query("DELETE FROM message_observation WHERE id='observation-old'")
+        .execute(&pool).await;
+    assert!(observation_delete.is_err(), "source observations referenced by evidence must be retained");
 
     let fact_delete = sqlx::query("DELETE FROM customer_fact WHERE id='fact-old'")
         .execute(&pool).await;
