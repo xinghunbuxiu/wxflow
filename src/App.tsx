@@ -278,7 +278,7 @@ export default function App() {
       const messages = await invoke<NativeWeChatMessage[]>("read_wechat_database_messages", {
         accountRoot: account.accountPath,
         relativePath: database.relativePath,
-        keyCandidate: keyCandidate.trim() || null,
+        keyCandidate: databaseKeyCandidates[key]?.trim() || null,
         perTableLimit: 5,
       });
       setMessagePreviews((current) => ({ ...current, [key]: messages.slice(0, 20) }));
@@ -300,7 +300,7 @@ export default function App() {
       const report = await invoke<NativeMessageResourceRead>("read_wechat_database_resources", {
         accountRoot: account.accountPath,
         relativePath: database.relativePath,
-        keyCandidate: keyCandidate.trim() || null,
+        keyCandidate: databaseKeyCandidates[key]?.trim() || null,
         rowLimit: 500,
       });
       setResourcePreviews((current) => ({ ...current, [key]: report }));
