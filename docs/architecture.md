@@ -50,6 +50,8 @@ All Rust dependencies must support both targets. Platform-specific behavior belo
 - Tracks source cursor/checkpoint for incremental synchronization.
 - Does not write to the upstream WeChat database.
 - Every shipped adapter must declare and pass Windows x64 and macOS Intel x86_64 compatibility checks. If an upstream provider is unavailable on one platform, the adapter must report that platform as unsupported without breaking the desktop app or other adapters.
+- The current upstream WeFlow README explicitly targets Windows 10/11 x64 and its license is CC BY-NC-SA 4.0. It is therefore an optional Windows-side provider only; wxflow must not make it a required runtime dependency or reuse its code without separate permission.
+- macOS Intel requires an independent source route. A user-selected export/import provider can provide a bounded initial capability, but must be labelled import-only until live incremental sync is independently validated.
 
 ### Local MCP service
 - Provides the interface between wxflow and local AI clients.
