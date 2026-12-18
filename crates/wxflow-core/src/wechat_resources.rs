@@ -308,7 +308,7 @@ pub fn read_message_resource_rows(
             let voice_data_col = column(schema, &["voice_data", "voicedata", "data"]);
             if data_index_col.is_none() && voice_data_col.is_none() { continue; }
             let selected = [
-                local_id_col.map(quote_identifier).unwrap_or_else(|| "rowid".to_owned()),
+                local_id_col.map(quote_identifier).unwrap_or_else(|| "NULL".to_owned()),
                 message_id_col.map(quote_identifier).unwrap_or_else(|| "NULL".to_owned()),
                 data_index_col.map(quote_identifier).unwrap_or_else(|| "NULL".to_owned()),
                 create_time_col.map(quote_identifier).unwrap_or_else(|| "NULL".to_owned()),
@@ -480,6 +480,25 @@ mod tests {
         assert_eq!(report.details[0].filename.as_deref(), Some("clip.mp4"));
     }
 
+
+    #[test]
+    fn reads_voiceinfo_metadata_without_materializing_voice_blob() {
+        let db = Connection::open_in_memory().unwrap();
+        db.execute_batch(
+            "CREATE TABLE VoiceInfo(local_id INTEGER, message_id INTEGER, data_index INTEGER, create_time INTEGER, duration INTEGER, voice_data BLOB);
+             INSERT INTO VoiceInfo VALUES(42, 99, 7, 1700000000, 12, X'0102030405');"
+        ).unwrap();
+        let report = read_message_resource_rows(
+            &db,
+            &[schema("VoiceInfo", &["local_id", "message_id", "data_index", "create_time", "duration", "voice_data"])],
+            10,
+        ).unwrap();
+        assert_eq!(report.voice_resources.len(), 1);
+        assert_eq!(report.voice_resources[0].local_id.as_deref(), Some("42"));
+        assert_eq!(report.voice_resources[0].message_id.as_deref(), Some("99"));
+        assert_eq!(report.voice_resources[0].data_index.as_deref(), Some("7"));
+        assert_eq!(report.voice_resources[0].voice_data_bytes, Some(5));
+    }
 
     #[test]
     fn handles_resource_info_schema_without_optional_identity_columns() {
