@@ -2,7 +2,7 @@ use std::{collections::HashMap, sync::Arc};
 
 use crate::source::{SourceAdapter, SourceCapabilities, SourcePlatform};
 
-/// Owns registered source adapters. Providers are optional: an unavailable
+/// Owns configured source instances. Multiple instances may share one provider type. Providers are optional: an unavailable
 /// provider must never prevent the local database or MCP service from starting.
 #[derive(Clone, Default)]
 pub struct SourceRegistry {
@@ -12,40 +12,40 @@ pub struct SourceRegistry {
 impl SourceRegistry {
     pub fn new() -> Self { Self::default() }
 
-    /// Register one provider under its stable source type.
+    /// Register one configured provider instance under its stable instance ID.
     /// Duplicate registrations are rejected instead of silently replacing one.
     pub fn register(&mut self, adapter: Arc<dyn SourceAdapter>) -> Result<(), RegistryError> {
-        let source_type = adapter.source_type().to_owned();
-        if self.adapters.contains_key(&source_type) {
-            return Err(RegistryError::AlreadyRegistered(source_type.to_owned()));
+        let instance_id = adapter.source_instance_id().to_owned();
+        if self.adapters.contains_key(&instance_id) {
+            return Err(RegistryError::AlreadyRegistered(instance_id.to_owned()));
         }
-        self.adapters.insert(source_type, adapter);
+        self.adapters.insert(instance_id, adapter);
         Ok(())
     }
 
-    pub fn get(&self, source_type: &str) -> Result<Arc<dyn SourceAdapter>, RegistryError> {
-        self.adapters.get(source_type).cloned()
-            .ok_or_else(|| RegistryError::NotRegistered(source_type.to_owned()))
+    pub fn get(&self, source_instance_id: &str) -> Result<Arc<dyn SourceAdapter>, RegistryError> {
+        self.adapters.get(source_instance_id).cloned()
+            .ok_or_else(|| RegistryError::NotRegistered(source_instance_id.to_owned()))
     }
 
     /// Returns only adapters that explicitly declare support for this build target.
-    pub fn available(&self) -> Vec<(String, SourceCapabilities)> {
-        self.adapters.iter().filter_map(|(source_type, adapter)| {
+    pub fn available(&self) -> Vec<(String, String, SourceCapabilities)> {
+        self.adapters.iter().filter_map(|(instance_id, adapter)| {
             let capabilities = adapter.capabilities();
             supports_current_platform(&capabilities.supported_platforms)
-                .then_some((source_type.clone(), capabilities))
+                .then_some((instance_id.clone(), adapter.source_type().to_owned(), capabilities))
         }).collect()
     }
 
     pub fn get_for_current_platform(
         &self,
-        source_type: &str,
+        source_instance_id: &str,
     ) -> Result<Arc<dyn SourceAdapter>, RegistryError> {
-        let adapter = self.get(source_type)?;
+        let adapter = self.get(source_instance_id)?;
         let capabilities = adapter.capabilities();
         if !supports_current_platform(&capabilities.supported_platforms) {
             return Err(RegistryError::UnsupportedPlatform {
-                source_type: source_type.to_owned(),
+                source_type: adapter.source_type().to_owned(),
                 current: current_platform_name(),
             });
         }
@@ -92,9 +92,9 @@ impl std::fmt::Display for RegistryError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::AlreadyRegistered(source_type) =>
-                write!(f, "source adapter '{source_type}' is already registered"),
+                write!(f, "source instance '{source_type}' is already registered"),
             Self::NotRegistered(source_type) =>
-                write!(f, "source adapter '{source_type}' is not registered"),
+                write!(f, "source instance '{source_type}' is not registered"),
             Self::UnsupportedPlatform { source_type, current } =>
                 write!(f, "source adapter '{source_type}' does not support current platform '{current}'"),
         }
