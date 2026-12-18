@@ -19,7 +19,7 @@ MCP is the local AI-facing interface. Tool names and schemas should remain stabl
 - `get_service_status()`
 - `list_accounts(limit?)`
 
-The current local read surface also exposes `list_contacts(account_id?, limit?)`, `list_conversations(account_id?, limit?)`, `list_messages(conversation_id, limit?)`, and `search_messages(query, limit?)`. All are read-only and query only records already persisted in the local SQLite database. Message listing is newest-first; search is a bounded substring match. These tools return empty lists until a source adapter has synchronized data.
+The current local read surface also exposes `list_contacts(account_id?, limit?)`, `list_conversations(account_id?, limit?)`, `list_messages(conversation_id, limit?)`, and `search_messages(query, account_id?, limit?)`. Omitting account_id from list/search operations intentionally queries across all local accounts; every contact, conversation, message, and search result includes its local accountId so the caller can preserve account boundaries. `list_accounts` returns the sourceType and sourceAccountId alongside the stable local account id. Message listing is newest-first; search is a bounded substring match. All tools are read-only and query only records already persisted in local SQLite.
 
 ## Planned initial tools
 
