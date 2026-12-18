@@ -69,9 +69,19 @@ impl SyncStore {
                     first_seen_at, last_seen_at)
                  VALUES (?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
                  ON CONFLICT (account_id, source_contact_id) DO UPDATE SET
-                   display_name = excluded.display_name,
-                   remark = excluded.remark,
-                   contact_type = excluded.contact_type,
+                   display_name = CASE
+                     WHEN trim(excluded.display_name) <> '' THEN excluded.display_name
+                     ELSE contact.display_name
+                   END,
+                   remark = CASE
+                     WHEN excluded.remark IS NOT NULL AND trim(excluded.remark) <> '' THEN excluded.remark
+                     ELSE contact.remark
+                   END,
+                   contact_type = CASE
+                     WHEN trim(excluded.contact_type) <> '' AND lower(trim(excluded.contact_type)) <> 'unknown'
+                       THEN excluded.contact_type
+                     ELSE contact.contact_type
+                   END,
                    last_seen_at = CURRENT_TIMESTAMP,
                    updated_at = CURRENT_TIMESTAMP",
             )
@@ -180,12 +190,26 @@ impl SyncStore {
                     content_text, source_created_at, raw_metadata_json, direction)
                  VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
                  ON CONFLICT (conversation_id, source_message_id) DO UPDATE SET
-                   sender_contact_id = excluded.sender_contact_id,
-                   message_type = excluded.message_type,
-                   content_text = excluded.content_text,
-                   source_created_at = excluded.source_created_at,
-                   raw_metadata_json = excluded.raw_metadata_json,
-                   direction = excluded.direction",
+                   sender_contact_id = COALESCE(excluded.sender_contact_id, message.sender_contact_id),
+                   message_type = CASE
+                     WHEN trim(excluded.message_type) <> '' AND lower(trim(excluded.message_type)) <> 'unknown'
+                       THEN excluded.message_type
+                     ELSE message.message_type
+                   END,
+                   content_text = CASE
+                     WHEN excluded.content_text IS NOT NULL AND trim(excluded.content_text) <> ''
+                       THEN excluded.content_text
+                     ELSE message.content_text
+                   END,
+                   source_created_at = CASE
+                     WHEN trim(excluded.source_created_at) <> '' THEN excluded.source_created_at
+                     ELSE message.source_created_at
+                   END,
+                   raw_metadata_json = COALESCE(excluded.raw_metadata_json, message.raw_metadata_json),
+                   direction = CASE
+                     WHEN excluded.direction <> 'unknown' THEN excluded.direction
+                     ELSE message.direction
+                   END",
             )
             .bind(Uuid::new_v4().to_string())
             .bind(&conversation_id)
@@ -342,6 +366,87 @@ mod tests {
             source_created_at: "2026-12-18T10:00:00+08:00".into(),
             raw_metadata: None,
         }
+    }
+
+    #[tokio::test]
+    async fn contact_sync_preserves_known_profile_fields_when_source_is_incomplete() {
+        let (pool, store, account_id) = setup().await;
+        store.upsert_contacts(&account_id, &[SourceContact {
+            source_contact_id: "alice".into(),
+            display_name: "Alice Chen".into(),
+            remark: Some("采购负责人".into()),
+            contact_type: "friend".into(),
+        }]).await.unwrap();
+
+        store.upsert_contacts(&account_id, &[SourceContact {
+            source_contact_id: "alice".into(),
+            display_name: "   ".into(),
+            remark: Some(" ".into()),
+            contact_type: "unknown".into(),
+        }]).await.unwrap();
+
+        let row: (String, Option<String>, String) = sqlx::query_as(
+            "SELECT display_name, remark, contact_type FROM contact WHERE account_id=? AND source_contact_id='alice'"
+        ).bind(&account_id).fetch_one(&pool).await.unwrap();
+        assert_eq!(row, ("Alice Chen".into(), Some("采购负责人".into()), "friend".into()));
+    }
+
+    #[tokio::test]
+    async fn contact_sync_can_enrich_unknown_type_and_nonempty_fields() {
+        let (pool, store, account_id) = setup().await;
+        store.upsert_contacts(&account_id, &[SourceContact {
+            source_contact_id: "alice".into(),
+            display_name: "Alice".into(),
+            remark: None,
+            contact_type: "unknown".into(),
+        }]).await.unwrap();
+        store.upsert_contacts(&account_id, &[SourceContact {
+            source_contact_id: "alice".into(),
+            display_name: "Alice Chen".into(),
+            remark: Some("VIP".into()),
+            contact_type: "friend".into(),
+        }]).await.unwrap();
+
+        let row: (String, Option<String>, String) = sqlx::query_as(
+            "SELECT display_name, remark, contact_type FROM contact WHERE account_id=? AND source_contact_id='alice'"
+        ).bind(&account_id).fetch_one(&pool).await.unwrap();
+        assert_eq!(row, ("Alice Chen".into(), Some("VIP".into()), "friend".into()));
+    }
+
+    #[tokio::test]
+    async fn repeated_message_read_does_not_erase_complete_content_or_metadata() {
+        let (pool, store, account_id) = setup().await;
+        let mut complete = message("message-1", "conversation-1", "完整消息正文");
+        complete.raw_metadata = Some(serde_json::json!({"source":"native","format":"text"}));
+        store.persist_message_page(&account_id, "conversation-1", &SourcePage {
+            items: vec![complete],
+            next_cursor: Some("cursor-1".into()),
+            has_more: false,
+        }).await.unwrap();
+
+        let mut incomplete = message("message-1", "conversation-1", "");
+        incomplete.content_text = None;
+        incomplete.sender_source_contact_id = None;
+        incomplete.message_type = "unknown".into();
+        incomplete.direction = MessageDirection::Unknown;
+        incomplete.raw_metadata = None;
+        incomplete.source_created_at = String::new();
+        store.persist_message_page(&account_id, "conversation-1", &SourcePage {
+            items: vec![incomplete],
+            next_cursor: Some("cursor-2".into()),
+            has_more: false,
+        }).await.unwrap();
+
+        let row: (String, String, Option<String>) = sqlx::query_as(
+            "SELECT content_text, message_type, raw_metadata_json FROM message WHERE source_message_id='message-1'"
+        ).fetch_one(&pool).await.unwrap();
+        assert_eq!(row.0, "完整消息正文");
+        assert_eq!(row.1, "text");
+        assert_eq!(row.2.as_deref(), Some(r#"{"format":"text","source":"native"}"#));
+        let cursor: Option<String> = sqlx::query_scalar(
+            "SELECT cursor FROM sync_checkpoint WHERE account_id=? AND scope_type='messages' AND source_scope_id='conversation-1'"
+        ).bind(&account_id).fetch_one(&pool).await.unwrap();
+        assert_eq!(cursor.as_deref(), Some("cursor-2"));
     }
 
     #[tokio::test]
