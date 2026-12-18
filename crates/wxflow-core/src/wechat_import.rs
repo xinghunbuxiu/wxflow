@@ -65,7 +65,7 @@ pub async fn import_native_messages(
 
     for message in &messages {
         if let Some(username) = message.sender_username.as_deref()
-            .filter(|value| !value.trim().is_empty())
+            .filter(|value| !value.trim().is_empty() && *value != source_account_id)
         {
             contacts.entry(username.to_owned()).or_insert_with(|| SourceContact {
                 source_contact_id: username.to_owned(),
@@ -74,12 +74,22 @@ pub async fn import_native_messages(
                 contact_type: "unknown".to_owned(),
             });
         }
-        let conversation_id = message.conversation_username.as_deref()
-            .filter(|value| !value.trim().is_empty())
+        let verified_conversation_username = message.conversation_username.as_deref()
+            .filter(|value| !value.trim().is_empty());
+        if let Some(username) = verified_conversation_username
+            .filter(|value| !value.ends_with("@chatroom"))
+        {
+            contacts.entry(username.to_owned()).or_insert_with(|| SourceContact {
+                source_contact_id: username.to_owned(),
+                display_name: username.to_owned(),
+                remark: None,
+                contact_type: "individual".to_owned(),
+            });
+        }
+        let conversation_id = verified_conversation_username
             .map(str::to_owned)
             .unwrap_or_else(|| format!("native-table:{}", message.conversation_ref));
-        let title = message.conversation_username.clone()
-            .filter(|value| !value.trim().is_empty());
+        let title = verified_conversation_username.map(str::to_owned);
         let timestamp_text = match message.create_time {
             Some(timestamp) => Some(sqlx::query_scalar::<_, String>(
                 "SELECT strftime('%Y-%m-%dT%H:%M:%SZ', ?, 'unixepoch')"
@@ -104,7 +114,7 @@ pub async fn import_native_messages(
             })
             .or_insert_with(|| SourceConversation {
                 source_conversation_id: conversation_id.clone(),
-                conversation_type: "unknown".to_owned(),
+                conversation_type: if verified_conversation_username.is_some_and(|value| value.ends_with("@chatroom")) { "group".to_owned() } else { "unknown".to_owned() },
                 title,
                 last_message_at: timestamp_text.clone(),
             });
@@ -126,7 +136,11 @@ pub async fn import_native_messages(
             source_conversation_id: conversation_id.clone(),
             sender_source_contact_id: message.sender_username.clone()
                 .filter(|value| !value.trim().is_empty()),
-            direction: MessageDirection::Unknown,
+            direction: match message.sender_username.as_deref() {
+                Some(sender) if sender == source_account_id => MessageDirection::Outgoing,
+                Some(sender) if !sender.trim().is_empty() => MessageDirection::Incoming,
+                _ => MessageDirection::Unknown,
+            },
             message_type: message.local_type.map(|value| format!("wechat:{value}"))
                 .unwrap_or_else(|| "unknown".to_owned()),
             content_text: message.content.clone(),
