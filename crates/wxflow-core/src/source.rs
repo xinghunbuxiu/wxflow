@@ -88,6 +88,10 @@ pub struct SourceCapabilities {
 pub trait SourceAdapter: Send + Sync {
     fn source_type(&self) -> &str;
 
+    /// Stable identity for one configured provider instance. The default keeps
+    /// legacy single-instance adapters isolated under a migration-safe ID.
+    fn source_instance_id(&self) -> &str { "legacy-default" }
+
     fn capabilities(&self) -> SourceCapabilities;
 
     async fn list_accounts(&self) -> AdapterResult<Vec<SourceAccount>>;
