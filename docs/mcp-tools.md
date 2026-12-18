@@ -64,3 +64,11 @@ Do not expose these in the initial release:
 - `modify_source_contact`
 
 Any future sending capability must use a separately validated transport adapter with explicit recipient confirmation, preview, permission checks, idempotency, result verification, and an audit trail.
+
+
+## Provider instance inventory
+
+- `list_provider_instances`: lists local provider identity, platform, enabled
+  flag, lifecycle state, timestamps, and sanitized last error. It deliberately
+  omits `config_json`, credentials, and process details. This tool is
+  informational only and cannot start, stop, enable, or disable providers.
