@@ -109,8 +109,9 @@ pub fn run() {
             .map_err(|error| std::io::Error::other(error.to_string()))?;
 
             let token = load_or_create_token(&app_data_dir)?;
+            let sync_store = wxflow_core::sync::SyncStore::new(database.pool());
             let (address, shutdown) = tauri::async_runtime::block_on(
-                wxflow_mcp::start(database.pool(), token.clone()),
+                wxflow_mcp::start(database.pool(), sync_store.clone(), token.clone()),
             )
             .map_err(|error| std::io::Error::other(error.to_string()))?;
 
@@ -119,7 +120,7 @@ pub fn run() {
                 endpoint: format!("http://{address}/mcp"),
                 token,
                 shutdown: Mutex::new(Some(shutdown)),
-                sync_store: wxflow_core::sync::SyncStore::new(database.pool()),
+                sync_store,
                 database_pool: database.pool(),
                 outbound_transports: wxflow_core::outbound::OutboundTransportRegistry::new(),
                 wechat_process_locks: wechat_process_lock::WeChatProcessLockRegistry::new(),
