@@ -213,12 +213,15 @@ pub fn open_snapshot_readonly(
 
     if format == DatabaseFormat::EncryptedOrUnknown {
         let key = key.ok_or_else(|| "该数据库需要独立密钥，当前尚未提供密钥".to_owned())?;
-        let pragma = format!(
+        let mut key_hex = key.hex();
+        let mut pragma = format!(
             "PRAGMA key = \"x'{}'\"; PRAGMA cipher_compatibility = 4;",
-            key.hex()
+            key_hex
         );
-        connection.execute_batch(&pragma)
-            .map_err(|error| format!("设置 SQLCipher 密钥失败: {error}"))?;
+        key_hex.zeroize();
+        let pragma_result = connection.execute_batch(&pragma);
+        pragma.zeroize();
+        pragma_result.map_err(|error| format!("设置 SQLCipher 密钥失败: {error}"))?;
     }
 
     connection.execute_batch("PRAGMA query_only = ON; PRAGMA trusted_schema = OFF;")
