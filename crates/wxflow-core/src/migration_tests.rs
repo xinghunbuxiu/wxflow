@@ -60,6 +60,17 @@ async fn source_instance_migration_preserves_existing_graph_and_foreign_keys() {
     sqlx::raw_sql(include_str!("../migrations/0013_customer_evidence_observation.sql"))
         .execute(&pool).await.unwrap();
 
+    sqlx::raw_sql(include_str!("../migrations/0014_contact_source_observation.sql"))
+        .execute(&pool).await.unwrap();
+    sqlx::query("INSERT INTO contact_source_observation (id, contact_id, source_type, metadata_json) VALUES ('contact-observation-old', 'contact-old', 'wechat-native', '{\"username\":\"wxid-customer\",\"alias\":\"customer_alias\"}')")
+        .execute(&pool).await.unwrap();
+    let contact_observation_update = sqlx::query("UPDATE contact_source_observation SET metadata_json='{}' WHERE id='contact-observation-old'")
+        .execute(&pool).await;
+    assert!(contact_observation_update.is_err(), "native contact source observations must be immutable");
+    let contact_observation_delete = sqlx::query("DELETE FROM contact_source_observation WHERE id='contact-observation-old'")
+        .execute(&pool).await;
+    assert!(contact_observation_delete.is_err(), "native contact source observations must be retained");
+
     let pinned_observation: Option<String> = sqlx::query_scalar(
         "SELECT message_observation_id FROM customer_fact_evidence WHERE fact_id='fact-old' AND message_id='message-old'"
     ).fetch_one(&pool).await.unwrap();
@@ -110,6 +121,7 @@ async fn source_instance_migration_preserves_existing_graph_and_foreign_keys() {
     for (table, expected) in [
         ("source_account", 1_i64),
         ("contact", 1),
+        ("contact_source_observation", 1),
         ("conversation", 1),
         ("message", 1),
         ("sync_checkpoint", 1),
