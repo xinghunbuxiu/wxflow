@@ -327,7 +327,7 @@ impl SyncStore {
     pub async fn begin_account_sync(&self, local_account_id: &str) -> Result<(), sqlx::Error> {
         let result = sqlx::query(
             "UPDATE source_account
-             SET sync_state='running', last_sync_error=NULL, updated_at=CURRENT_TIMESTAMP
+             SET sync_state='running', sync_stage='contacts', last_sync_error=NULL, updated_at=CURRENT_TIMESTAMP
              WHERE id=? AND archived_at IS NULL",
         ).bind(local_account_id).execute(&self.pool).await?;
         if result.rows_affected() == 0 {
@@ -336,6 +336,35 @@ impl SyncStore {
             ).bind(local_account_id).fetch_one(&self.pool).await?;
             if exists == 0 { return Err(sqlx::Error::RowNotFound); }
         }
+        Ok(())
+    }
+
+    /// Records the active phase for diagnostics without exposing provider cursors.
+    pub async fn record_sync_stage(
+        &self,
+        local_account_id: &str,
+        stage: &str,
+    ) -> Result<(), sqlx::Error> {
+        sqlx::query(
+            "UPDATE source_account SET sync_stage=?, updated_at=CURRENT_TIMESTAMP WHERE id=? AND archived_at IS NULL",
+        ).bind(stage).bind(local_account_id).execute(&self.pool).await?;
+        Ok(())
+    }
+
+    /// Records a failed conversation page while preserving its last committed cursor.
+    pub async fn record_checkpoint_error(
+        &self,
+        local_account_id: &str,
+        source_conversation_id: &str,
+        error: &str,
+    ) -> Result<(), sqlx::Error> {
+        sqlx::query(
+            "INSERT INTO sync_checkpoint (id, account_id, scope_type, source_scope_id, cursor, last_success_at, last_error)
+             VALUES (?, ?, 'messages', ?, NULL, NULL, ?)
+             ON CONFLICT (account_id, scope_type, source_scope_id) DO UPDATE SET
+               last_error=excluded.last_error, updated_at=CURRENT_TIMESTAMP",
+        ).bind(Uuid::new_v4().to_string()).bind(local_account_id)
+          .bind(source_conversation_id).bind(error).execute(&self.pool).await?;
         Ok(())
     }
 
@@ -348,11 +377,12 @@ impl SyncStore {
     ) -> Result<(), sqlx::Error> {
         sqlx::query(
             "UPDATE source_account
-             SET sync_state = ?, last_sync_at = CURRENT_TIMESTAMP, last_sync_error = ?,
+             SET sync_state = ?, sync_stage = CASE WHEN ? THEN NULL ELSE sync_stage END, last_sync_at = CURRENT_TIMESTAMP, last_sync_error = ?,
                  updated_at = CURRENT_TIMESTAMP
              WHERE id = ? AND archived_at IS NULL",
         )
         .bind(if succeeded { "completed" } else { "failed" })
+        .bind(succeeded)
         .bind(error)
         .bind(local_account_id)
         .execute(&self.pool)
