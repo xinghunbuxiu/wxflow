@@ -153,7 +153,6 @@ impl WxflowMcp {
         serde_json::to_string(&items).map_err(json_error)
     }
 }
-}
 
 async fn health() -> &'static str {
     "ok"
