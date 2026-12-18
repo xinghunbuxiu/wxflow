@@ -35,6 +35,26 @@ pub fn inspect_wechat_database(
 }
 
 #[tauri::command]
+pub fn read_wechat_database_messages(
+    account_root: String,
+    relative_path: String,
+    key_candidate: Option<String>,
+    per_table_limit: Option<usize>,
+    app: tauri::AppHandle,
+) -> Result<Vec<wxflow_core::wechat_messages::NativeWeChatMessage>, String> {
+    let cache_root = app.path().app_cache_dir()
+        .map_err(|error| format!("无法获取 wxflow 缓存目录: {error}"))?
+        .join("wechat-snapshots");
+    wxflow_core::wechat_messages::read_messages_from_database_file(
+        std::path::Path::new(&account_root),
+        &relative_path,
+        &cache_root,
+        key_candidate.as_deref(),
+        per_table_limit.unwrap_or(100),
+    )
+}
+
+#[tauri::command]
 pub fn get_service_status(state: State<'_, RuntimeState>) -> wxflow_core::status::RuntimeStatus {
     state.status()
 }
