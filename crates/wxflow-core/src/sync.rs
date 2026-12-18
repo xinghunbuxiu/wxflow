@@ -1,4 +1,7 @@
+use std::{collections::HashMap, sync::Arc};
+
 use serde_json::Value;
+use tokio::sync::{Mutex, OwnedMutexGuard};
 use sqlx::{sqlite::SqliteRow, Row, SqlitePool, Sqlite, Transaction};
 use uuid::Uuid;
 
@@ -9,11 +12,27 @@ use crate::source::{
 #[derive(Debug, Clone)]
 pub struct SyncStore {
     pool: SqlitePool,
+    account_locks: Arc<Mutex<HashMap<String, Arc<Mutex<()>>>>>,
 }
 
 impl SyncStore {
+    /// Shared by all clones of this store, so separately-created coordinators
+    /// using the same application store serialize writes for one account.
+    pub(crate) async fn account_sync_lock(&self, local_account_id: &str) -> OwnedMutexGuard<()> {
+        let lock = {
+            let mut locks = self.account_locks.lock().await;
+            locks.entry(local_account_id.to_owned())
+                .or_insert_with(|| Arc::new(Mutex::new(())))
+                .clone()
+        };
+        lock.lock_owned().await
+    }
+
     pub fn new(pool: SqlitePool) -> Self {
-        Self { pool }
+        Self {
+            pool,
+            account_locks: Arc::new(Mutex::new(HashMap::new())),
+        }
     }
 
     pub async fn upsert_account(
