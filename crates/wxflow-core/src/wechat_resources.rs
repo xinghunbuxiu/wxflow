@@ -472,7 +472,7 @@ mod tests {
         for message_id in 1..=5 {
             db.execute(
                 "INSERT INTO MessageResourceInfo VALUES(?1, ?2)",
-                rusqlite::params![message_id, payload],
+                rusqlite::params![message_id, &payload],
             ).unwrap();
         }
         let report = read_message_resource_rows(
