@@ -66,6 +66,11 @@ pub struct TableSchema {
 struct FileStamp {
     length: u64,
     modified: Option<SystemTime>,
+    created: Option<SystemTime>,
+    #[cfg(unix)]
+    device: u64,
+    #[cfg(unix)]
+    inode: u64,
 }
 
 fn file_stamp(path: &Path) -> Result<Option<FileStamp>, String> {
@@ -76,10 +81,19 @@ fn file_stamp(path: &Path) -> Result<Option<FileStamp>, String> {
         Ok(metadata) if !metadata.is_file() => {
             Err("数据库或 WAL 路径不是普通文件".to_owned())
         }
-        Ok(metadata) => Ok(Some(FileStamp {
-            length: metadata.len(),
-            modified: metadata.modified().ok(),
-        })),
+        Ok(metadata) => {
+            #[cfg(unix)]
+            use std::os::unix::fs::MetadataExt;
+            Ok(Some(FileStamp {
+                length: metadata.len(),
+                modified: metadata.modified().ok(),
+                created: metadata.created().ok(),
+                #[cfg(unix)]
+                device: metadata.dev(),
+                #[cfg(unix)]
+                inode: metadata.ino(),
+            }))
+        },
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(error) => Err(format!("读取数据库文件状态失败: {error}")),
     }
