@@ -45,9 +45,10 @@ impl SyncCoordinator {
     pub async fn sync_source(
         &self,
         registry: &SourceRegistry,
+        source_type: &str,
         source_instance_id: &str,
     ) -> AdapterResult<SyncReport> {
-        let adapter = registry.get_for_current_platform(source_instance_id)
+        let adapter = registry.get_for_current_platform(source_type, source_instance_id)
             .map_err(registry_error)?;
         self.sync_adapter(adapter).await
     }
