@@ -53,6 +53,8 @@ pub async fn dispatch_one(
 
     let lease = Uuid::new_v4().to_string();
     let mut tx = pool.begin().await.map_err(|e| format!("begin queue claim: {e}"))?;
+    sqlx::query("DELETE FROM engagement_account_dispatch_lock WHERE datetime(lease_expires_at)<=datetime('now')")
+        .execute(&mut *tx).await.map_err(|e| format!("clear expired account send locks: {e}"))?;
     sqlx::query(
         "INSERT OR IGNORE INTO engagement_delivery_hold (item_id,resolution,reason)
          SELECT id,'pending','Worker lease expired during submission; delivery outcome must be reconciled'
@@ -89,6 +91,7 @@ pub async fn dispatch_one(
                AND (i.scheduled_at IS NULL OR datetime(i.scheduled_at)<=datetime('now'))
                AND (i.lease_expires_at IS NULL OR datetime(i.lease_expires_at)<=datetime('now'))
                AND NOT EXISTS(SELECT 1 FROM engagement_delivery_hold h WHERE h.item_id=i.id AND h.resolution='pending')
+               AND NOT EXISTS(SELECT 1 FROM engagement_account_dispatch_lock l WHERE l.account_id=p.account_id)
              ORDER BY COALESCE(i.scheduled_at,i.created_at),i.created_at,i.id
              LIMIT 1
          ) AND status='queued'
@@ -124,6 +127,10 @@ pub async fn dispatch_one(
         tx.commit().await.map_err(|e| format!("commit unresolved outbound item: {e}"))?;
         return Ok(DispatchOutcome::Failed { item_id, reason: "account, contact or conversation identity could not be resolved".to_owned() });
     };
+
+    sqlx::query("INSERT INTO engagement_account_dispatch_lock (account_id,item_id,lease_token,lease_expires_at) VALUES (?,?,?,datetime('now','+90 seconds'))")
+        .bind(&row.2).bind(&item_id).bind(&lease).execute(&mut *tx).await
+        .map_err(|e| format!("acquire account send lock: {e}"))?;
 
     let item = ClaimedItem {
         id: row.0, plan_id: row.1, account_id: row.2, source_account_id: row.3,
@@ -213,6 +220,9 @@ pub async fn dispatch_one(
             ).bind(&receipt.provider_message_id).bind(&receipt.accepted_at).bind(&item.id).bind(&lease)
              .execute(&mut *tx).await.map_err(|e| format!("persist verified delivery receipt: {e}"))?.rows_affected();
             if updated!=1 { return Err("delivery lease was lost after provider receipt; reconcile manually".to_owned()); }
+            sqlx::query("DELETE FROM engagement_account_dispatch_lock WHERE item_id=? AND lease_token=?")
+                .bind(&item.id).bind(&lease).execute(&mut *tx).await
+                .map_err(|e| format!("release account send lock: {e}"))?;
             sqlx::query("INSERT INTO engagement_delivery_event (id,item_id,attempt_no,event_type,provider_type,provider_message_id,detail_code,detail_summary,occurred_at) VALUES (lower(hex(randomblob(16))),?,?, 'receipt_verified','wechat',?,'provider_receipt','Provider receipt and verified identities persisted',?)")
                 .bind(&item.id).bind(item.attempt_no).bind(&receipt.provider_message_id).bind(&receipt.accepted_at)
                 .execute(&mut *tx).await.map_err(|e| format!("audit verified delivery receipt: {e}"))?;
@@ -254,6 +264,8 @@ async fn mark_failed(
 ) -> Result<(),String> {
     sqlx::query("UPDATE engagement_plan_item SET status='failed',last_error=?,lease_token=NULL,lease_expires_at=NULL,updated_at=CURRENT_TIMESTAMP WHERE id=? AND lease_token=?")
         .bind(reason).bind(&item.id).bind(lease).execute(&mut **tx).await.map_err(|e|format!("mark outbound failed: {e}"))?;
+    sqlx::query("DELETE FROM engagement_account_dispatch_lock WHERE item_id=? AND lease_token=?")
+        .bind(&item.id).bind(lease).execute(&mut **tx).await.map_err(|e|format!("release account send lock: {e}"))?;
     sqlx::query("INSERT INTO engagement_delivery_event (id,item_id,attempt_no,event_type,provider_type,detail_code,detail_summary) VALUES (lower(hex(randomblob(16))),?,?, 'definite_failure','wechat',?,?)")
         .bind(&item.id).bind(item.attempt_no).bind(code).bind(reason).execute(&mut **tx).await.map_err(|e|format!("audit outbound failure: {e}"))?;
     Ok(())
@@ -265,6 +277,8 @@ async fn release_claim(
 ) -> Result<(),String> {
     sqlx::query("UPDATE engagement_plan_item SET status='queued',last_error=?,lease_token=NULL,lease_expires_at=NULL,updated_at=CURRENT_TIMESTAMP WHERE id=? AND lease_token=?")
         .bind(reason).bind(&item.id).bind(lease).execute(&mut **tx).await.map_err(|e|format!("release outbound claim: {e}"))?;
+    sqlx::query("DELETE FROM engagement_account_dispatch_lock WHERE item_id=? AND lease_token=?")
+        .bind(&item.id).bind(lease).execute(&mut **tx).await.map_err(|e|format!("release account send lock: {e}"))?;
     sqlx::query("INSERT INTO engagement_delivery_event (id,item_id,attempt_no,event_type,provider_type,detail_code,detail_summary) VALUES (lower(hex(randomblob(16))),?,?, 'deferred','wechat',?,?)")
         .bind(&item.id).bind(item.attempt_no).bind(code).bind(reason).execute(&mut **tx).await.map_err(|e|format!("audit outbound deferral: {e}"))?;
     Ok(())
@@ -279,6 +293,8 @@ async fn record_unknown(pool:&SqlitePool,item:&ClaimedItem,lease:&str,code:&str,
     sqlx::query("UPDATE engagement_plan_item SET status='failed',last_error=?,lease_token=NULL,lease_expires_at=NULL,updated_at=CURRENT_TIMESTAMP WHERE id=? AND lease_token=?")
         .bind(format!("OUTCOME_UNKNOWN: {reason}")).bind(&item.id).bind(lease)
         .execute(&mut *tx).await.map_err(|e|format!("quarantine unknown outbound item: {e}"))?;
+    sqlx::query("DELETE FROM engagement_account_dispatch_lock WHERE item_id=? AND lease_token=?")
+        .bind(&item.id).bind(lease).execute(&mut **tx).await.map_err(|e|format!("release account send lock: {e}"))?;
     sqlx::query("INSERT INTO engagement_delivery_hold (item_id,resolution,reason) VALUES (?,'pending',?) ON CONFLICT(item_id) DO UPDATE SET resolution='pending',reason=excluded.reason,updated_at=CURRENT_TIMESTAMP")
         .bind(&item.id).bind(reason).execute(&mut *tx).await.map_err(|e|format!("create unknown delivery hold: {e}"))?;
     sqlx::query("INSERT INTO engagement_delivery_event (id,item_id,attempt_no,event_type,provider_type,detail_code,detail_summary) VALUES (lower(hex(randomblob(16))),?,?, 'outcome_unknown','wechat',?,?)")
