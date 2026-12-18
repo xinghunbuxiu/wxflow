@@ -1032,6 +1032,49 @@ pub async fn review_engagement_plan(
 }
 
 #[tauri::command]
+pub async fn control_engagement_plan(
+    plan_id: String,
+    action: String,
+    note: Option<String>,
+    state: State<'_, RuntimeState>,
+) -> Result<serde_json::Value, String> {
+    if !matches!(action.as_str(),"pause"|"resume"|"cancel") {
+        return Err("action 必须为 pause、resume 或 cancel".to_owned());
+    }
+    if note.as_deref().map(|value|value.chars().count()>1000).unwrap_or(false) {
+        return Err("备注不能超过 1000 个字符".to_owned());
+    }
+    let mut tx=state.database_pool.begin().await.map_err(|error|format!("开启策略控制事务失败：{error}"))?;
+    let current:Option<(String,i64)>=sqlx::query_as("SELECT status,action_count FROM engagement_plan WHERE id=?")
+        .bind(plan_id.trim()).fetch_optional(&mut *tx).await.map_err(|error|format!("读取策略状态失败：{error}"))?;
+    let (old_status,total)=current.ok_or_else(||"互动策略不存在".to_owned())?;
+    let (new_status,item_status,event)=match (action.as_str(),old_status.as_str()) {
+        ("pause","approved")=>("paused",None,"paused"),
+        ("resume","paused")=>("approved",None,"resumed"),
+        ("cancel", "pending_approval"|"approved"|"paused")=>("cancelled",Some("cancelled"),"cancelled"),
+        ("cancel","rejected"|"completed"|"cancelled")=>return Err("当前策略状态不可取消".to_owned()),
+        ("pause"|"resume",_)=>return Err("当前策略状态不允许此操作".to_owned()),
+        _=>return Err("不支持的策略状态转换".to_owned()),
+    };
+    sqlx::query("UPDATE engagement_plan SET status=?,updated_at=CURRENT_TIMESTAMP WHERE id=?")
+        .bind(new_status).bind(plan_id.trim()).execute(&mut *tx).await.map_err(|error|format!("更新策略状态失败：{error}"))?;
+    if let Some(item_status)=item_status {
+        sqlx::query("UPDATE engagement_plan_item SET status=?,lease_token=NULL,lease_expires_at=NULL,updated_at=CURRENT_TIMESTAMP WHERE plan_id=? AND status IN ('awaiting_approval','queued')")
+            .bind(item_status).bind(plan_id.trim()).execute(&mut *tx).await.map_err(|error|format!("取消待发送任务失败：{error}"))?;
+    }
+    sqlx::query("INSERT INTO engagement_plan_history (id,plan_id,action,previous_status,new_status,note) VALUES (lower(hex(randomblob(16))),?,?,?,?,?)")
+        .bind(plan_id.trim()).bind(event).bind(&old_status).bind(new_status).bind(note.as_deref())
+        .execute(&mut *tx).await.map_err(|error|format!("记录策略操作失败：{error}"))?;
+    sqlx::query("INSERT INTO app_notification (id,kind,title,body,resource_type,resource_id) VALUES (lower(hex(randomblob(16))),?,?,?,'engagement_plan',?)")
+        .bind(format!("engagement_{event}"))
+        .bind(match event {"paused"=>"互动策略已暂停","resumed"=>"互动策略已恢复",_=>"互动策略已取消"})
+        .bind(format!("策略 {} 已{}，共 {} 条任务。",plan_id,match event {"paused"=>"暂停","resumed"=>"恢复","_"=>"取消"},total))
+        .bind(plan_id.trim()).execute(&mut *tx).await.map_err(|error|format!("创建操作通知失败：{error}"))?;
+    tx.commit().await.map_err(|error|format!("提交策略操作失败：{error}"))?;
+    Ok(serde_json::json!({"planId":plan_id,"previousStatus":old_status,"status":new_status,"action":action,"cancelled":if action=="cancel" {total} else {0}}))
+}
+
+#[tauri::command]
 pub async fn archive_source_account(account_id: String, state: State<'_, RuntimeState>) -> Result<(), String> {
     wxflow_core::sync::SyncStore::new(state.database_pool.clone()).archive_account(&account_id)
         .await.map_err(|error| format!("归档账号失败：{error}"))
