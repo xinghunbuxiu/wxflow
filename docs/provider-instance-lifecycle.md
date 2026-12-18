@@ -40,9 +40,15 @@ Allowed transitions:
 configured -> starting -> ready
                          -> degraded
                          -> failed
-ready <-> disconnected
-degraded <-> disconnected
-failed -> starting
+ready -> degraded | disconnected | failed
+degraded -> ready | starting | disconnected | failed
+disconnected -> starting
+failed -> starting | disconnected
+
+A provider in `starting`, `ready`, or `degraded` cannot be disabled
+directly. It must first transition out of the active lifecycle. A disabled
+instance cannot transition to `starting`. State updates use compare-and-set
+semantics so concurrent lifecycle updates do not silently overwrite one another.
 ```
 
 A disconnect/reconnect affects only that instance. One instance's crash,
@@ -102,10 +108,20 @@ instance. It rebuilds only the parent account table while foreign-key checks
 are disabled for the migration, retaining all local account IDs so existing
 contact, conversation, message, fact, and checkpoint references remain valid.
 
-The MCP and desktop account inventory must expose both instance ID and account
-ID. Normal queries continue to filter by local wxflow account ID. A future
-instance-management API may list, connect, disconnect, and inspect instances;
-it must never expose process secrets or provider credentials.
+Migration `0005_provider_instance.sql` creates the durable `source_instance`
+registry keyed by `(source_type, id)`, and seeds it from existing account
+identities. The desktop can create and list instances and enable/disable their
+configuration. The core store validates lifecycle transitions and prevents
+disabling an active instance. This is configuration/state persistence only:
+there is not yet a process supervisor or a live wxauto/WeFlow provider runtime.
+
+The source adapter registry is keyed by the composite identity
+`(source_type, source_instance_id)`. This permits migration-era
+`legacy-default` IDs to coexist for different provider families while keeping
+new UUID instance IDs stable. Normal account queries continue to filter by
+local wxflow account ID. Provider credentials and process secrets must never
+be stored in `config_json`; a future runtime integration must use the OS
+credential store.
 
 ## Acceptance tests
 
