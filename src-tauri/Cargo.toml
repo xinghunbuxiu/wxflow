@@ -14,6 +14,7 @@ png = "0.17"
 
 [dependencies]
 tauri = { version = "2" }
+tauri-plugin-notification = "2"
 wxflow-core = { path = "../crates/wxflow-core" }
 wxflow-mcp = { path = "../crates/wxflow-mcp" }
 serde = { version = "1", features = ["derive"] }
