@@ -87,7 +87,7 @@ type EngagementDeliveryReadiness = {
   dispatchEnabled: boolean;
   reason: string;
   hostPlatform: string;
-  queue: { queued: number; sending: number; sent: number; failed: number; cancelled: number };
+  queue: { queued: number; sending: number; sent: number; failed: number; cancelled: number; outcomeUnknown: number };
   transports: Array<{
     transportType: string; instanceId: string; eligibleForAutomaticSend: boolean;
     supportsAccountVerification: boolean; supportsRecipientVerification: boolean;
@@ -826,7 +826,7 @@ export default function App() {
         {engagementReadiness && <div className="schema-report">
           <strong>微信发送通道：{engagementReadiness.automaticSendReady ? "已登记安全能力" : "尚未接通"}</strong>
           <small>{engagementReadiness.reason}</small>
-          <small>当前平台：{engagementReadiness.hostPlatform} · 队列：待发送 {engagementReadiness.queue.queued} / 发送中 {engagementReadiness.queue.sending} / 已确认送达 {engagementReadiness.queue.sent} / 失败 {engagementReadiness.queue.failed}</small>
+          <small>当前平台：{engagementReadiness.hostPlatform} · 队列：待发送 {engagementReadiness.queue.queued} / 发送中 {engagementReadiness.queue.sending} / 已确认送达 {engagementReadiness.queue.sent} / 结果待核对 {engagementReadiness.queue.outcomeUnknown} / 失败 {engagementReadiness.queue.failed}</small>
           <small>即使策略已批准，发送执行器仍保持关闭；不会把排队状态误报为发送成功。</small>
         </div>}
         {engagementError && <p className="error-text">{engagementError}</p>}
