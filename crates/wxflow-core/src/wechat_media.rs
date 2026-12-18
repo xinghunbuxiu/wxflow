@@ -219,7 +219,7 @@ pub fn parse_image_dat_v2_header(bytes: &[u8], file_size: usize) -> Result<Media
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::{env, fs};
+    use std::{env, fs};\n    use aes::Aes128;\n    use aes::cipher::{BlockEncrypt, KeyInit, generic_array::GenericArray};
 
     fn temp_root() -> PathBuf {
         let p = env::temp_dir().join(format!("wxflow-media-{}", uuid::Uuid::new_v4()));
