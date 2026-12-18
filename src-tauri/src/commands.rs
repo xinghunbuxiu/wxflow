@@ -12,6 +12,11 @@ use wxflow_core::{
 use crate::RuntimeState;
 
 #[tauri::command]
+pub fn get_wechat_key_acquisition_readiness() -> Result<wxflow_core::wechat_key_acquisition::KeyAcquisitionReadiness, String> {
+    wxflow_core::wechat_key_acquisition::inspect_key_acquisition_readiness()
+}
+
+#[tauri::command]
 pub fn discover_wechat_accounts() -> Result<Vec<wxflow_core::wechat::WeChatAccountDiscovery>, String> {
     wxflow_core::wechat::discover_accounts()
 }
