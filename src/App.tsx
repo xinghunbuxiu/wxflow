@@ -123,6 +123,31 @@ type NativeMessageResourceRead = {
   };
 };
 
+type WeChatMessageLinkInspection = {
+  resourceDatabase: string;
+  messageDatabases: string[];
+  resourceCount: number;
+  messageCount: number;
+  matchedCount: number;
+  ambiguousCount: number;
+  unmatchedCount: number;
+  links: Array<{
+    resourceMessageId: string;
+    resourceMessageLocalId: string | null;
+    resourceMessageServerId: string | null;
+    chatUsername: string | null;
+    status: "matched" | "ambiguous" | "unmatched";
+    candidateCount: number;
+    message: {
+      tableName: string;
+      conversationRef: string;
+      localId: number | null;
+      serverId: number | null;
+      createTime: number | null;
+    } | null;
+  }>;
+};
+
 type DatabaseSchemaReport = {
   relativePath: string;
   databaseRole: string;
@@ -149,7 +174,9 @@ export default function App() {
   const [nativeAccounts, setNativeAccounts] = useState<WeChatAccountDiscovery[]>([]);
   const [discovering, setDiscovering] = useState(false);
   const [discoveryError, setDiscoveryError] = useState<string | null>(null);
-  const [keyCandidate, setKeyCandidate] = useState("");
+  const [databaseKeyCandidates, setDatabaseKeyCandidates] = useState<Record<string, string>>({});
+  const [messageLinkPreviews, setMessageLinkPreviews] = useState<Record<string, WeChatMessageLinkInspection>>({});
+  const [messageLinkErrors, setMessageLinkErrors] = useState<Record<string, string>>({});
   const [inspectingDatabase, setInspectingDatabase] = useState<string | null>(null);
   const [schemaReports, setSchemaReports] = useState<Record<string, DatabaseSchemaReport>>({});
   const [schemaErrors, setSchemaErrors] = useState<Record<string, string>>({});
@@ -230,7 +257,7 @@ export default function App() {
       const report = await invoke<DatabaseSchemaReport>("inspect_wechat_database", {
         accountRoot: account.accountPath,
         relativePath: database.relativePath,
-        keyCandidate: keyCandidate.trim() || null,
+        keyCandidate: databaseKeyCandidates[key]?.trim() || null,
       });
       setSchemaReports((current) => ({ ...current, [key]: report }));
     } catch (reason) {
@@ -279,6 +306,38 @@ export default function App() {
       setResourcePreviews((current) => ({ ...current, [key]: report }));
     } catch (reason) {
       setResourceErrors((current) => ({
+        ...current,
+        [key]: reason instanceof Error ? reason.message : String(reason),
+      }));
+    } finally {
+      setInspectingDatabase(null);
+    }
+  };
+
+  const linkWechatResourcesToMessages = async (account: WeChatAccountDiscovery, resourceDatabase: WeChatDatabaseFile) => {
+    const key = `${account.accountPath}::${resourceDatabase.relativePath}`;
+    const messageDatabases = account.databases.filter((database) => database.category === "message");
+    if (messageDatabases.length === 0) {
+      setMessageLinkErrors((current) => ({ ...current, [key]: "当前账号没有发现消息数据库分片。" }));
+      return;
+    }
+    setInspectingDatabase(key);
+    setMessageLinkErrors((current) => ({ ...current, [key]: "" }));
+    try {
+      const report = await invoke<WeChatMessageLinkInspection>("link_wechat_resources_to_messages", {
+        accountRoot: account.accountPath,
+        resourceRelativePath: resourceDatabase.relativePath,
+        resourceKeyCandidate: databaseKeyCandidates[key]?.trim() || null,
+        messageDatabases: messageDatabases.map((database) => ({
+          relativePath: database.relativePath,
+          keyCandidate: databaseKeyCandidates[`${account.accountPath}::${database.relativePath}`]?.trim() || null,
+        })),
+        perTableMessageLimit: 50,
+        rowLimit: 500,
+      });
+      setMessageLinkPreviews((current) => ({ ...current, [key]: report }));
+    } catch (reason) {
+      setMessageLinkErrors((current) => ({
         ...current,
         [key]: reason instanceof Error ? reason.message : String(reason),
       }));
@@ -417,16 +476,9 @@ export default function App() {
           wxflow 直接发现本机微信数据。结构检查会先复制数据库和 WAL 到本地私有缓存，再只读打开快照；不会写入微信原始目录。
         </p>
         {discoveryError && <p className="error-text">{discoveryError}</p>}
-        <label className="connection-field">
-          <span>临时密钥候选（可选，仅本次内存使用）</span>
-          <input
-            type="password"
-            autoComplete="off"
-            value={keyCandidate}
-            onChange={(event) => setKeyCandidate(event.currentTarget.value)}
-            placeholder="96 位十六进制 key + salt；不填写则仅检查明文 SQLite"
-          />
-        </label>
+        <p className="import-description">
+          加密数据库的密钥候选按数据库分别填写；不同数据库的盐值不同，不会共用同一密钥。候选只在本次应用内存中使用，不保存到配置。
+        </p>
         {nativeAccounts.length === 0 ? (
           <p className="muted">暂未发现标准位置下的微信数据目录。请确认微信已安装并登录。</p>
         ) : (
@@ -461,6 +513,19 @@ export default function App() {
                   <div className="connection-field" key={db.relativePath}>
                     <span>{db.category}</span>
                     <code>{db.relativePath} · {db.format} · {db.sizeBytes.toLocaleString()} bytes</code>
+                    <label className="connection-field">
+                      <span>此数据库的临时密钥候选</span>
+                      <input
+                        type="password"
+                        autoComplete="off"
+                        value={databaseKeyCandidates[`${account.accountPath}::${db.relativePath}`] ?? ""}
+                        onChange={(event) => setDatabaseKeyCandidates((current) => ({
+                          ...current,
+                          [`${account.accountPath}::${db.relativePath}`]: event.currentTarget.value,
+                        }))}
+                        placeholder="96 位十六进制 key + salt；明文 SQLite 可留空"
+                      />
+                    </label>
                     <button
                       type="button"
                       disabled={inspectingDatabase !== null}
@@ -488,6 +553,38 @@ export default function App() {
                       >
                         {inspectingDatabase === `${account.accountPath}::${db.relativePath}` ? "读取中…" : "解析媒体资源索引"}
                       </button>
+                    )}
+                    {db.relativePath.toLowerCase().endsWith("message_resource.db") && (
+                      <button
+                        type="button"
+                        disabled={inspectingDatabase !== null || !account.databases.some((item) => item.category === "message")}
+                        onClick={() => void linkWechatResourcesToMessages(account, db)}
+                      >
+                        {inspectingDatabase === `${account.accountPath}::${db.relativePath}` ? "关联中…" : "关联消息分片"}
+                      </button>
+                    )}
+                    {messageLinkErrors[`${account.accountPath}::${db.relativePath}`] && (
+                      <p className="error-text">{messageLinkErrors[`${account.accountPath}::${db.relativePath}`]}</p>
+                    )}
+                    {messageLinkPreviews[`${account.accountPath}::${db.relativePath}`] && (
+                      <div className="schema-report">
+                        <strong>
+                          消息关联：{messageLinkPreviews[`${account.accountPath}::${db.relativePath}`].matchedCount} 条匹配，
+                          {messageLinkPreviews[`${account.accountPath}::${db.relativePath}`].ambiguousCount} 条歧义，
+                          {messageLinkPreviews[`${account.accountPath}::${db.relativePath}`].unmatchedCount} 条未匹配
+                        </strong>
+                        <small>
+                          资源记录 {messageLinkPreviews[`${account.accountPath}::${db.relativePath}`].resourceCount} 条；
+                          消息行 {messageLinkPreviews[`${account.accountPath}::${db.relativePath}`].messageCount} 条；
+                          分片 {messageLinkPreviews[`${account.accountPath}::${db.relativePath}`].messageDatabases.length} 个
+                        </small>
+                        {messageLinkPreviews[`${account.accountPath}::${db.relativePath}`].links.slice(0, 20).map((link) => (
+                          <small key={link.resourceMessageId}>
+                            资源消息 {link.resourceMessageId} · {link.chatUsername ?? "会话未知"} · {link.status} ·
+                            {link.message ? ` ${link.message.tableName} / local:${link.message.localId ?? "?"} / server:${link.message.serverId ?? "?"}` : ` 候选 ${link.candidateCount} 条`}
+                          </small>
+                        ))}
+                      </div>
                     )}
                     {resourceErrors[`${account.accountPath}::${db.relativePath}`] && (
                       <p className="error-text">{resourceErrors[`${account.accountPath}::${db.relativePath}`]}</p>
