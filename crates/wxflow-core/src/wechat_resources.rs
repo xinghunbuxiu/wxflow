@@ -447,7 +447,7 @@ mod tests {
             &[schema("MessageResourceInfo", &["message_id", "packed_info"])],
             10,
         ).unwrap();
-        assert_eq!(report.resources.len(), 1);
+        assert_eq!(report.resources.len(), 4);
         assert_eq!(report.resources[0].message_id, "77");
         assert_eq!(report.resources[0].resource_md5.as_deref(), Some("0123456789abcdef0123456789abcdef"));
         assert_eq!(report.resources[0].chat_id, None);
@@ -469,8 +469,12 @@ mod tests {
             "CREATE TABLE MessageResourceInfo(message_id INTEGER, packed_info BLOB);"
         ).unwrap();
         let payload = vec![7u8; MAX_PACKED_INFO_BYTES];
-        db.execute("INSERT INTO MessageResourceInfo VALUES(1, ?1)", [&payload]).unwrap();
-        db.execute("INSERT INTO MessageResourceInfo VALUES(2, ?1)", [&payload]).unwrap();
+        for message_id in 1..=5 {
+            db.execute(
+                "INSERT INTO MessageResourceInfo VALUES(?1, ?2)",
+                rusqlite::params![message_id, payload],
+            ).unwrap();
+        }
         let report = read_message_resource_rows(
             &db,
             &[schema("MessageResourceInfo", &["message_id", "packed_info"])],
