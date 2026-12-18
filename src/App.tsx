@@ -10,7 +10,15 @@ type ServiceStatus = {
   mcpEndpoint: string | null;
 };
 
-type SyncReport = {\n  sourceType: string;\n  accountsSeen: number;\n  contactsSeen: number;\n  conversationsSeen: number;\n  messagesSeen: number;\n};\n\ntype McpConnectionInfo = {
+type SyncReport = {
+  sourceType: string;
+  accountsSeen: number;
+  contactsSeen: number;
+  conversationsSeen: number;
+  messagesSeen: number;
+};
+
+type McpConnectionInfo = {
   endpoint: string;
   token: string;
 };
@@ -19,7 +27,10 @@ export default function App() {
   const [status, setStatus] = useState<ServiceStatus | null>(null);
   const [connection, setConnection] = useState<McpConnectionInfo | null>(null);
   const [tokenVisible, setTokenVisible] = useState(false);
-  const [error, setError] = useState<string | null>(null);\n  const [importing, setImporting] = useState(false);\n  const [importMessage, setImportMessage] = useState<string | null>(null);\n  const [importError, setImportError] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [importing, setImporting] = useState(false);
+  const [importMessage, setImportMessage] = useState<string | null>(null);
+  const [importError, setImportError] = useState<string | null>(null);
 
   useEffect(() => {
     Promise.all([
