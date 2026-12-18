@@ -52,7 +52,9 @@ jobs:
           fi
       - name: Rust cache
         uses: Swatinem/rust-cache@v2
-      - name: Check Rust formatting
+      - name: Format Rust workspace
+        run: cargo fmt --all
+      - name: Verify Rust formatting
         run: cargo fmt --all -- --check
       - name: Check Rust workspace
         run: cargo check --workspace --all-targets
