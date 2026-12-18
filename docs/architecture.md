@@ -48,6 +48,8 @@ All Rust dependencies must support both targets. Platform-specific behavior belo
 - Normalizes accounts, contacts, conversations, messages, timestamps, and attachments.
 - Exposes capabilities explicitly; unsupported operations must not be advertised.
 - Tracks source cursor/checkpoint for incremental synchronization.
+- Records distinct provider observations when an existing message representation changes; exact page replays remain idempotent.
+- Does not infer contact deletion from absence in a snapshot. Contact and message identities remain stable so profile evidence and historical sender links cannot silently disappear.
 - Does not write to the upstream WeChat database.
 - Every shipped adapter must declare and pass Windows x64 and macOS Intel x86_64 compatibility checks. If an upstream provider is unavailable on one platform, the adapter must report that platform as unsupported without breaking the desktop app or other adapters.
 - The current upstream WeFlow README explicitly targets Windows 10/11 x64 and its license is CC BY-NC-SA 4.0. It is therefore an optional Windows-side provider only; wxflow must not make it a required runtime dependency or reuse its code without separate permission.
