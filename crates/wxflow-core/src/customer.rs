@@ -539,6 +539,44 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn customer_evidence_and_related_conversations_cannot_cross_accounts() {
+        let (db, store, path) = fixture().await;
+        sqlx::query("INSERT INTO source_account (id, source_type, source_instance_id, source_account_id) VALUES ('a2','test','i2','self')")
+            .execute(&db.pool()).await.unwrap();
+        sqlx::query("INSERT INTO contact (id,account_id,source_contact_id,display_name) VALUES ('c3','a2','alice','Alice on second account')")
+            .execute(&db.pool()).await.unwrap();
+        sqlx::query("INSERT INTO conversation (id,account_id,source_conversation_id,conversation_type,title) VALUES ('v2','a2','alice','direct','Alice on second account')")
+            .execute(&db.pool()).await.unwrap();
+        sqlx::query("INSERT INTO message (id,conversation_id,source_message_id,sender_contact_id,message_type,content_text,source_created_at,direction) VALUES ('m2','v2','m1','c3','text','Second account evidence','2026-12-18T11:00:00+08:00','incoming')")
+            .execute(&db.pool()).await.unwrap();
+
+        let fact = store.record_fact("c1", "need", "quotation", "explicit", 0.9, &["m1".into()])
+            .await.unwrap();
+        assert!(store.add_fact_evidence(&fact, "m2", "supports").await.is_err());
+        assert!(store.record_fact("c1", "delivery", "Friday", "explicit", 0.9, &["m2".into()]).await.is_err());
+        assert!(store.create_event(
+            "c1", "delivery_changed", "Delivery date changed",
+            "2026-12-18T11:00:00+08:00", &["m2".into()],
+        ).await.is_err());
+        assert!(store.create_followup_task(
+            "c1", Some("v2"), None, "Follow up",
+            "Cross-account conversation must be rejected", "Review the correct account", None,
+        ).await.is_err());
+
+        let evidence_count: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM customer_fact_evidence WHERE fact_id=?"
+        ).bind(&fact).fetch_one(&db.pool()).await.unwrap();
+        let event_count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM customer_event")
+            .fetch_one(&db.pool()).await.unwrap();
+        let task_count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM followup_task")
+            .fetch_one(&db.pool()).await.unwrap();
+        assert_eq!(evidence_count, 1);
+        assert_eq!(event_count, 0);
+        assert_eq!(task_count, 0);
+        drop(store); drop(db); let _ = fs::remove_file(path);
+    }
+
+    #[tokio::test]
     async fn events_tasks_and_versioned_summaries_are_persisted() {
         let (db, store, path) = fixture().await;
         let event = store.create_event("c1","quotation_requested","Customer requested a quotation","2026-12-18T10:00:00+08:00",&["m1".into()]).await.unwrap();
