@@ -46,6 +46,13 @@ The desktop UI exposes structural inspection and an explicit first-20-message pr
 6. Add stronger WAL-aware snapshot consistency and incremental change detection.
 7. Add Windows x64 and macOS Intel key-acquisition providers against the same core interfaces.
 
+
+### Cross-database message/resource association
+
+`wxflow_core::wechat_message_link` performs exact association between `MessageResourceInfo` rows and message rows read from message shards. It prefers the server message ID and, when both IDs exist, requires the server and local IDs to identify the same row. A local-ID-only fallback is accepted only when unique across every supplied shard. Duplicate candidates are returned as ambiguous; conflicting IDs are unmatched. The linker never uses timestamps, conversation names, filenames, or array order to guess a message.
+
+The Tauri command `link_wechat_resources_to_messages` accepts one resource-index database and a bounded list of message database inputs. Each input carries its own optional key candidate. The command opens the resource database and each message shard independently, so a key candidate is never implicitly reused across database files. The current UI has not yet exposed per-database key entry for this operation; the command is available for integration and automated tests. A later UI pass should provide a separate key field for each database rather than reusing the existing single temporary-key field.
+
 ## Format research notes
 
 WeChat's public WCDB project describes a database framework based on SQLite and SQLCipher. Recent WeChat 4.x desktop research describes account-scoped `db_storage` directories, multiple database files, and per-database key material. The parser must therefore treat each database independently and must not assume one key opens every file. Schema details vary by app version; table/column signature inspection and explicit decode gaps are preferred over hard-coded assumptions.
