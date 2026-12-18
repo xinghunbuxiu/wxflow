@@ -265,7 +265,7 @@ async fn mark_failed(
     sqlx::query("UPDATE engagement_plan_item SET status='failed',last_error=?,lease_token=NULL,lease_expires_at=NULL,updated_at=CURRENT_TIMESTAMP WHERE id=? AND lease_token=?")
         .bind(reason).bind(&item.id).bind(lease).execute(&mut **tx).await.map_err(|e|format!("mark outbound failed: {e}"))?;
     sqlx::query("DELETE FROM engagement_account_dispatch_lock WHERE item_id=? AND lease_token=?")
-        .bind(&item.id).bind(lease).execute(&mut **tx).await.map_err(|e|format!("release account send lock: {e}"))?;
+        .bind(&item.id).bind(lease).execute(&mut *tx).await.map_err(|e|format!("release account send lock: {e}"))?;
     sqlx::query("INSERT INTO engagement_delivery_event (id,item_id,attempt_no,event_type,provider_type,detail_code,detail_summary) VALUES (lower(hex(randomblob(16))),?,?, 'definite_failure','wechat',?,?)")
         .bind(&item.id).bind(item.attempt_no).bind(code).bind(reason).execute(&mut **tx).await.map_err(|e|format!("audit outbound failure: {e}"))?;
     Ok(())
