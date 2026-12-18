@@ -744,6 +744,100 @@ pub struct AccountSummary {
     pub archived_at: Option<String>,
 }
 
+#[derive(Debug, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LocalConversationSummary {
+    pub id: String,
+    pub account_id: String,
+    pub title: Option<String>,
+    pub conversation_type: String,
+    pub last_message_at: Option<String>,
+    pub message_count: i64,
+}
+
+#[derive(Debug, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LocalTimelineMessage {
+    pub id: String,
+    pub direction: String,
+    pub message_type: String,
+    pub content_text: Option<String>,
+    pub created_at: String,
+    pub sender_name: Option<String>,
+    pub attachments: Vec<serde_json::Value>,
+}
+
+#[tauri::command]
+pub async fn list_local_conversations(
+    account_id: String,
+    limit: Option<i64>,
+    state: State<'_, RuntimeState>,
+) -> Result<Vec<LocalConversationSummary>, String> {
+    if account_id.trim().is_empty() {
+        return Err("请选择一个本地账号".to_owned());
+    }
+    let limit = limit.unwrap_or(200).clamp(1, 500);
+    let rows = sqlx::query_as::<_, (String, String, Option<String>, String, Option<String>, i64)>(
+        "SELECT c.id,c.account_id,c.title,c.conversation_type,c.last_message_at,
+                (SELECT COUNT(*) FROM message m WHERE m.conversation_id=c.id)
+         FROM conversation c
+         WHERE c.account_id=?
+         ORDER BY c.last_message_at DESC,c.id
+         LIMIT ?"
+    )
+    .bind(account_id.trim())
+    .bind(limit)
+    .fetch_all(&state.database_pool)
+    .await
+    .map_err(|error| format!("读取本地会话列表失败：{error}"))?;
+    Ok(rows.into_iter().map(|(id, account_id, title, conversation_type, last_message_at, message_count)| {
+        LocalConversationSummary { id, account_id, title, conversation_type, last_message_at, message_count }
+    }).collect())
+}
+
+#[tauri::command]
+pub async fn read_local_conversation_timeline(
+    conversation_id: String,
+    limit: Option<i64>,
+    state: State<'_, RuntimeState>,
+) -> Result<Vec<LocalTimelineMessage>, String> {
+    if conversation_id.trim().is_empty() {
+        return Err("会话 ID 不能为空".to_owned());
+    }
+    let limit = limit.unwrap_or(100).clamp(1, 300);
+    let rows = sqlx::query_as::<_, (String, String, String, Option<String>, String, Option<String>, String)>(
+        "SELECT m.id,m.direction,m.message_type,m.content_text,m.source_created_at,sender.display_name,
+                COALESCE((
+                    SELECT json_group_array(json_object(
+                        'id',r.id,
+                        'resourceKind',r.resource_kind,
+                        'matchStatus',r.match_status,
+                        'relativePath',r.relative_path,
+                        'resourceIdentifier',r.resource_identifier,
+                        'fileSizeBytes',r.file_size_bytes,
+                        'metadata',json(r.metadata_json),
+                        'observedAt',r.observed_at
+                    ))
+                    FROM message_resource_attachment r
+                    WHERE r.message_id=m.id
+                ), '[]')
+         FROM message m
+         LEFT JOIN contact sender ON sender.id=m.sender_contact_id
+         WHERE m.conversation_id=?
+         ORDER BY m.source_created_at DESC,m.id DESC
+         LIMIT ?"
+    )
+    .bind(conversation_id.trim())
+    .bind(limit)
+    .fetch_all(&state.database_pool)
+    .await
+    .map_err(|error| format!("读取会话时间线失败：{error}"))?;
+    Ok(rows.into_iter().map(|(id, direction, message_type, content_text, created_at, sender_name, attachments_json)| {
+        let attachments = serde_json::from_str::<Vec<serde_json::Value>>(&attachments_json).unwrap_or_default();
+        LocalTimelineMessage { id, direction, message_type, content_text, created_at, sender_name, attachments }
+    }).collect())
+}
+
 #[tauri::command]
 pub async fn list_accounts(state: State<'_, RuntimeState>) -> Result<Vec<AccountSummary>, String> {
     sqlx::query_as::<_, (String, String, String, String, Option<String>, String, String, Option<String>, Option<String>, Option<String>, Option<String>)>(
