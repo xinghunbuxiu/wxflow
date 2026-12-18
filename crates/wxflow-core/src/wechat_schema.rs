@@ -235,8 +235,22 @@ pub fn inspect_database_file(
         return Err("微信数据库目录越过账号目录边界".to_owned());
     }
 
-    let source_path = account_root.join(relative);
-    let source_path = source_path.canonicalize()
+    let mut unchecked_path = account_root.clone();
+    for component in relative.components() {
+        let Component::Normal(part) = component else {
+            return Err("数据库相对路径包含不安全的路径段".to_owned());
+        };
+        unchecked_path.push(part);
+        let metadata = std::fs::symlink_metadata(&unchecked_path)
+            .map_err(|error| format!("检查数据库路径失败: {error}"))?;
+        if metadata.file_type().is_symlink() {
+            return Err("拒绝通过符号链接访问微信数据库".to_owned());
+        }
+    }
+    if !unchecked_path.is_file() {
+        return Err("指定路径不是普通数据库文件".to_owned());
+    }
+    let source_path = unchecked_path.canonicalize()
         .map_err(|error| format!("无法解析数据库文件: {error}"))?;
     if !source_path.starts_with(&db_storage) {
         return Err("数据库文件不在账号 db_storage 目录内".to_owned());
