@@ -22,6 +22,18 @@ impl SyncStore {
         source_instance_id: &str,
         account: &SourceAccount,
     ) -> Result<String, sqlx::Error> {
+        // Every discovered source identity gets a durable instance record.
+        // This records configuration/identity only; it does not claim that a
+        // provider process is running or connected.
+        sqlx::query(
+            "INSERT OR IGNORE INTO source_instance (id, source_type, display_name, platform, lifecycle_state, enabled) VALUES (?, ?, ?, 'any', 'configured', 1)",
+        )
+        .bind(source_instance_id)
+        .bind(source_type)
+        .bind(format!("{source_type} · {source_instance_id}"))
+        .execute(&self.pool)
+        .await?;
+
         let id = Uuid::new_v4().to_string();
         let row: SqliteRow = sqlx::query(
             "INSERT INTO source_account (id, source_type, source_instance_id, source_account_id, display_name, status)
