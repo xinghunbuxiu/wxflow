@@ -66,6 +66,19 @@ Unique key: (conversation_id, source_message_id).
 
 Message content should preserve source text. Any cleaned/transcribed/OCR representation belongs in a separate derived artifact linked to the message, never overwriting the source value.
 
+### message_observation
+Append-only record of each distinct provider representation observed for a stable message.
+- message_id
+- observed_at (local observation time)
+- source_created_at (provider timestamp, retained as supplied)
+- sender_source_contact_id (provider identity, even if the contact snapshot is currently absent)
+- content_text
+- raw_metadata_json
+
+Exact replays are idempotent. A changed body or source metadata creates another observation; the normalized message row remains the current view. A source timestamp change does not rewrite the original message timestamp.
+
+Contacts missing from a provider snapshot are not deleted: snapshot completeness and explicit deletion semantics must be declared before absence can mean removal. Hard deletion of contacts and messages is blocked because sender attribution and customer evidence depend on their stable identities. Archive the source account to pause synchronization while retaining its history.
+
 ## Derived understanding
 
 ### analysis_run
