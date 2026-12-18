@@ -74,14 +74,14 @@ The repository now contains:
 - a local MCP Streamable HTTP service with a per-install bearer token;
 - Multi-account SQLite isolation: provider account identity, independent sync state/errors, and account-scoped contacts, conversations, messages, and checkpoints;
 - a platform-neutral JSON Bundle v1 import path, sync coordinator, and desktop import panel;
-- a wxflow-owned, read-only WeChat data discovery engine that inventories local account directories and database files without modifying WeChat;
+- a wxflow-owned, read-only WeChat data engine foundation: account/database discovery, SQLCipher 4 read-only opening, per-database in-memory key type, and schema inspection;
 - customer memory core for evidence-bound facts, audited corrections/supersession, dated events, versioned summaries, and follow-up task lifecycle;
 - MCP tools for customer context, fact review/history, event tracking, summaries, and follow-up task management;
 - read-only MCP tools for local accounts, contacts, conversations, messages, and message search, with explicit account identity and optional account filtering;
 - startup/shutdown wiring and a basic runtime status screen;
 - native CI matrix for Windows x64, macOS Intel x86_64, and Ubuntu validation, including desktop bundle builds.
 
-The native wxflow-owned WeChat reader is under active development. The first engine stage discovers local accounts and inventories database files; encrypted database key acquisition, read-only SQLCipher access, schema inspection and message decoding are not yet complete. wxflow does not require WeFlow CLI or any third-party bridge at runtime. The initial development/test target is macOS Apple Silicon; Windows x64 and macOS Intel remain architecture-compatibility targets until their acceptance phase.
+The native wxflow-owned WeChat reader is under active development. Account/database discovery and a bundled SQLCipher 4 read-only database layer are implemented with schema inspection. Platform-specific key acquisition, live WeChat database validation, schema mapping and message decoding remain in progress. wxflow does not require WeFlow CLI or any third-party bridge at runtime. The initial development/test target is macOS Apple Silicon; Windows x64 and macOS Intel remain architecture-compatibility targets until their acceptance phase.
 
 ## Development
 
