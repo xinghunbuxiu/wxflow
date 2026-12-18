@@ -180,3 +180,9 @@ Tracks backfill and incremental sync jobs.
 - `customer_event_history` records event creation and each status transition.
 - `followup_task_history` records task creation and each status or due-date change.
 - Both histories are append-only through the customer storage API and retain timestamps and prior/new values.
+
+
+### Source account retention
+- `source_account.archived_at` marks a reversible archive state.
+- Archiving pauses synchronization but retains all local account-scoped records and customer history.
+- Restore clears the archive marker and allows synchronization to resume.
