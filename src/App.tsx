@@ -803,7 +803,7 @@ export default function App() {
       <section className="status-panel engagement-panel">
         <div className="section-heading">
           <div><p className="eyebrow">ENGAGEMENT</p><h2>客户互动与待确认策略</h2></div>
-          <span className="connection-state">{pendingEngagementPlans.length} 项待确认 · {engagementNotifications.length} 条通知</span>
+          <span className="connection-state">{pendingEngagementPlans.length} 项策略 · {engagementNotifications.length} 条通知</span>
         </div>
         <p className="muted">助手可在后台生成批量互动方案；你只需审核策略范围和抽样内容。未确认的方案不会发送。确认后进入受限队列，不代表已经送达。</p>
         {engagementReadiness && <div className="schema-report">
@@ -851,10 +851,10 @@ export default function App() {
             <small>{engagementPreview.totalMatching===0 ? 0 : engagementPreview.offset+1}–{Math.min(engagementPreview.offset+engagementPreview.items.length,engagementPreview.totalMatching)} / {engagementPreview.totalMatching}</small>
             <button type="button" disabled={engagementBusy || !engagementPreview.hasMore} onClick={() => void openEngagementPreview(engagementPreview.planId,engagementPreview.offset+engagementPreview.limit)}>下一页</button>
           </div>
-          <div className="engagement-actions">
+          {engagementPreview.status === "pending_approval" && <div className="engagement-actions">
             <button type="button" disabled={engagementBusy} onClick={() => void reviewEngagementPlan(engagementPreview.planId, "approve")}>确认整批策略并排队</button>
             <button type="button" disabled={engagementBusy} onClick={() => void reviewEngagementPlan(engagementPreview.planId, "reject")}>拒绝整批策略</button>
-          </div>
+          </div>}
           <small>确认范围是整批不可变方案，不是当前页。发送执行器与微信发送适配器尚未接通，当前不会实际发送。</small>
         </div>}
       </section>
