@@ -2,6 +2,7 @@ mod commands;
 mod automation_readiness;
 mod wechat_accessibility;
 mod wechat_process_lock;
+mod wechat_selector_profile;
 
 use std::{
     fs,
