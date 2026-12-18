@@ -114,7 +114,7 @@ pub async fn import_native_messages(
             })
             .or_insert_with(|| SourceConversation {
                 source_conversation_id: conversation_id.clone(),
-                conversation_type: if verified_conversation_username.is_some_and(|value| value.ends_with("@chatroom")) { "group".to_owned() } else { "unknown".to_owned() },
+                conversation_type: if verified_conversation_username.is_some_and(|value| value.ends_with("@chatroom")) { "group".to_owned() } else if verified_conversation_username.is_some() { "direct".to_owned() } else { "unknown".to_owned() },
                 title,
                 last_message_at: timestamp_text.clone(),
             });
@@ -136,9 +136,9 @@ pub async fn import_native_messages(
             source_conversation_id: conversation_id.clone(),
             sender_source_contact_id: message.sender_username.clone()
                 .filter(|value| !value.trim().is_empty()),
-            direction: match message.sender_username.as_deref() {
-                Some(sender) if sender == source_account_id => MessageDirection::Outgoing,
-                Some(sender) if !sender.trim().is_empty() => MessageDirection::Incoming,
+            direction: match (message.sender_username.as_deref(), verified_conversation_username) {
+                (Some(sender), _) if sender == source_account_id => MessageDirection::Outgoing,
+                (Some(sender), Some(conversation)) if sender == conversation => MessageDirection::Incoming,
                 _ => MessageDirection::Unknown,
             },
             message_type: message.local_type.map(|value| format!("wechat:{value}"))
