@@ -10,6 +10,7 @@ use std::{
 
 use rusqlite::{types::ValueRef, Connection};
 use serde::Serialize;
+use md5::{Digest, Md5};
 
 use crate::wechat_db::TableSchema;
 
@@ -39,6 +40,9 @@ pub struct NativeWeChatMessage {
     /// The Msg_<hash> suffix is retained as an opaque conversation reference.
     /// It is not converted to a username unless a verified mapping is found.
     pub conversation_ref: String,
+    /// Resolved WeChat username for the conversation when its MD5 table name
+    /// matches a verified username dictionary entry.
+    pub conversation_username: Option<String>,
     pub local_id: Option<i64>,
     pub server_id: Option<i64>,
     pub local_type: Option<i64>,
@@ -180,6 +184,56 @@ fn sender_map(connection: &Connection, schemas: &[TableSchema]) -> HashMap<i64, 
     }
     map
 }
+fn is_name_dictionary(schema: &TableSchema) -> bool {
+    matches!(schema.name.to_ascii_lowercase().as_str(), "name2id" | "sendername2id" | "chatname2id")
+}
+
+fn dictionary_username_column(schema: &TableSchema) -> Option<&str> {
+    schema.columns.iter().find(|column| {
+        matches!(column.name.to_ascii_lowercase().as_str(), "user_name" | "username" | "user_name_string" | "name")
+    }).map(|column| column.name.as_str())
+}
+
+fn conversation_map(connection: &Connection, schemas: &[TableSchema]) -> HashMap<String, String> {
+    let mut map = HashMap::new();
+    for schema in schemas.iter().filter(|schema| is_name_dictionary(schema)) {
+        let Some(username_column) = dictionary_username_column(schema) else { continue };
+        let sql = format!("SELECT {} FROM {} WHERE {} IS NOT NULL LIMIT 200000",
+            quote_identifier(username_column), quote_identifier(&schema.name), quote_identifier(username_column));
+        let Ok(mut statement) = connection.prepare(&sql) else { continue };
+        let Ok(rows) = statement.query_map([], |row| {
+            let username = match row.get_ref(0)? {
+                ValueRef::Text(value) => String::from_utf8_lossy(value).into_owned(),
+                ValueRef::Blob(value) if value.len() <= 1024 => String::from_utf8(value.to_vec()).unwrap_or_default(),
+                _ => String::new(),
+            };
+            Ok(username)
+        }) else { continue };
+        for username in rows.flatten().filter(|value| !value.is_empty()) {
+            let digest = Md5::digest(username.as_bytes());
+            let hash = digest.iter().map(|byte| format!("{byte:02x}")).collect::<String>();
+            map.insert(format!("msg_{hash}"), username);
+        }
+    }
+    map
+}
+
+/// Strip only a narrowly validated group sender prefix, and only when the
+/// conversation was independently resolved as a group chat.
+fn extract_group_sender_prefix(content: &mut Option<String>, is_group: bool) -> Option<String> {
+    if !is_group { return None; }
+    let text = content.as_mut()?;
+    let newline = text.find('\n')?;
+    if newline == 0 || newline > 128 { return None; }
+    let prefix = text[..newline].strip_suffix(':')?;
+    if !prefix.starts_with("wxid_") || !prefix.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'-') {
+        return None;
+    }
+    let sender = prefix.to_owned();
+    *text = text[newline + 1..].to_owned();
+    Some(sender)
+}
+
 fn is_message_table(schema: &TableSchema) -> bool {
     let name = schema.name.to_ascii_lowercase();
     if !name.starts_with("msg_") {
@@ -213,6 +267,7 @@ pub fn read_message_rows(
     }
 
     let senders = sender_map(connection, schemas);
+    let conversations = conversation_map(connection, schemas);
     let mut messages = Vec::new();
     let mut remaining_content_budget = MAX_TOTAL_CONTENT_BYTES;
     let bounded_per_table_limit = per_table_limit.min(MAX_MESSAGES_PER_READ);
@@ -265,10 +320,15 @@ pub fn read_message_rows(
                 compression_type,
                 &mut remaining_content_budget,
             );
+            let conversation_username = conversations.get(&table_name.to_ascii_lowercase()).cloned();
+            let is_group = conversation_username.as_deref().is_some_and(|name| name.ends_with("@chatroom"));
+            let mut content = content;
+            let prefix_sender = extract_group_sender_prefix(&mut content, is_group);
             Ok(NativeWeChatMessage {
                 conversation_ref: table_name.strip_prefix("Msg_")
                     .or_else(|| table_name.strip_prefix("msg_"))
                     .unwrap_or(&table_name).to_owned(),
+                conversation_username,
                 table_name: table_name.clone(),
                 local_id: read_i64(row, local_id),
                 server_id: read_i64(row, server_id),
@@ -276,7 +336,7 @@ pub fn read_message_rows(
                 sort_seq: read_i64(row, sort_seq),
                 create_time: read_i64(row, create_time),
                 real_sender_id: sender_id,
-                sender_username: sender_id.and_then(|id| senders.get(&id).cloned()),
+                sender_username: sender_id.and_then(|id| senders.get(&id).cloned()).or(prefix_sender),
                 content,
                 content_status,
                 compression_type,
