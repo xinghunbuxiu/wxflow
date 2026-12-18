@@ -74,6 +74,14 @@ type LocalTimelineMessage = {
   attachments: LocalTimelineAttachment[];
 };
 
+type WeChatAutomationReadiness = {
+  platform: string;
+  accessibilityPermission: boolean;
+  wechatProcessDetected: boolean;
+  readyForUiInspection: boolean;
+  readyForSending: boolean;
+  reason: string;
+};
 type EngagementDeliveryReadiness = {
   automaticSendReady: boolean;
   dispatchEnabled: boolean;
@@ -302,6 +310,7 @@ export default function App() {
   const [timelineError, setTimelineError] = useState<string | null>(null);
   const [engagementNotifications, setEngagementNotifications] = useState<EngagementNotification[]>([]);
   const [engagementReadiness, setEngagementReadiness] = useState<EngagementDeliveryReadiness | null>(null);
+  const [wechatAutomationReadiness, setWechatAutomationReadiness] = useState<WeChatAutomationReadiness | null>(null);
   const [pendingEngagementPlans, setPendingEngagementPlans] = useState<PendingEngagementPlan[]>([]);
   const [engagementPreview, setEngagementPreview] = useState<EngagementPlanPreview | null>(null);
   const [engagementError, setEngagementError] = useState<string | null>(null);
@@ -367,6 +376,7 @@ export default function App() {
           invoke<EngagementNotification[]>("list_engagement_notifications", { limit: 100 }),
           invoke<PendingEngagementPlan[]>("list_pending_engagement_plans", { limit: 100 }),
           invoke<EngagementDeliveryReadiness>("get_engagement_delivery_readiness"),
+          invoke<WeChatAutomationReadiness>("get_wechat_automation_readiness"),
         ]);
         if (active) {
           const known = knownEngagementNotificationIds.current;
@@ -386,6 +396,7 @@ export default function App() {
           setEngagementNotifications(notifications);
           setPendingEngagementPlans(plans);
           setEngagementReadiness(readiness);
+          setWechatAutomationReadiness(await invoke<WeChatAutomationReadiness>("get_wechat_automation_readiness"));
           setEngagementError(null);
         }
       } catch (reason) {
@@ -806,6 +817,12 @@ export default function App() {
           <span className="connection-state">{pendingEngagementPlans.length} 项策略 · {engagementNotifications.length} 条通知</span>
         </div>
         <p className="muted">助手可在后台生成批量互动方案；你只需审核策略范围和抽样内容。未确认的方案不会发送。确认后进入受限队列，不代表已经送达。</p>
+        {wechatAutomationReadiness && <div className="schema-report">
+          <strong>本机微信自动化环境：{wechatAutomationReadiness.readyForUiInspection ? "可进行界面探测" : "尚未就绪"}</strong>
+          <small>平台：{wechatAutomationReadiness.platform} · 微信进程：{wechatAutomationReadiness.wechatProcessDetected ? "已检测到" : "未检测到"} · 辅助功能权限：{wechatAutomationReadiness.accessibilityPermission ? "已授权" : "未授权"}</small>
+          <small>{wechatAutomationReadiness.reason}</small>
+          <small>界面探测就绪不等于发送就绪；只有通过收件人核验和真实回执验证后才会开放发送。</small>
+        </div>}
         {engagementReadiness && <div className="schema-report">
           <strong>微信发送通道：{engagementReadiness.automaticSendReady ? "已登记安全能力" : "尚未接通"}</strong>
           <small>{engagementReadiness.reason}</small>
