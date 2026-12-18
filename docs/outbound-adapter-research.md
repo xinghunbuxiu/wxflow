@@ -68,3 +68,10 @@ The app's local notification poller surfaces new strategy and delivery notificat
 The queue dispatcher is available as a core function, but the desktop runtime does not yet start a background dispatch loop. There is still no registered WeChat transport. Therefore the application continues to keep `dispatchEnabled=false` and `readyForSending=false`. The next implementation stage is to use the native accessibility APIs to inspect the actual WeChat window tree, identify stable recipient/input controls, verify outgoing messages, then register the platform adapter and start the worker. The UI inspection preflight alone is not a send implementation.
 
 macOS accessibility implementation reference: [axuielement crate](https://docs.rs/axuielement/latest/axuielement/). Windows implementation reference: [uiautomation crate](https://docs.rs/uiautomation/latest/uiautomation/).
+
+
+## Read-only UI tree inspection
+
+A platform diagnostic command now exposes the official WeChat window's accessibility tree without sending input or reading control values/message bodies. It returns bounded control metadata only (roles, titles, descriptions, identifiers, names and classes), with a depth and node budget. macOS uses the AXUIElement API after the user grants Accessibility permission; Windows uses the native UI Automation control view. The desktop presents this tree for inspection so stable WeChat-specific recipient, composer and outgoing-message selectors can be grounded in the actual installed client rather than guessed from another version.
+
+This diagnostic is a prerequisite for implementing selectors, not a send feature. No keyboard action, click, text entry or message submission is exposed by this inspection command.
