@@ -1,5 +1,6 @@
 mod commands;
 mod automation_readiness;
+mod wechat_accessibility;
 
 use std::{
     fs,
@@ -67,6 +68,7 @@ pub fn run() {
             commands::reconcile_delivery_hold,
             commands::retry_reconciled_delivery_item,
             commands::get_wechat_automation_readiness,
+            commands::inspect_wechat_accessibility_tree,
             commands::control_engagement_plan,
             commands::list_engagement_notifications,
             commands::mark_engagement_notification_read,
