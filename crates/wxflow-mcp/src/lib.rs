@@ -95,6 +95,39 @@ struct RecordCustomerFactArgs {
 
 
 #[derive(Debug, schemars::JsonSchema, serde::Deserialize)]
+struct ProposeCustomerInsightArgs {
+    /// Stable local wxflow contact ID.
+    contact_id: String,
+    /// need, purchase_intent, budget, objection, commitment, or followup.
+    candidate_type: String,
+    /// Concise hypothesis grounded in the cited messages; never phrase an inference as a customer quote.
+    description: String,
+    /// Confidence from 0.0 to 1.0.
+    confidence: f64,
+    /// One or more local message IDs in the same account. May include customer or operator messages.
+    evidence_message_ids: Vec<String>,
+    /// Optional local conversation ID; if supplied it must be in the contact's account.
+    conversation_id: Option<String>,
+    /// Optional analysis run that produced this candidate.
+    analysis_run_id: Option<String>,
+}
+#[derive(Debug, schemars::JsonSchema, serde::Deserialize)]
+struct ListCustomerInsightCandidatesArgs {
+    contact_id: String,
+    /// Optional pending, accepted, rejected, or deferred filter.
+    review_status: Option<String>,
+    /// Maximum number of candidates (1-100).
+    limit: Option<i64>,
+}
+#[derive(Debug, schemars::JsonSchema, serde::Deserialize)]
+struct ReviewCustomerInsightCandidateArgs {
+    candidate_id: String,
+    /// accepted, rejected, or deferred. Acceptance does not create a customer fact or event.
+    decision: String,
+    note: Option<String>,
+}
+
+#[derive(Debug, schemars::JsonSchema, serde::Deserialize)]
 struct AddCustomerFactEvidenceArgs {
     /// Stable local wxflow fact ID.
     fact_id: String,
@@ -414,6 +447,108 @@ impl WxflowMcp {
         CustomerStore::new(self.pool.clone()).supersede_fact(&args.old_fact_id,&args.new_fact_id,args.note.as_deref()).await
             .map_err(|e|rmcp::ErrorData::invalid_params(e.to_string(),None))?;
         Ok(serde_json::json!({"oldFactId":args.old_fact_id,"newFactId":args.new_fact_id,"superseded":true}).to_string())
+    }
+
+    #[tool(description = "Create a reviewable customer insight hypothesis (need, purchase_intent, budget, objection, commitment, followup). Requires source message IDs from the same account. This never writes a confirmed customer fact, event, or task.")]
+    async fn propose_customer_insight(&self, Parameters(args): Parameters<ProposeCustomerInsightArgs>) -> Result<String, rmcp::ErrorData> {
+        let candidate_type=args.candidate_type.trim();
+        let description=args.description.trim();
+        if !matches!(candidate_type,"need"|"purchase_intent"|"budget"|"objection"|"commitment"|"followup") {
+            return Err(rmcp::ErrorData::invalid_params("invalid candidate_type",None));
+        }
+        if description.is_empty() || description.chars().count()>2000 {
+            return Err(rmcp::ErrorData::invalid_params("description must contain 1-2000 characters",None));
+        }
+        if !args.confidence.is_finite() || !(0.0..=1.0).contains(&args.confidence) {
+            return Err(rmcp::ErrorData::invalid_params("confidence must be between 0 and 1",None));
+        }
+        if args.evidence_message_ids.is_empty() || args.evidence_message_ids.len()>50 {
+            return Err(rmcp::ErrorData::invalid_params("provide 1-50 evidence_message_ids",None));
+        }
+        let mut unique=std::collections::HashSet::new();
+        if args.evidence_message_ids.iter().any(|id|id.trim().is_empty() || !unique.insert(id.trim().to_string())) {
+            return Err(rmcp::ErrorData::invalid_params("evidence message IDs must be non-empty and unique",None));
+        }
+        let mut tx=self.pool.begin().await.map_err(db_error)?;
+        let account_id: Option<String>=sqlx::query_scalar("SELECT account_id FROM contact WHERE id=?")
+            .bind(args.contact_id.trim()).fetch_optional(&mut *tx).await.map_err(db_error)?;
+        let account_id=account_id.ok_or_else(||rmcp::ErrorData::invalid_params("contact_id was not found",None))?;
+        let contact_type: String=sqlx::query_scalar("SELECT contact_type FROM contact WHERE id=?")
+            .bind(args.contact_id.trim()).fetch_one(&mut *tx).await.map_err(db_error)?;
+        ensure_individual_contact_type(&contact_type)?;
+        if let Some(conversation_id)=args.conversation_id.as_deref() {
+            let valid: Option<i64>=sqlx::query_scalar("SELECT 1 FROM conversation WHERE id=? AND account_id=?")
+                .bind(conversation_id.trim()).bind(&account_id).fetch_optional(&mut *tx).await.map_err(db_error)?;
+            if valid.is_none() { return Err(rmcp::ErrorData::invalid_params("conversation_id must belong to the contact's account",None)); }
+        }
+        if let Some(run_id)=args.analysis_run_id.as_deref() {
+            let valid: Option<i64>=sqlx::query_scalar("SELECT 1 FROM analysis_run WHERE id=? AND scope_id IN (?,?)")
+                .bind(run_id.trim()).bind(args.contact_id.trim()).bind(args.conversation_id.as_deref().unwrap_or("")).fetch_optional(&mut *tx).await.map_err(db_error)?;
+            if valid.is_none() { return Err(rmcp::ErrorData::invalid_params("analysis_run_id must be scoped to this contact or conversation",None)); }
+        }
+        for message_id in &args.evidence_message_ids {
+            let valid: Option<i64>=sqlx::query_scalar("SELECT 1 FROM message m JOIN conversation c ON c.id=m.conversation_id WHERE m.id=? AND c.account_id=?")
+                .bind(message_id.trim()).bind(&account_id).fetch_optional(&mut *tx).await.map_err(db_error)?;
+            if valid.is_none() { return Err(rmcp::ErrorData::invalid_params("every evidence message must belong to the contact's account",None)); }
+        }
+        let conversation_id=args.conversation_id.clone().or_else(||None);
+        let id:String=sqlx::query_scalar("SELECT lower(hex(randomblob(16)))").fetch_one(&mut *tx).await.map_err(db_error)?;
+        sqlx::query("INSERT INTO customer_insight_candidate (id,contact_id,conversation_id,analysis_run_id,candidate_type,description,confidence) VALUES (?,?,?,?,?,?,?)")
+            .bind(&id).bind(args.contact_id.trim()).bind(conversation_id.as_deref()).bind(args.analysis_run_id.as_deref())
+            .bind(candidate_type).bind(description).bind(args.confidence).execute(&mut *tx).await.map_err(db_error)?;
+        for message_id in &args.evidence_message_ids {
+            sqlx::query("INSERT INTO customer_insight_candidate_evidence (candidate_id,message_id,message_observation_id,evidence_role,excerpt) VALUES (?,?,(SELECT id FROM message_observation WHERE message_id=? ORDER BY observed_at DESC,id DESC LIMIT 1),'supporting',(SELECT substr(COALESCE(content_text,''),1,240) FROM message WHERE id=?))")
+                .bind(&id).bind(message_id.trim()).bind(message_id.trim()).bind(message_id.trim()).execute(&mut *tx).await.map_err(db_error)?;
+        }
+        sqlx::query("INSERT INTO customer_insight_candidate_history (id,candidate_id,action,new_status,note) VALUES (lower(hex(randomblob(16))),?,'created','pending','Candidate proposed from source messages')")
+            .bind(&id).execute(&mut *tx).await.map_err(db_error)?;
+        tx.commit().await.map_err(db_error)?;
+        Ok(serde_json::json!({"id":id,"contactId":args.contact_id,"candidateType":candidate_type,"confidence":args.confidence,"reviewStatus":"pending","evidenceMessageIds":args.evidence_message_ids,"confirmedFactCreated":false}).to_string())
+    }
+
+    #[tool(description = "List reviewable customer insight candidates and their pinned source evidence. Accepted candidates remain hypotheses until separately reviewed into customer memory.")]
+    async fn list_customer_insight_candidates(&self, Parameters(args): Parameters<ListCustomerInsightCandidatesArgs>) -> Result<String, rmcp::ErrorData> {
+        ensure_individual_contact(&self.pool,&args.contact_id).await?;
+        if let Some(status)=args.review_status.as_deref() {
+            if !matches!(status,"pending"|"accepted"|"rejected"|"deferred") {
+                return Err(rmcp::ErrorData::invalid_params("invalid review_status",None));
+            }
+        }
+        let limit=args.limit.unwrap_or(50).clamp(1,100);
+        let rows=sqlx::query_as::<_,(String,Option<String>,String,String,f64,String,String,Option<String>)>(
+            "SELECT id,conversation_id,candidate_type,description,confidence,review_status,created_at,reviewed_at FROM customer_insight_candidate WHERE contact_id=? AND (? IS NULL OR review_status=?) ORDER BY created_at DESC,id DESC LIMIT ?"
+        ).bind(args.contact_id.trim()).bind(args.review_status.as_deref()).bind(args.review_status.as_deref()).bind(limit)
+            .fetch_all(&self.pool).await.map_err(db_error)?;
+        let mut items=Vec::new();
+        for (id,conversation_id,kind,description,confidence,status,created,reviewed) in rows {
+            let evidence=sqlx::query_as::<_,(String,String,Option<String>,Option<String>,Option<String>,Option<String>,Option<String>)>(
+                "SELECT e.message_id,e.evidence_role,e.excerpt,e.message_observation_id,m.content_text,m.source_created_at,m.sender_contact_id FROM customer_insight_candidate_evidence e JOIN message m ON m.id=e.message_id JOIN conversation v ON v.id=m.conversation_id WHERE e.candidate_id=? AND v.account_id=(SELECT account_id FROM contact WHERE id=?) ORDER BY m.source_created_at,e.message_id"
+            ).bind(&id).bind(args.contact_id.trim()).fetch_all(&self.pool).await.map_err(db_error)?;
+            items.push(serde_json::json!({"id":id,"conversationId":conversation_id,"candidateType":kind,"description":description,"confidence":confidence,"reviewStatus":status,"createdAt":created,"reviewedAt":reviewed,"evidence":evidence.into_iter().map(|(message_id,role,excerpt,observation,content,created,sender)|serde_json::json!({"messageId":message_id,"evidenceRole":role,"excerpt":excerpt,"messageObservationId":observation,"sourceContent":content,"sourceCreatedAt":created,"senderContactId":sender})).collect::<Vec<_>>()}));
+        }
+        serde_json::to_string(&items).map_err(json_error)
+    }
+
+    #[tool(description = "Review a customer insight candidate as accepted, rejected, or deferred. The decision is audited; even accepted candidates are not automatically converted into facts, events, or follow-up tasks.")]
+    async fn review_customer_insight_candidate(&self, Parameters(args): Parameters<ReviewCustomerInsightCandidateArgs>) -> Result<String, rmcp::ErrorData> {
+        if !matches!(args.decision.as_str(),"accepted"|"rejected"|"deferred") {
+            return Err(rmcp::ErrorData::invalid_params("decision must be accepted, rejected, or deferred",None));
+        }
+        let mut tx=self.pool.begin().await.map_err(db_error)?;
+        let old:Option<(String,String)>=sqlx::query_as("SELECT c.contact_id,c.review_status FROM customer_insight_candidate c WHERE c.id=?")
+            .bind(args.candidate_id.trim()).fetch_optional(&mut *tx).await.map_err(db_error)?;
+        let (contact_id,old_status)=old.ok_or_else(||rmcp::ErrorData::invalid_params("candidate_id was not found",None))?;
+        let contact_type:String=sqlx::query_scalar("SELECT contact_type FROM contact WHERE id=?").bind(&contact_id).fetch_one(&mut *tx).await.map_err(db_error)?;
+        ensure_individual_contact_type(&contact_type)?;
+        if old_status!=args.decision {
+            sqlx::query("UPDATE customer_insight_candidate SET review_status=?,reviewed_at=CURRENT_TIMESTAMP WHERE id=?")
+                .bind(&args.decision).bind(args.candidate_id.trim()).execute(&mut *tx).await.map_err(db_error)?;
+            sqlx::query("INSERT INTO customer_insight_candidate_history (id,candidate_id,action,previous_status,new_status,note) VALUES (lower(hex(randomblob(16))),?,'reviewed',?,?,?)")
+                .bind(args.candidate_id.trim()).bind(&old_status).bind(&args.decision).bind(args.note.as_deref())
+                .execute(&mut *tx).await.map_err(db_error)?;
+        }
+        tx.commit().await.map_err(db_error)?;
+        Ok(serde_json::json!({"candidateId":args.candidate_id,"reviewStatus":args.decision,"updated":old_status!=args.decision,"confirmedFactCreated":false}).to_string())
     }
 
     #[tool(description = "Record a dated customer event backed by messages sent by that contact in the same account.")]
