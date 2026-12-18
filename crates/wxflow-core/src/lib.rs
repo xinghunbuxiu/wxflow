@@ -7,7 +7,7 @@ pub mod status;
 pub mod provider_instance;
 pub mod provider_runtime;
 pub mod customer;
-pub mod weflow;
+pub mod wechat;
 
 use std::path::Path;
 
