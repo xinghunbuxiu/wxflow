@@ -56,7 +56,6 @@ struct MessageSearchArgs {
     /// Text to search for in locally stored message bodies.
     query: String,
     /// Optional local wxflow account ID. Omit to search across all accounts.
-    /// Maximum number of matches to return (1-100).
     account_id: Option<String>,
     /// Maximum number of matches to return (1-100).
     limit: Option<i64>,
@@ -110,7 +109,7 @@ impl WxflowMcp {
     #[tool(description = "List contacts already stored in the local wxflow database. Does not access the network.")]
     async fn list_contacts(&self, Parameters(args): Parameters<ScopedListArgs>) -> Result<String, rmcp::ErrorData> {
         let limit=args.limit.unwrap_or(100).clamp(1,200);
-        let rows=sqlx::query_as::<_,(String,String,String,String,Option<String>,String)>(
+        let rows=sqlx::query_as::<_,(String,String,String,Option<String>,String)>(
             "SELECT id,account_id,display_name,remark,contact_type FROM contact WHERE (? IS NULL OR account_id=?) ORDER BY account_id,display_name COLLATE NOCASE LIMIT ?")
             .bind(&args.account_id).bind(&args.account_id).bind(limit).fetch_all(&self.pool).await.map_err(db_error)?;
         let items:Vec<serde_json::Value>=rows.into_iter().map(|(id,account_id,display_name,remark,contact_type)|serde_json::json!({
@@ -134,7 +133,7 @@ impl WxflowMcp {
     #[tool(description = "List messages from one locally stored conversation, newest first. Does not send messages or access the network.")]
     async fn list_messages(&self, Parameters(args): Parameters<MessageListArgs>) -> Result<String, rmcp::ErrorData> {
         let limit=args.limit.unwrap_or(100).clamp(1,200);
-        let rows=sqlx::query_as::<_,(String,String,String,Option<String>,String)>(
+        let rows=sqlx::query_as::<_,(String,String,String,String,Option<String>,String)>(
             "SELECT m.id,c.account_id,m.direction,m.message_type,m.content_text,m.source_created_at FROM message m JOIN conversation c ON c.id=m.conversation_id WHERE m.conversation_id=? ORDER BY m.source_created_at DESC LIMIT ?")
             .bind(&args.conversation_id).bind(limit).fetch_all(&self.pool).await.map_err(db_error)?;
         let items:Vec<serde_json::Value>=rows.into_iter().map(|(id,account_id,direction,message_type,content_text,created_at)|serde_json::json!({
