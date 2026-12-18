@@ -184,11 +184,11 @@ fn safe_basename(value: Option<String>) -> Option<String> {
 fn load_chat_name_map(connection: &Connection, schemas: &[TableSchema]) -> HashMap<String, String> {
     let mut map = HashMap::new();
     let Some(schema) = schemas.iter().find(|schema| {
-        matches!(schema.name.to_ascii_lowercase().as_str(), "chatname2id" | "name2id")
+        matches!(schema.name.to_ascii_lowercase().as_str(), "chatname2id" | "name2id" | "sendername2id")
     }) else {
         return map;
     };
-    let Some(username_col) = column(schema, &["user_name", "username"]) else {
+    let Some(username_col) = column(schema, &["user_name", "username", "user_name_string", "name"]) else {
         return map;
     };
     let sql = format!(
