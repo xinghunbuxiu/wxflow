@@ -51,9 +51,22 @@ pub struct NativeMessageResourceDetail {
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
+pub struct NativeVoiceResourceRecord {
+    pub table_name: String,
+    pub local_id: Option<String>,
+    pub message_id: Option<String>,
+    pub data_index: Option<String>,
+    pub create_time: Option<String>,
+    pub duration: Option<String>,
+    pub voice_data_bytes: Option<i64>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct NativeMessageResourceRead {
     pub resources: Vec<NativeMessageResourceRecord>,
     pub details: Vec<NativeMessageResourceDetail>,
+    pub voice_resources: Vec<NativeVoiceResourceRecord>,
     pub skipped_oversized_rows: usize,
     pub skipped_invalid_rows: usize,
     pub total_packed_info_bytes: usize,
@@ -222,6 +235,7 @@ pub fn read_message_resource_rows(
     let mut result = NativeMessageResourceRead {
         resources: Vec::new(),
         details: Vec::new(),
+        voice_resources: Vec::new(),
         skipped_oversized_rows: 0,
         skipped_invalid_rows: 0,
         total_packed_info_bytes: 0,
@@ -284,6 +298,41 @@ pub fn read_message_resource_rows(
                     resource_md5,
                     packed_info,
                 });
+            }
+        } else if table_lower == "voiceinfo" {
+            let local_id_col = column(schema, &["local_id", "message_local_id", "msg_local_id", "id"]);
+            let message_id_col = column(schema, &["message_id", "msg_id", "server_id", "message_svr_id"]);
+            let data_index_col = column(schema, &["data_index", "dataindex", "index"]);
+            let create_time_col = column(schema, &["create_time", "createtime", "timestamp"]);
+            let duration_col = column(schema, &["duration", "voice_length", "length", "play_length"]);
+            let voice_data_col = column(schema, &["voice_data", "voicedata", "data"]);
+            if data_index_col.is_none() && voice_data_col.is_none() { continue; }
+            let selected = [
+                local_id_col.map(quote_identifier).unwrap_or_else(|| "rowid".to_owned()),
+                message_id_col.map(quote_identifier).unwrap_or_else(|| "NULL".to_owned()),
+                data_index_col.map(quote_identifier).unwrap_or_else(|| "NULL".to_owned()),
+                create_time_col.map(quote_identifier).unwrap_or_else(|| "NULL".to_owned()),
+                duration_col.map(quote_identifier).unwrap_or_else(|| "NULL".to_owned()),
+                voice_data_col.map(|name| format!("length({})", quote_identifier(name))).unwrap_or_else(|| "NULL".to_owned()),
+            ];
+            let sql = format!("SELECT {} FROM {} LIMIT ?1", selected.join(", "), quote_identifier(&schema.name));
+            let mut statement = connection.prepare(&sql)
+                .map_err(|error| format!("准备语音资源查询失败: {error}"))?;
+            let rows = statement.query_map([row_limit as i64], |row| {
+                Ok(NativeVoiceResourceRecord {
+                    table_name: schema.name.clone(),
+                    local_id: read_optional_string(row, Some(0))?,
+                    message_id: read_optional_string(row, Some(1))?,
+                    data_index: read_optional_string(row, Some(2))?,
+                    create_time: read_optional_string(row, Some(3))?,
+                    duration: read_optional_string(row, Some(4))?,
+                    voice_data_bytes: row.get::<_, Option<i64>>(5).ok().flatten(),
+                })
+            }).map_err(|error| format!("查询语音资源失败: {error}"))?;
+            for row in rows {
+                let record = row.map_err(|error| format!("读取语音资源失败: {error}"))?;
+                if result.voice_resources.len() >= row_limit { break; }
+                result.voice_resources.push(record);
             }
         } else if table_lower == "messageresourcedetail" {
             let resource_id_col = column(schema, &["resource_id", "resourceid", "id"]);
