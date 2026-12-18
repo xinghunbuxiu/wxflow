@@ -68,6 +68,34 @@ impl WxflowMcp {
         "wxflow local runtime is online; data remains on this device".to_string()
     }
 
+    #[tool(description = "List configured local source provider instances and their lifecycle states. Never returns provider configuration or credentials. Does not start or stop providers.")]
+    async fn list_provider_instances(&self) -> Result<String, rmcp::ErrorData> {
+        let rows = sqlx::query_as::<_, (String, String, String, String, i64, Option<String>, String, String, Option<String>)>(
+            "SELECT id, source_type, display_name, platform, enabled, last_error, lifecycle_state, created_at, updated_at FROM source_instance ORDER BY created_at DESC"
+        )
+        .fetch_all(&self.pool)
+        .await
+        .map_err(db_error)?;
+
+        let items: Vec<serde_json::Value> = rows.into_iter().map(
+            |(id, source_type, display_name, platform, enabled, last_error, lifecycle_state, created_at, updated_at)| {
+                serde_json::json!({
+                    "id": id,
+                    "sourceType": source_type,
+                    "displayName": display_name,
+                    "platform": platform,
+                    "enabled": enabled != 0,
+                    "lifecycleState": lifecycle_state,
+                    "lastError": last_error,
+                    "createdAt": created_at,
+                    "updatedAt": updated_at
+                })
+            }
+        ).collect();
+
+        serde_json::to_string(&items).map_err(json_error)
+    }
+
     #[tool(description = "List locally configured WeChat source accounts. Returns an empty list until a source adapter is connected.")]
     async fn list_accounts(
         &self,
