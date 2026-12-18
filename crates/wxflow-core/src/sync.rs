@@ -321,6 +321,24 @@ impl SyncStore {
         Ok(())
     }
 
+    /// Marks an account sync as active before provider reads begin. If a prior
+    /// process was interrupted, the next run safely takes over from committed
+    /// per-conversation checkpoints and replaces this stale running state.
+    pub async fn begin_account_sync(&self, local_account_id: &str) -> Result<(), sqlx::Error> {
+        let result = sqlx::query(
+            "UPDATE source_account
+             SET sync_state='running', last_sync_error=NULL, updated_at=CURRENT_TIMESTAMP
+             WHERE id=? AND archived_at IS NULL",
+        ).bind(local_account_id).execute(&self.pool).await?;
+        if result.rows_affected() == 0 {
+            let exists: i64 = sqlx::query_scalar(
+                "SELECT COUNT(*) FROM source_account WHERE id=? AND archived_at IS NULL"
+            ).bind(local_account_id).fetch_one(&self.pool).await?;
+            if exists == 0 { return Err(sqlx::Error::RowNotFound); }
+        }
+        Ok(())
+    }
+
     /// Records synchronization outcome independently for one local source account.
     pub async fn record_account_sync(
         &self,
