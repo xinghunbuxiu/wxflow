@@ -355,16 +355,17 @@ impl SyncStore {
     pub async fn record_checkpoint_error(
         &self,
         local_account_id: &str,
-        source_conversation_id: &str,
+        scope_type: &str,
+        source_scope_id: &str,
         error: &str,
     ) -> Result<(), sqlx::Error> {
         sqlx::query(
             "INSERT INTO sync_checkpoint (id, account_id, scope_type, source_scope_id, cursor, last_success_at, last_error)
-             VALUES (?, ?, 'messages', ?, NULL, NULL, ?)
+             VALUES (?, ?, ?, ?, NULL, NULL, ?)
              ON CONFLICT (account_id, scope_type, source_scope_id) DO UPDATE SET
                last_error=excluded.last_error, updated_at=CURRENT_TIMESTAMP",
         ).bind(Uuid::new_v4().to_string()).bind(local_account_id)
-          .bind(source_conversation_id).bind(error).execute(&self.pool).await?;
+          .bind(scope_type).bind(source_scope_id).bind(error).execute(&self.pool).await?;
         Ok(())
     }
 
@@ -860,7 +861,7 @@ mod tests {
             has_more: false,
         }).await.unwrap();
 
-        store.record_checkpoint_error(&account_id, "conversation-1", "provider page read failed")
+        store.record_checkpoint_error(&account_id, "messages", "conversation-1", "provider page read failed")
             .await.unwrap();
 
         let checkpoint: (Option<String>, Option<String>) = sqlx::query_as(
