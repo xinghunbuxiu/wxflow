@@ -185,3 +185,12 @@ Every adapter exposes a stable `source_instance_id` in addition to `source_type`
 ## Incremental message cursors
 
 The adapter owns cursor semantics. SourcePage.next_cursor is a continuation cursor while has_more is true. On the terminal page (has_more false), an adapter that advertises supports_incremental_sync may return a durable high-watermark for the next sync; wxflow stores that value and passes it back on the next sync. An adapter that does not advertise incremental sync is always called from an empty cursor. Cursors are opaque, account- and conversation-scoped, and must not be shared between provider instances. The adapter must make replay safe because a crash can cause the last page to be requested again.
+
+
+## Account archival and retained history
+
+- Archiving a local source account is reversible and sets `source_account.archived_at`.
+- Archived accounts are not eligible for contact, conversation or message synchronization until restored.
+- Archival does not delete contacts, conversations, messages, customer facts, events, follow-up tasks, evidence, summaries or audit history.
+- The account list exposes the archive timestamp. MCP provides `archive_account(account_id)` and `restore_account(account_id)`.
+- Account purge is deliberately not part of the normal account lifecycle. A future permanent-erasure workflow must be an explicit, separately confirmed operation with a defined retention/export policy.
