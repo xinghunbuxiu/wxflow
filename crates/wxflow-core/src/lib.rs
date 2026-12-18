@@ -1,5 +1,6 @@
 pub mod source;
 pub mod source_registry;
+pub mod import_bundle;
 pub mod sync;
 pub mod status;
 
