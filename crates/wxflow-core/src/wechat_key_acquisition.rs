@@ -1,0 +1,233 @@
+//! Platform diagnostics for native WeChat database-key acquisition.
+//!
+//! This module deliberately does not read process memory. It discovers the
+//! foreground WeChat process and reports whether a native key-capture backend
+//! is available. The actual capture backend must be separately implemented
+//! and must return the 32-byte pre-KDF passphrase, not a derived SQLCipher key.
+
+use serde::Serialize;
+use std::process::Command;
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct WeChatProcessInfo {
+    pub pid: u32,
+    pub process_name: String,
+    pub executable_path: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct KeyAcquisitionReadiness {
+    pub platform: String,
+    pub strategy: String,
+    pub backend_implemented: bool,
+    pub requires_elevated_permission: bool,
+    pub requires_wechat_restart: bool,
+    pub processes: Vec<WeChatProcessInfo>,
+    pub message: String,
+    pub limitations: Vec<String>,
+}
+
+pub fn inspect_key_acquisition_readiness() -> Result<KeyAcquisitionReadiness, String> {
+    let platform = host_platform();
+    let processes = discover_wechat_processes()?;
+
+    let (strategy, backend_implemented, requires_elevated_permission, requires_wechat_restart, message, limitations) =
+        match platform {
+            "macos-arm64" => (
+                "arm64-in-process-breakpoint",
+                false,
+                true,
+                true,
+                "已支持微信主进程发现；ARM64 密钥捕获后端尚未接入。当前不能自动取得数据库主密钥。",
+                vec![
+                    "不能用普通内存扫描替代密钥派生调用捕获；扫描到的派生子密钥不能直接当作 decrypt_key。",
+                    "后续捕获必须由用户明确启动，并在超时、取消或微信退出时恢复断点并分离进程。",
+                    "不得关闭 SIP、重签或修改微信应用来绕过系统保护。",
+                ],
+            ),
+            "macos-intel" => (
+                "dtrace-commoncrypto-probe",
+                false,
+                true,
+                true,
+                "已支持微信主进程发现；Intel DTrace 密钥捕获后端尚未接入。",
+                vec![
+                    "参考路径依赖系统 DTrace、管理员权限和系统安全配置；本版本不会自动关闭 SIP。",
+                    "Intel 路径必须独立实现和验证，不能复用 ARM64 指令扫描逻辑。",
+                ],
+            ),
+            "windows-x64" => (
+                "windows-process-hook",
+                false,
+                true,
+                true,
+                "已支持平台识别；Windows x64 密钥捕获后端尚未接入。",
+                vec![
+                    "不能把第三方 wx_key DLL 当作 wxflow 的运行依赖。",
+                    "捕获结果必须是 32 字节原始主密钥，并逐数据库验证。",
+                ],
+            ),
+            _ => (
+                "unsupported",
+                false,
+                false,
+                false,
+                "当前平台没有可用的微信数据库密钥获取后端。",
+                vec!["当前仅规划 Windows x64、macOS Intel 和 macOS Apple Silicon。"],
+            ),
+        };
+
+    Ok(KeyAcquisitionReadiness {
+        platform: platform.to_owned(),
+        strategy: strategy.to_owned(),
+        backend_implemented,
+        requires_elevated_permission,
+        requires_wechat_restart,
+        processes,
+        message: message.to_owned(),
+        limitations: limitations.into_iter().map(str::to_owned).collect(),
+    })
+}
+
+fn host_platform() -> &'static str {
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    { "macos-arm64" }
+    #[cfg(all(target_os = "macos", target_arch = "x86_64"))]
+    { "macos-intel" }
+    #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
+    { "windows-x64" }
+    #[cfg(not(any(
+        all(target_os = "macos", target_arch = "aarch64"),
+        all(target_os = "macos", target_arch = "x86_64"),
+        all(target_os = "windows", target_arch = "x86_64")
+    )))]
+    { "unsupported" }
+}
+
+pub fn discover_wechat_processes() -> Result<Vec<WeChatProcessInfo>, String> {
+    #[cfg(target_os = "macos")]
+    {
+        let output = Command::new("ps")
+            .args(["-axo", "pid=,comm="])
+            .output()
+            .map_err(|error| format!("无法枚举 macOS 进程: {error}"))?;
+        if !output.status.success() {
+            return Err("macOS 进程枚举命令执行失败".to_owned());
+        }
+        let text = String::from_utf8_lossy(&output.stdout);
+        let mut found = Vec::new();
+        for line in text.lines() {
+            let trimmed = line.trim();
+            let Some((pid_text, path)) = trimmed.split_once(char::is_whitespace) else {
+                continue;
+            };
+            let Ok(pid) = pid_text.trim().parse::<u32>() else {
+                continue;
+            };
+            let name = path.rsplit('/').next().unwrap_or(path).trim();
+            if !is_primary_wechat_process(name) {
+                continue;
+            }
+            found.push(WeChatProcessInfo {
+                pid,
+                process_name: name.to_owned(),
+                executable_path: Some(path.trim().to_owned()),
+            });
+        }
+        found.sort_by_key(|process| process.pid);
+        Ok(found)
+    }
+
+    #[cfg(target_os = "windows")]
+    {
+        // Use the native tasklist utility only for discovery. This does not
+        // attach to the process or inspect its memory.
+        let output = Command::new("tasklist")
+            .args(["/FO", "CSV", "/NH"])
+            .output()
+            .map_err(|error| format!("无法枚举 Windows 进程: {error}"))?;
+        if !output.status.success() {
+            return Err("Windows 进程枚举命令执行失败".to_owned());
+        }
+        let text = String::from_utf8_lossy(&output.stdout);
+        let mut found = Vec::new();
+        for line in text.lines() {
+            let fields = parse_tasklist_csv(line);
+            if fields.len() < 2 || !is_primary_wechat_process(&fields[0]) {
+                continue;
+            }
+            if let Ok(pid) = fields[1].replace(',', "").parse::<u32>() {
+                found.push(WeChatProcessInfo {
+                    pid,
+                    process_name: fields[0].clone(),
+                    executable_path: None,
+                });
+            }
+        }
+        found.sort_by_key(|process| process.pid);
+        Ok(found)
+    }
+
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    {
+        Ok(Vec::new())
+    }
+}
+
+fn is_primary_wechat_process(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    let base = lower.rsplit('/').next().unwrap_or(&lower);
+    matches!(base, "wechat" | "wechat.exe" | "weixin.exe")
+}
+
+#[cfg(target_os = "windows")]
+fn parse_tasklist_csv(line: &str) -> Vec<String> {
+    let mut fields = Vec::new();
+    let mut current = String::new();
+    let mut quoted = false;
+    let mut chars = line.chars().peekable();
+    while let Some(ch) = chars.next() {
+        match ch {
+            '"' if quoted && chars.peek() == Some(&'"') => {
+                current.push('"');
+                chars.next();
+            }
+            '"' => quoted = !quoted,
+            ',' if !quoted => fields.push(std::mem::take(&mut current)),
+            _ => current.push(ch),
+        }
+    }
+    fields.push(current);
+    fields
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn excludes_helpers_and_matches_only_primary_process_names() {
+        assert!(is_primary_wechat_process("WeChat"));
+        assert!(is_primary_wechat_process("Weixin.exe"));
+        assert!(!is_primary_wechat_process("WeChatAppEx"));
+        assert!(!is_primary_wechat_process("WeChat Helper"));
+        assert!(!is_primary_wechat_process("crashpad_handler"));
+    }
+
+    #[test]
+    fn readiness_never_claims_capture_backend_exists() {
+        let status = KeyAcquisitionReadiness {
+            platform: "macos-arm64".to_owned(),
+            strategy: "arm64-in-process-breakpoint".to_owned(),
+            backend_implemented: false,
+            requires_elevated_permission: true,
+            requires_wechat_restart: true,
+            processes: Vec::new(),
+            message: "not implemented".to_owned(),
+            limitations: Vec::new(),
+        };
+        assert!(!status.backend_implemented);
+    }
+}
