@@ -374,7 +374,7 @@ export default function App() {
                 </div>
                 <div className="provider-meta">
                   <span className="provider-enabled">已发现</span>
-                  <span>待接入解密引擎</span>
+                  <span>已接入只读结构检查</span>
                 </div>
               </article>
             ))}
@@ -445,7 +445,7 @@ export default function App() {
           <h3>连接微信数据源</h3>
           <p>自研数据引擎已具备账号发现、数据库快照、SQLCipher 只读打开和结构指纹识别。下一阶段接入平台密钥获取并解析联系人、会话与消息分片。</p>
         </div>
-        <span className="coming-soon">待接入</span>
+        <span className="coming-soon">密钥获取待接入</span>
       </section>
 
       <footer>数据默认保存在此设备 · 无需注册 · 不会自动发送消息</footer>
