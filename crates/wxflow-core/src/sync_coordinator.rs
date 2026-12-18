@@ -149,11 +149,23 @@ async fn sync_one_account(
     supports_incremental_sync: bool,
 ) -> AdapterResult<(u64, u64, u64)> {
     store.record_sync_stage(local_account_id, "contacts").await?;
-    let contacts = collect_contacts(adapter, &account.source_account_id).await?;
+    let contacts = match collect_contacts(adapter, &account.source_account_id).await {
+        Ok(items) => items,
+        Err(error) => {
+            store.record_checkpoint_error(local_account_id, "contacts", "__account__", &error.to_string()).await?;
+            return Err(error);
+        }
+    };
     store.upsert_contacts(local_account_id, &contacts).await?;
 
     store.record_sync_stage(local_account_id, "conversations").await?;
-    let conversations = collect_conversations(adapter, &account.source_account_id).await?;
+    let conversations = match collect_conversations(adapter, &account.source_account_id).await {
+        Ok(items) => items,
+        Err(error) => {
+            store.record_checkpoint_error(local_account_id, "conversations", "__account__", &error.to_string()).await?;
+            return Err(error);
+        }
+    };
     store.upsert_conversations(local_account_id, &conversations).await?;
 
     store.record_sync_stage(local_account_id, "messages").await?;
@@ -171,7 +183,9 @@ async fn sync_one_account(
         loop {
             page_count += 1;
             if page_count > MAX_PAGES_PER_COLLECTION {
-                return Err(invalid("message pagination exceeded safety limit"));
+                let error = invalid("message pagination exceeded safety limit");
+                store.record_checkpoint_error(local_account_id, "messages", &conversation.source_conversation_id, &error.to_string()).await?;
+                return Err(error);
             }
             let page = match adapter.list_messages(
                 &account.source_account_id,
@@ -181,7 +195,7 @@ async fn sync_one_account(
             ).await {
                 Ok(page) => page,
                 Err(error) => {
-                    store.record_checkpoint_error(local_account_id, &conversation.source_conversation_id, &error.to_string()).await?;
+                    store.record_checkpoint_error(local_account_id, "messages", &conversation.source_conversation_id, &error.to_string()).await?;
                     return Err(error);
                 }
             };
@@ -199,7 +213,9 @@ async fn sync_one_account(
             if has_more {
                 let next = next_cursor.as_deref().expect("validated continuation cursor");
                 if !seen_cursors.insert(next.to_owned()) {
-                    return Err(invalid("provider repeated a message pagination cursor"));
+                    let error = invalid("provider repeated a message pagination cursor");
+                    store.record_checkpoint_error(local_account_id, "messages", &conversation.source_conversation_id, &error.to_string()).await?;
+                    return Err(error);
                 }
             }
 
