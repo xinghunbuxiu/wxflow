@@ -26,6 +26,8 @@ CREATE TABLE conversation_summary (
 CREATE INDEX idx_conversation_summary_version
     ON conversation_summary (conversation_id, created_at DESC);
 
+ALTER TABLE customer_fact ADD COLUMN superseded_by_fact_id TEXT REFERENCES customer_fact(id) ON DELETE SET NULL;
+
 CREATE TABLE customer_fact_history (
     id TEXT PRIMARY KEY NOT NULL,
     fact_id TEXT NOT NULL REFERENCES customer_fact(id) ON DELETE CASCADE,

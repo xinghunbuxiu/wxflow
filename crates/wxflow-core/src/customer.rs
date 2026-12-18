@@ -58,7 +58,8 @@ impl CustomerStore {
     }
 
     pub async fn review_fact(
-        &self, fact_id: &str, review_state: &str, lifecycle_state: &str, note: Option<&str>,
+        &self, fact_id: &str, review_state: &str, lifecycle_state: &str,
+        corrected_value: Option<&str>, note: Option<&str>,
     ) -> CustomerResult<()> {
         if !matches!(review_state, "unreviewed" | "confirmed" | "corrected" | "rejected") {
             return Err(invalid("invalid review state"));
@@ -66,11 +67,16 @@ impl CustomerStore {
         if !matches!(lifecycle_state, "current" | "superseded" | "disputed" | "withdrawn") {
             return Err(invalid("invalid lifecycle state"));
         }
+        if review_state == "corrected" && corrected_value.map(str::trim).unwrap_or_default().is_empty() {
+            return Err(invalid("corrected_value is required when review_state is corrected"));
+        }
+        let new_value = corrected_value.map(str::trim).filter(|value| !value.is_empty());
         let mut tx = self.pool.begin().await?;
         let old: Option<(String, String, String)> = sqlx::query_as(
             "SELECT fact_value, review_state, lifecycle_state FROM customer_fact WHERE id = ?"
         ).bind(fact_id).fetch_optional(&mut *tx).await?;
-        let (value, old_review, old_lifecycle) = old.ok_or_else(|| invalid("fact was not found"))?;
+        let (old_value, old_review, old_lifecycle) = old.ok_or_else(|| invalid("fact was not found"))?;
+        let value_after = new_value.unwrap_or(&old_value);
         let action = match lifecycle_state {
             "superseded" => "superseded",
             "disputed" => "disputed",
@@ -85,14 +91,41 @@ impl CustomerStore {
               new_lifecycle_state, note)
              VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
         ).bind(Uuid::new_v4().to_string()).bind(fact_id).bind(action)
-            .bind(&value).bind(&value).bind(&old_review).bind(review_state)
+            .bind(&old_value).bind(value_after).bind(&old_review).bind(review_state)
             .bind(&old_lifecycle).bind(lifecycle_state).bind(note)
             .execute(&mut *tx).await?;
         sqlx::query(
-            "UPDATE customer_fact SET review_state = ?, lifecycle_state = ?,
+            "UPDATE customer_fact SET fact_value = ?, review_state = ?, lifecycle_state = ?,
              last_confirmed_at = CASE WHEN ? = 'confirmed' THEN CURRENT_TIMESTAMP ELSE last_confirmed_at END,
              updated_at = CURRENT_TIMESTAMP WHERE id = ?"
-        ).bind(review_state).bind(lifecycle_state).bind(review_state).bind(fact_id)
+        ).bind(value_after).bind(review_state).bind(lifecycle_state).bind(review_state).bind(fact_id)
+            .execute(&mut *tx).await?;
+        tx.commit().await?;
+        Ok(())
+    }
+
+    pub async fn supersede_fact(&self, old_fact_id: &str, new_fact_id: &str, note: Option<&str>) -> CustomerResult<()> {
+        if old_fact_id == new_fact_id { return Err(invalid("a fact cannot supersede itself")); }
+        let mut tx = self.pool.begin().await?;
+        let old: Option<(String,String,String,String)> = sqlx::query_as(
+            "SELECT contact_id,fact_value,review_state,lifecycle_state FROM customer_fact WHERE id=?"
+        ).bind(old_fact_id).fetch_optional(&mut *tx).await?;
+        let new: Option<(String,String)> = sqlx::query_as(
+            "SELECT contact_id,fact_value FROM customer_fact WHERE id=?"
+        ).bind(new_fact_id).fetch_optional(&mut *tx).await?;
+        let (old_contact,old_value,old_review,old_lifecycle)=old.ok_or_else(||invalid("old fact was not found"))?;
+        let (new_contact,new_value)=new.ok_or_else(||invalid("replacement fact was not found"))?;
+        if old_contact != new_contact { return Err(invalid("facts must belong to the same contact")); }
+        if old_lifecycle != "current" { return Err(invalid("only a current fact can be superseded")); }
+        sqlx::query("UPDATE customer_fact SET lifecycle_state='superseded',superseded_by_fact_id=?,updated_at=CURRENT_TIMESTAMP WHERE id=?")
+            .bind(new_fact_id).bind(old_fact_id).execute(&mut *tx).await?;
+        sqlx::query(
+            "INSERT INTO customer_fact_history
+             (id,fact_id,action,previous_fact_value,new_fact_value,previous_review_state,new_review_state,
+              previous_lifecycle_state,new_lifecycle_state,note)
+             VALUES (?,?, 'superseded', ?, ?, ?, ?, ?, 'superseded', ?)"
+        ).bind(Uuid::new_v4().to_string()).bind(old_fact_id).bind(old_value).bind(new_value)
+            .bind(old_review).bind(old_review).bind(old_lifecycle).bind(note)
             .execute(&mut *tx).await?;
         tx.commit().await?;
         Ok(())
@@ -165,7 +198,7 @@ impl CustomerStore {
         if !matches!(status, "suggested" | "planned" | "snoozed" | "completed" | "dismissed") {
             return Err(invalid("invalid follow-up task status"));
         }
-        let result = sqlx::query("UPDATE followup_task SET status = ?, due_at = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?")
+        let result = sqlx::query("UPDATE followup_task SET status = ?, due_at = COALESCE(?, due_at), updated_at = CURRENT_TIMESTAMP WHERE id = ?")
             .bind(status).bind(due_at).bind(task_id).execute(&self.pool).await?;
         if result.rows_affected() == 0 { return Err(invalid("follow-up task was not found")); }
         Ok(())
@@ -240,14 +273,17 @@ mod tests {
     async fn fact_evidence_review_history_and_account_guardrails() {
         let (db, store, path) = fixture().await;
         let fact = store.record_fact("c1","need","quotation","explicit",0.98,&["m1".into()]).await.unwrap();
-        store.review_fact(&fact,"confirmed","current",Some("Verified by operator")).await.unwrap();
+        store.review_fact(&fact,"confirmed","current",None,Some("Verified by operator")).await.unwrap();
+        let replacement=store.record_fact("c1","need","quotation_and_delivery","explicit",0.99,&["m1".into()]).await.unwrap();
+        store.review_fact(&fact,"corrected","current",Some("quotation and delivery estimate"),Some("Corrected after re-reading evidence")).await.unwrap();
+        store.supersede_fact(&fact,&replacement,Some("Replacement fact")).await.unwrap();
         let history: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM customer_fact_history WHERE fact_id = ?")
             .bind(&fact).fetch_one(&db.pool()).await.unwrap();
-        assert_eq!(history, 2);
+        assert_eq!(history, 4);
         assert!(store.record_fact("c2","need","quotation","explicit",0.9,&["m1".into()]).await.is_err());
-        let state: (String,String) = sqlx::query_as("SELECT review_state,lifecycle_state FROM customer_fact WHERE id=?")
+        let state: (String,String,Option<String>) = sqlx::query_as("SELECT review_state,lifecycle_state,superseded_by_fact_id FROM customer_fact WHERE id=?")
             .bind(&fact).fetch_one(&db.pool()).await.unwrap();
-        assert_eq!(state,("confirmed".into(),"current".into()));
+        assert_eq!(state,("corrected".into(),"superseded".into(),Some(replacement)));
         drop(store); drop(db); let _ = fs::remove_file(path);
     }
 

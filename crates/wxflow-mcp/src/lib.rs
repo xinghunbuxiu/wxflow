@@ -85,7 +85,9 @@ struct RecordCustomerFactArgs {
 
 
 #[derive(Debug, schemars::JsonSchema, serde::Deserialize)]
-struct ReviewCustomerFactArgs { fact_id: String, review_state: String, lifecycle_state: String, note: Option<String> }
+struct ReviewCustomerFactArgs { fact_id: String, review_state: String, lifecycle_state: String, corrected_value: Option<String>, note: Option<String> }
+#[derive(Debug, schemars::JsonSchema, serde::Deserialize)]
+struct SupersedeCustomerFactArgs { old_fact_id: String, new_fact_id: String, note: Option<String> }
 #[derive(Debug, schemars::JsonSchema, serde::Deserialize)]
 struct CreateCustomerEventArgs { contact_id: String, event_type: String, description: String, occurred_at: String, evidence_message_ids: Vec<String> }
 #[derive(Debug, schemars::JsonSchema, serde::Deserialize)]
@@ -277,10 +279,17 @@ impl WxflowMcp {
 
     #[tool(description = "Review a customer fact. review_state: unreviewed, confirmed, corrected, rejected. lifecycle_state: current, superseded, disputed, withdrawn. Every change is appended to fact history.")]
     async fn review_customer_fact(&self, Parameters(args): Parameters<ReviewCustomerFactArgs>) -> Result<String, rmcp::ErrorData> {
-        CustomerStore::new(self.pool.clone()).review_fact(&args.fact_id,&args.review_state,&args.lifecycle_state,args.note.as_deref()).await
+        CustomerStore::new(self.pool.clone()).review_fact(&args.fact_id,&args.review_state,&args.lifecycle_state,args.corrected_value.as_deref(),args.note.as_deref()).await
             .map_err(|e|rmcp::ErrorData::invalid_params(e.to_string(),None))?;
         Ok(serde_json::json!({"factId":args.fact_id,"reviewState":args.review_state,"lifecycleState":args.lifecycle_state,"updated":true}).to_string())
     }
+    #[tool(description = "Mark an older fact as superseded by a replacement fact for the same contact. Both facts remain in history.")]
+    async fn supersede_customer_fact(&self, Parameters(args): Parameters<SupersedeCustomerFactArgs>) -> Result<String, rmcp::ErrorData> {
+        CustomerStore::new(self.pool.clone()).supersede_fact(&args.old_fact_id,&args.new_fact_id,args.note.as_deref()).await
+            .map_err(|e|rmcp::ErrorData::invalid_params(e.to_string(),None))?;
+        Ok(serde_json::json!({"oldFactId":args.old_fact_id,"newFactId":args.new_fact_id,"superseded":true}).to_string())
+    }
+
     #[tool(description = "Record a dated customer event backed by messages sent by that contact in the same account.")]
     async fn create_customer_event(&self, Parameters(args): Parameters<CreateCustomerEventArgs>) -> Result<String, rmcp::ErrorData> {
         let id=CustomerStore::new(self.pool.clone()).create_event(&args.contact_id,&args.event_type,&args.description,&args.occurred_at,&args.evidence_message_ids).await
