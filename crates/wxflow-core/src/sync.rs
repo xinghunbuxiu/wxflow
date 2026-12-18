@@ -345,6 +345,15 @@ mod tests {
             "SELECT COUNT(*) FROM sync_checkpoint WHERE scope_type = 'messages' AND source_scope_id = 'conversation-1'"
         ).fetch_one(&pool).await.unwrap();
 
+        let account_count: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM source_account WHERE source_type = 'test' AND source_account_id = 'account-1'"
+        ).fetch_one(&pool).await.unwrap();
+        let instance_count: i64 = sqlx::query_scalar(
+            "SELECT COUNT(DISTINCT source_instance_id) FROM source_account WHERE source_type = 'test' AND source_account_id = 'account-1'"
+        ).fetch_one(&pool).await.unwrap();
+
+        assert_eq!(account_count, 2);
+        assert_eq!(instance_count, 2);
         assert_eq!(contact_count, 2);
         assert_eq!(conversation_count, 2);
         assert_eq!(message_count, 2);
