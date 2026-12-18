@@ -69,7 +69,13 @@ struct FileStamp {
 }
 
 fn file_stamp(path: &Path) -> Result<Option<FileStamp>, String> {
-    match fs::metadata(path) {
+    match fs::symlink_metadata(path) {
+        Ok(metadata) if metadata.file_type().is_symlink() => {
+            Err("拒绝快照符号链接数据库或 WAL 文件".to_owned())
+        }
+        Ok(metadata) if !metadata.is_file() => {
+            Err("数据库或 WAL 路径不是普通文件".to_owned())
+        }
         Ok(metadata) => Ok(Some(FileStamp {
             length: metadata.len(),
             modified: metadata.modified().ok(),
@@ -101,12 +107,21 @@ impl DatabaseSnapshot {
         }
         let source = source_path.canonicalize()
             .map_err(|error| format!("解析微信数据库路径失败: {error}"))?;
-        let cache_root = {
-            fs::create_dir_all(cache_root)
-                .map_err(|error| format!("创建 wxflow 数据快照目录失败: {error}"))?;
-            cache_root.canonicalize()
-                .map_err(|error| format!("解析 wxflow 数据快照目录失败: {error}"))?
-        };
+        fs::create_dir_all(cache_root)
+            .map_err(|error| format!("创建 wxflow 数据快照目录失败: {error}"))?;
+        let cache_meta = fs::symlink_metadata(cache_root)
+            .map_err(|error| format!("读取 wxflow 快照目录状态失败: {error}"))?;
+        if cache_meta.file_type().is_symlink() || !cache_meta.is_dir() {
+            return Err("快照缓存根目录必须是普通目录，不能是符号链接".to_owned());
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(cache_root, fs::Permissions::from_mode(0o700))
+                .map_err(|error| format!("设置快照缓存根目录权限失败: {error}"))?;
+        }
+        let cache_root = cache_root.canonicalize()
+            .map_err(|error| format!("解析 wxflow 数据快照目录失败: {error}"))?;
         if source.starts_with(&cache_root) {
             return Err("数据库快照源不能位于 wxflow 快照目录内".to_owned());
         }
@@ -131,14 +146,34 @@ impl DatabaseSnapshot {
             let copy_result = (|| -> Result<(), String> {
                 fs::copy(&source, &snapshot_path)
                     .map_err(|error| format!("复制微信数据库失败: {error}"))?;
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::PermissionsExt;
+                    fs::set_permissions(&snapshot_path, fs::Permissions::from_mode(0o600))
+                        .map_err(|error| format!("限制数据库快照文件权限失败: {error}"))?;
+                }
                 if wal_before.is_some() {
-                    fs::copy(&source_wal, wal_path(&snapshot_path))
+                    let snapshot_wal = wal_path(&snapshot_path);
+                    fs::copy(&source_wal, &snapshot_wal)
                         .map_err(|error| format!("复制微信数据库 WAL 失败: {error}"))?;
+                    #[cfg(unix)]
+                    {
+                        use std::os::unix::fs::PermissionsExt;
+                        fs::set_permissions(&snapshot_wal, fs::Permissions::from_mode(0o600))
+                            .map_err(|error| format!("限制 WAL 快照文件权限失败: {error}"))?;
+                    }
                 }
                 Ok(())
             })();
             if let Err(error) = copy_result {
                 let _ = fs::remove_dir_all(&directory);
+                // A disappearing/replaced WAL during copy is a normal concurrent-write
+                // race. Retry only when the source stamps actually changed.
+                let database_now = file_stamp(&source)?;
+                let wal_now = file_stamp(&source_wal)?;
+                if database_now.as_ref() != Some(&database_before) || wal_now != wal_before {
+                    continue;
+                }
                 return Err(error);
             }
 
