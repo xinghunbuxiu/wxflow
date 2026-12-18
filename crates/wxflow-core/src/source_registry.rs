@@ -16,7 +16,7 @@ impl SourceRegistry {
     /// Duplicate registrations are rejected instead of silently replacing one.
     pub fn register(&mut self, adapter: Arc<dyn SourceAdapter>) -> Result<(), RegistryError> {
         let source_type = adapter.source_type().to_owned();
-        if self.adapters.contains_key(source_type) {
+        if self.adapters.contains_key(&source_type) {
             return Err(RegistryError::AlreadyRegistered(source_type.to_owned()));
         }
         self.adapters.insert(source_type, adapter);
