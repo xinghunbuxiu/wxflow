@@ -1101,13 +1101,6 @@ pub async fn control_engagement_plan(
         sqlx::query("UPDATE engagement_plan_item SET status='cancelled',lease_token=NULL,lease_expires_at=NULL,updated_at=CURRENT_TIMESTAMP WHERE plan_id=? AND status IN ('awaiting_approval','queued')")
             .bind(plan_id.trim()).execute(&mut *tx).await.map_err(|error|format!("取消待发送任务失败：{error}"))?.rows_affected()
     } else {
-        if action=="pause" {
-            sqlx::query(
-                "INSERT INTO engagement_delivery_event (id,item_id,attempt_no,event_type,detail_code,detail_summary)
-                 SELECT lower(hex(randomblob(16))),id,attempt_count,'paused','plan_paused','Plan paused before submission'
-                 FROM engagement_plan_item WHERE plan_id=? AND status='queued'"
-            ).bind(plan_id.trim()).execute(&mut *tx).await.map_err(|error|format!("记录暂停审计失败：{error}"))?;
-        }
         0
     };
     sqlx::query("INSERT INTO engagement_plan_history (id,plan_id,action,previous_status,new_status,note) VALUES (lower(hex(randomblob(16))),?,?,?,?,?)")
