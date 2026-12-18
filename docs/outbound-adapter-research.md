@@ -133,3 +133,12 @@ Reference source:
 
 The reference establishes that desktop UI automation can submit messages, so a native transport is technically feasible. It does not establish safe recipient/account verification or delivery receipts for every supported WeChat version. wxflow must implement platform drivers against the actual installed-client control tree and only enable sending after the account/contact/conversation checks and outgoing-receipt path are grounded and verified. Until then, `dispatchEnabled=false` remains intentional, not a product limitation or a reason to abandon the send feature.
 
+
+
+## Per-process UI serialization primitive
+
+The desktop runtime now owns a process-scoped lock registry for outbound UI work. A caller must supply the exact WeChat PID selected during account/window resolution. The registry verifies that the PID belongs to an exact-name `WeChat` / `Weixin` process before waiting, serializes access for that PID, then verifies the process is still present after acquiring the lock. Stale process entries are pruned when the registry is used.
+
+This is intentionally not a send implementation: the lock does not focus windows, select recipients, read composer values, paste text, press Enter, or claim a receipt. The platform driver must hold the guard across its complete select/verify/compose/submit/receipt-observation sequence. Different WeChat PIDs have independent locks; operations targeting the same PID cannot interleave.
+
+The remaining hard dependency is still real-client selector calibration. Until a supported client version exposes controls that can be selected and verified without reading message bodies, the adapter must fail closed and sending remains disabled.
