@@ -94,7 +94,7 @@ impl SyncCoordinator {
                 }
             };
 
-            match sync_one_account(adapter.as_ref(), &self.store, &account).await {
+            match sync_one_account(adapter.as_ref(), &self.store, &local_account_id, &account).await {
                 Ok((contacts, conversations, messages)) => {
                     self.store.record_account_sync(&local_account_id, true, None).await?;
                     report.accounts_succeeded += 1;
@@ -131,14 +131,14 @@ impl SyncCoordinator {
 async fn sync_one_account(
     adapter: &dyn SourceAdapter,
     store: &SyncStore,
+    local_account_id: &str,
     account: &crate::source::SourceAccount,
 ) -> AdapterResult<(u64, u64, u64)> {
-    let local_account_id = store.upsert_account(adapter.source_type(), account).await?;
     let contacts = collect_contacts(adapter, &account.source_account_id).await?;
-    store.upsert_contacts(&local_account_id, &contacts).await?;
+    store.upsert_contacts(local_account_id, &contacts).await?;
 
     let conversations = collect_conversations(adapter, &account.source_account_id).await?;
-    store.upsert_conversations(&local_account_id, &conversations).await?;
+    store.upsert_conversations(local_account_id, &conversations).await?;
 
     let mut messages_seen = 0_u64;
     for conversation in &conversations {
@@ -169,7 +169,7 @@ async fn sync_one_account(
             }
 
             messages_seen += store.persist_message_page(
-                &local_account_id,
+                local_account_id,
                 &conversation.source_conversation_id,
                 &page,
             ).await?;
@@ -310,6 +310,11 @@ mod tests {
                 (SELECT COUNT(*) FROM message)"
         ).fetch_one(&pool).await.unwrap();
         assert_eq!(counts, (1, 1, 1, 1));
+
+        let sync_state: (String, Option<String>) = sqlx::query_as(
+            "SELECT sync_state, last_sync_error FROM source_account WHERE source_account_id = 'self'"
+        ).fetch_one(&pool).await.unwrap();
+        assert_eq!(sync_state, ("completed".to_owned(), None));
 
         drop(coordinator);
         drop(pool);
