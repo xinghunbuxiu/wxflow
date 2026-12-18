@@ -958,13 +958,19 @@ pub async fn list_pending_engagement_plans(
     let limit=limit.unwrap_or(50).clamp(1,100);
     let rows=sqlx::query_as::<_,(String,String,String,String,i64,i64,i64,Option<String>,Option<String>,String)>(
         "SELECT p.id,p.title,p.objective,p.rationale,p.action_count,p.max_per_day,p.max_per_hour,p.quiet_hours_start,p.quiet_hours_end,p.created_at
-         FROM engagement_plan p WHERE p.status='pending_approval' ORDER BY p.created_at DESC,p.id DESC LIMIT ?")
+         FROM engagement_plan p WHERE p.status IN ('pending_approval','approved','paused') ORDER BY p.created_at DESC,p.id DESC LIMIT ?")
         .bind(limit).fetch_all(&state.database_pool).await
         .map_err(|error|format!("读取待确认互动策略失败：{error}"))?;
-    Ok(rows.into_iter().map(|(id,title,objective,rationale,count,per_day,per_hour,quiet_start,quiet_end,created_at)|serde_json::json!({
-        "planId":id,"title":title,"objective":objective,"rationale":rationale,"recipientCount":count,
-        "maxPerDay":per_day,"maxPerHour":per_hour,"quietHoursStart":quiet_start,"quietHoursEnd":quiet_end,"createdAt":created_at
-    })).collect())
+    let mut result=Vec::new();
+    for (id,title,objective,rationale,count,per_day,per_hour,quiet_start,quiet_end,created_at) in rows {
+        let status:String=sqlx::query_scalar("SELECT status FROM engagement_plan WHERE id=?")
+            .bind(&id).fetch_one(&state.database_pool).await.map_err(|error|format!("读取策略状态失败：{error}"))?;
+        result.push(serde_json::json!({
+            "planId":id,"title":title,"objective":objective,"rationale":rationale,"status":status,"recipientCount":count,
+            "maxPerDay":per_day,"maxPerHour":per_hour,"quietHoursStart":quiet_start,"quietHoursEnd":quiet_end,"createdAt":created_at
+        }));
+    }
+    Ok(result)
 }
 
 #[tauri::command]
@@ -1068,7 +1074,7 @@ pub async fn control_engagement_plan(
     sqlx::query("INSERT INTO app_notification (id,kind,title,body,resource_type,resource_id) VALUES (lower(hex(randomblob(16))),?,?,?,'engagement_plan',?)")
         .bind(format!("engagement_{event}"))
         .bind(match event {"paused"=>"互动策略已暂停","resumed"=>"互动策略已恢复",_=>"互动策略已取消"})
-        .bind(format!("策略 {} 已{}，共 {} 条任务。",plan_id,match event {"paused"=>"暂停","resumed"=>"恢复","_"=>"取消"},total))
+        .bind(format!("策略 {} 已{}，共 {} 条任务。",plan_id,match event {"paused"=>"暂停","resumed"=>"恢复",_=>"取消"},total))
         .bind(plan_id.trim()).execute(&mut *tx).await.map_err(|error|format!("创建操作通知失败：{error}"))?;
     tx.commit().await.map_err(|error|format!("提交策略操作失败：{error}"))?;
     Ok(serde_json::json!({"planId":plan_id,"previousStatus":old_status,"status":new_status,"action":action,"cancelled":if action=="cancel" {total} else {0}}))
