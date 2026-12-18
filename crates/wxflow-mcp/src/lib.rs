@@ -1,10 +1,4 @@
-us
-#[derive(Debug, schemars::JsonSchema, serde::Deserialize)]
-struct ProposeCustomerInsightsArgs {
-    /// 1-30 candidate hypotheses to persist for this contact.
-    candidates: Vec<ProposeCustomerInsightArgs>,
-}
-e std::{net::SocketAddr, sync::Arc};
+use std::{net::SocketAddr, sync::Arc};
 
 use axum::{
     extract::State,
@@ -120,6 +114,12 @@ struct ProposeCustomerInsightArgs {
     conversation_id: Option<String>,
     /// Optional analysis run that produced this candidate.
     analysis_run_id: Option<String>,
+}
+
+#[derive(Debug, schemars::JsonSchema, serde::Deserialize)]
+struct ProposeCustomerInsightsArgs {
+    /// 1-30 candidate hypotheses to persist for this contact.
+    candidates: Vec<ProposeCustomerInsightArgs>,
 }
 #[derive(Debug, schemars::JsonSchema, serde::Deserialize)]
 struct ListCustomerInsightCandidatesArgs {
