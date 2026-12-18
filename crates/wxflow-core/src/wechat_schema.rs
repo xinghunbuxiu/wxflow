@@ -212,12 +212,12 @@ pub fn fingerprint_database(
 
 /// Open one discovered database through a wxflow-owned snapshot, validate an
 /// optional per-database key candidate, and return a structural-only report.
-pub fn inspect_database_file(
+pub fn open_database_file(
     account_root: &std::path::Path,
     relative_path: &str,
     cache_root: &std::path::Path,
     key_candidate: Option<&str>,
-) -> Result<DatabaseSchemaReport, String> {
+) -> Result<crate::wechat_db::OpenedDatabase, String> {
     use std::path::Component;
 
     let account_root = account_root.canonicalize()
@@ -275,7 +275,16 @@ pub fn inspect_database_file(
         }
     };
 
-    let opened = crate::wechat_db::open_snapshot_readonly(snapshot, key.as_ref())?;
+    crate::wechat_db::open_snapshot_readonly(snapshot, key.as_ref())
+}
+
+pub fn inspect_database_file(
+    account_root: &std::path::Path,
+    relative_path: &str,
+    cache_root: &std::path::Path,
+    key_candidate: Option<&str>,
+) -> Result<DatabaseSchemaReport, String> {
+    let opened = open_database_file(account_root, relative_path, cache_root, key_candidate)?;
     let schemas = crate::wechat_db::inspect_schema(opened.connection())?;
     Ok(fingerprint_database(relative_path.to_owned(), &schemas))
 }
