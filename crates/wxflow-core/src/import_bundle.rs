@@ -124,7 +124,7 @@ impl ImportBundleAdapter {
         Ok(Self { bundle })
     }
 
-    pub fn capabilities() -> SourceCapabilities {
+    pub fn declared_capabilities() -> SourceCapabilities {
         SourceCapabilities {
             supported_platforms: vec![SourcePlatform::Any],
             supports_accounts: true,
@@ -149,7 +149,7 @@ impl ImportBundleAdapter {
 impl SourceAdapter for ImportBundleAdapter {
     fn source_type(&self) -> &'static str { "import_bundle" }
 
-    fn capabilities(&self) -> SourceCapabilities { Self::capabilities() }
+    fn capabilities(&self) -> SourceCapabilities { Self::declared_capabilities() }
 
     async fn list_accounts(&self) -> AdapterResult<Vec<SourceAccount>> {
         Ok(self.bundle.accounts.iter().map(|account| SourceAccount {
@@ -285,7 +285,7 @@ mod tests {
 
     #[test]
     fn import_provider_does_not_claim_live_or_incremental_sync() {
-        let capabilities = ImportBundleAdapter::capabilities();
+        let capabilities = ImportBundleAdapter::declared_capabilities();
         assert!(capabilities.supports_import);
         assert!(!capabilities.supports_incremental_sync);
         assert!(!capabilities.supports_live_events);
