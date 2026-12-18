@@ -201,3 +201,97 @@ fn direction_name(direction: &MessageDirection) -> &'static str {
         MessageDirection::Unknown => "unknown",
     }
 }
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{source::{MessageDirection, SourceAccount, SourceConversation, SourceMessage, SourcePage}, MIGRATOR};
+    use sqlx::sqlite::SqlitePoolOptions;
+
+    async fn setup() -> (SqlitePool, SyncStore, String) {
+        let pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .expect("in-memory database should connect");
+        MIGRATOR.run(&pool).await.expect("migrations should apply");
+        let store = SyncStore::new(pool.clone());
+        let account_id = store.upsert_account(
+            "test",
+            &SourceAccount {
+                source_account_id: "account-1".into(),
+                display_name: Some("Test account".into()),
+                status: "ready".into(),
+            },
+        ).await.expect("account should be stored");
+        store.upsert_conversations(&account_id, &[SourceConversation {
+            source_conversation_id: "conversation-1".into(),
+            conversation_type: "direct".into(),
+            title: Some("Alice".into()),
+            last_message_at: None,
+        }]).await.expect("conversation should be stored");
+        (pool, store, account_id)
+    }
+
+    fn message(id: &str, conversation_id: &str, body: &str) -> SourceMessage {
+        SourceMessage {
+            source_message_id: id.into(),
+            source_conversation_id: conversation_id.into(),
+            sender_source_contact_id: None,
+            direction: MessageDirection::Incoming,
+            message_type: "text".into(),
+            content_text: Some(body.into()),
+            source_created_at: "2026-12-18T10:00:00+08:00".into(),
+            raw_metadata: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn message_page_is_idempotent_and_updates_checkpoint() {
+        let (pool, store, account_id) = setup().await;
+        let page = SourcePage {
+            items: vec![message("message-1", "conversation-1", "hello")],
+            next_cursor: Some("cursor-2".into()),
+            has_more: true,
+        };
+
+        store.persist_message_page(&account_id, "conversation-1", &page)
+            .await.expect("first page should persist");
+        store.persist_message_page(&account_id, "conversation-1", &page)
+            .await.expect("replayed page should persist");
+
+        let message_count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM message")
+            .fetch_one(&pool).await.unwrap();
+        let cursor: Option<String> = sqlx::query_scalar(
+            "SELECT cursor FROM sync_checkpoint WHERE account_id = ? AND scope_type = 'messages' AND source_scope_id = 'conversation-1'"
+        ).bind(&account_id).fetch_one(&pool).await.unwrap();
+
+        assert_eq!(message_count, 1);
+        assert_eq!(cursor.as_deref(), Some("cursor-2"));
+    }
+
+    #[tokio::test]
+    async fn invalid_message_rolls_back_page_and_checkpoint() {
+        let (pool, store, account_id) = setup().await;
+        let page = SourcePage {
+            items: vec![
+                message("message-valid", "conversation-1", "valid"),
+                message("message-invalid", "another-conversation", "invalid"),
+            ],
+            next_cursor: Some("must-not-advance".into()),
+            has_more: true,
+        };
+
+        let result = store.persist_message_page(&account_id, "conversation-1", &page).await;
+        assert!(result.is_err());
+
+        let message_count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM message")
+            .fetch_one(&pool).await.unwrap();
+        let checkpoint_count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM sync_checkpoint")
+            .fetch_one(&pool).await.unwrap();
+
+        assert_eq!(message_count, 0);
+        assert_eq!(checkpoint_count, 0);
+    }
+}
