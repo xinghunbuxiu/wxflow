@@ -51,7 +51,7 @@ The first milestone is a single-user, local installation. It does not require re
 - Diagnostics: tracing
 - MCP: local transport, with loopback-only Streamable HTTP as the initial desktop-service direction
 
-The desktop shell can be cross-platform, but each WeChat source adapter has its own verified platform support. A cross-platform shell does not imply that every upstream WeChat integration works on every operating system.
+Required desktop platforms are Windows 10/11 x64 and macOS Intel x86_64. Apple Silicon-only builds are not a substitute for Intel Mac support. CI runs native Windows x64 and Intel macOS builds, including the Tauri desktop bundle. Each WeChat source adapter must independently pass both platforms or clearly report that it is unavailable on a platform.
 
 ## Design principles
 
@@ -72,10 +72,12 @@ The repository now contains:
 - a Tauri 2 + React/Vite desktop shell;
 - a Rust core with SQLite initialization and the first migration;
 - a local MCP Streamable HTTP service with a per-install bearer token;
+- SQLite synchronization primitives for provider accounts, contacts, conversations, and transactional message pages;
+- read-only MCP tools for local accounts, contacts, conversations, messages, and message search;
 - startup/shutdown wiring and a basic runtime status screen;
-- a macOS GitHub Actions build check.
+- native CI matrix for Windows x64, macOS Intel x86_64, and Ubuntu validation, including desktop bundle builds.
 
-The WeChat source adapter is not connected yet. The current MCP surface only exposes runtime status and the locally configured account list. The project still needs a successful CI build and hands-on desktop validation before this skeleton should be treated as runnable.
+The concrete WeChat/WeFlow source adapter is not connected yet. Automatic synchronization orchestration, customer analysis, and evidence-backed customer profile tools remain unfinished. Native CI and hands-on runtime validation on both required desktop platforms are release gates.
 
 ## Development
 
