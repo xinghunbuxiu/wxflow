@@ -37,6 +37,8 @@ pub struct OutboundMessage {
     pub contact_id: String,
     pub source_contact_id: String,
     pub conversation_id: String,
+    /// Stable provider-side conversation identifier (for WeChat direct chats, the wxid).
+    pub source_conversation_id: String,
     pub message_text: String,
     pub idempotency_key: String,
 }
@@ -50,6 +52,7 @@ pub struct OutboundReceipt {
     /// The account and recipient identity actually verified by the adapter.
     pub verified_source_account_id: String,
     pub verified_source_contact_id: String,
+    pub verified_source_conversation_id: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
