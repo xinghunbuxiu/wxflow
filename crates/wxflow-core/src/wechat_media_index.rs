@@ -51,7 +51,7 @@ pub struct MessageMediaAttribution {
     pub identifier: String,
     pub status: MediaMatchStatus,
     pub candidates: Vec<MediaFileCandidate>,
-    pub referencing_message_count: usize,
+    pub referencing_conversation_count: usize,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -157,7 +157,8 @@ fn md5_candidates(identifier: &str, files: &[MediaFileCandidate]) -> Vec<MediaFi
     let identifier = identifier.to_ascii_lowercase();
     files.iter().filter(|file| match file.kind {
         MediaFileKind::Image => {
-            file.file_name.to_ascii_lowercase().ends_with(".dat")
+            file.relative_path.to_ascii_lowercase().contains("/img/")
+                && file.file_name.to_ascii_lowercase().ends_with(".dat")
                 && image_stem(&file.file_name).as_deref() == Some(identifier.as_str())
         }
         MediaFileKind::Video => {
@@ -207,21 +208,23 @@ pub fn attribute_media_files(
     let mut references = HashMap::<String, HashSet<String>>::new();
     for record in &index.resources {
         if let Some(identifier) = record.resource_md5.as_ref() {
-            references.entry(identifier.clone()).or_default().insert(record.message_id.clone());
+            let conversation_key = record.chat_username.clone()
+                .unwrap_or_else(|| format!("unknown-message:{}", record.message_id));
+            references.entry(identifier.clone()).or_default().insert(conversation_key);
         }
     }
 
     let resource_matches = index.resources.iter().filter_map(|record| {
         let identifier = record.resource_md5.as_ref()?;
         let candidates = md5_candidates(identifier, &files);
-        let referencing_message_count = references.get(identifier).map(HashSet::len).unwrap_or(1);
+        let referencing_conversation_count = references.get(identifier).map(HashSet::len).unwrap_or(1);
         Some(MessageMediaAttribution {
             message_id: record.message_id.clone(),
             chat_username: record.chat_username.clone(),
             identifier: identifier.clone(),
-            status: status_for_candidates(&candidates, referencing_message_count > 1, true),
+            status: status_for_candidates(&candidates, referencing_conversation_count > 1, true),
             candidates,
-            referencing_message_count,
+            referencing_conversation_count,
         })
     }).collect();
 
