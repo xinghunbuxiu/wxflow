@@ -60,6 +60,13 @@ pub fn read_wechat_database_messages(
 }
 
 
+#[tauri::command]
+pub fn get_wechat_media_account_metadata(
+    account_root: String,
+) -> Result<wxflow_core::wechat_media::MediaAccountMetadata, String> {
+    wxflow_core::wechat_media::discover_media_account_metadata(std::path::Path::new(&account_root))
+}
+
 #[derive(serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct WeChatMediaInspection {
