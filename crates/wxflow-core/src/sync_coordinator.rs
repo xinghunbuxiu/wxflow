@@ -96,6 +96,17 @@ impl SyncCoordinator {
             };
 
             let _account_guard = self.store.account_sync_lock(&local_account_id).await;
+            if let Err(error) = self.store.begin_account_sync(&local_account_id).await {
+                report.accounts_failed += 1;
+                report.account_results.push(AccountSyncResult {
+                    source_account_id: account.source_account_id,
+                    local_account_id: Some(local_account_id),
+                    display_name: account.display_name,
+                    status: "failed".to_owned(),
+                    error: Some(error.to_string()),
+                });
+                continue;
+            }
             match sync_one_account(adapter.as_ref(), &self.store, &local_account_id, &account, capabilities.supports_incremental_sync).await {
                 Ok((contacts, conversations, messages)) => {
                     self.store.record_account_sync(&local_account_id, true, None).await?;
