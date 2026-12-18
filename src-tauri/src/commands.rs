@@ -893,6 +893,104 @@ pub fn get_wechat_automation_readiness() -> serde_json::Value {
 }
 
 #[tauri::command]
+pub async fn list_pending_delivery_holds(
+    limit: Option<i64>,
+    state: State<'_, RuntimeState>,
+) -> Result<Vec<serde_json::Value>, String> {
+    let limit=limit.unwrap_or(50).clamp(1,100);
+    let rows=sqlx::query_as::<_,(String,String,String,String,String,i64,String)>(
+        "SELECT h.item_id,h.reason,h.created_at,c.display_name,i.message_text,i.attempt_count,p.title
+         FROM engagement_delivery_hold h
+         JOIN engagement_plan_item i ON i.id=h.item_id
+         JOIN engagement_plan p ON p.id=i.plan_id
+         JOIN contact c ON c.id=i.contact_id
+         WHERE h.resolution='pending'
+         ORDER BY h.created_at,h.item_id LIMIT ?"
+    ).bind(limit).fetch_all(&state.database_pool).await
+     .map_err(|e|format!("读取待核对发送结果失败：{e}"))?;
+    Ok(rows.into_iter().map(|(item_id,reason,created_at,recipient,message_text,attempt,plan_title)|serde_json::json!({
+        "itemId":item_id,"reason":reason,"createdAt":created_at,"recipientName":recipient,
+        "messageText":message_text,"attemptCount":attempt,"planTitle":plan_title
+    })).collect())
+}
+
+#[tauri::command]
+pub async fn reconcile_delivery_hold(
+    item_id: String,
+    resolution: String,
+    provider_message_id: Option<String>,
+    note: Option<String>,
+    state: State<'_, RuntimeState>,
+) -> Result<serde_json::Value, String> {
+    if !matches!(resolution.as_str(),"sent"|"not_sent") {
+        return Err("resolution 必须为 sent 或 not_sent".to_owned());
+    }
+    if provider_message_id.as_deref().map(|v|v.chars().count()>256).unwrap_or(false)
+        || note.as_deref().map(|v|v.chars().count()>1000).unwrap_or(false) {
+        return Err("回执编号最多 256 字符，备注最多 1000 字符".to_owned());
+    }
+    let mut tx=state.database_pool.begin().await.map_err(|e|format!("开启发送结果核对事务失败：{e}"))?;
+    let current:Option<(String,i64)>=sqlx::query_as(
+        "SELECT h.resolution,i.attempt_count FROM engagement_delivery_hold h
+         JOIN engagement_plan_item i ON i.id=h.item_id WHERE h.item_id=?"
+    ).bind(item_id.trim()).fetch_optional(&mut *tx).await
+     .map_err(|e|format!("读取待核对发送任务失败：{e}"))?;
+    let (old_resolution,attempt)=current.ok_or_else(||"发送核对记录不存在".to_owned())?;
+    if old_resolution!="pending" { return Err("该发送任务已经核对过，不能重复修改".to_owned()); }
+    let (new_resolution,event_type,new_status)=if resolution=="sent" {
+        ("reconciled_sent","reconciled_sent","sent")
+    } else {
+        ("reconciled_not_sent","reconciled_not_sent","failed")
+    };
+    if resolution=="sent" {
+        let changed=sqlx::query("UPDATE engagement_plan_item SET status='sent',external_message_id=?,sent_at=CURRENT_TIMESTAMP,last_error=NULL,lease_token=NULL,lease_expires_at=NULL,updated_at=CURRENT_TIMESTAMP WHERE id=? AND status='failed'")
+            .bind(provider_message_id.as_deref()).bind(item_id.trim()).execute(&mut *tx).await
+            .map_err(|e|format!("登记人工确认的发送结果失败：{e}"))?.rows_affected();
+        if changed!=1 { return Err("任务状态已变化，无法登记为已发送".to_owned()); }
+    }
+    sqlx::query("UPDATE engagement_delivery_hold SET resolution=?,reason=reason || ' | operator: ' || ?,updated_at=CURRENT_TIMESTAMP WHERE item_id=? AND resolution='pending'")
+        .bind(new_resolution).bind(note.as_deref().unwrap_or("manual reconciliation")).bind(item_id.trim())
+        .execute(&mut *tx).await.map_err(|e|format!("更新发送核对状态失败：{e}"))?;
+    sqlx::query("INSERT INTO engagement_delivery_event (id,item_id,attempt_no,event_type,provider_type,provider_message_id,detail_code,detail_summary) VALUES (lower(hex(randomblob(16))),?,?,?,'wechat',?,?,?)")
+        .bind(item_id.trim()).bind(attempt).bind(event_type).bind(provider_message_id.as_deref())
+        .bind("operator_reconciliation").bind(note.as_deref().unwrap_or("Operator reviewed WeChat conversation"))
+        .execute(&mut *tx).await.map_err(|e|format!("记录人工发送核对审计失败：{e}"))?;
+    sqlx::query("INSERT INTO app_notification (id,kind,title,body,resource_type,resource_id) VALUES (lower(hex(randomblob(16))),?,?,?,'engagement_item',?)")
+        .bind(event_type).bind(if resolution=="sent" {"发送结果已人工核实"} else {"已核实消息未发送"})
+        .bind(format!("任务 {} 的发送结果已由用户核实。",item_id.trim())).bind(item_id.trim())
+        .execute(&mut *tx).await.map_err(|e|format!("创建发送核对通知失败：{e}"))?;
+    tx.commit().await.map_err(|e|format!("提交发送核对结果失败：{e}"))?;
+    Ok(serde_json::json!({"itemId":item_id,"resolution":new_resolution,"status":new_status,"retryRequiresSeparateConfirmation":resolution=="not_sent"}))
+}
+
+#[tauri::command]
+pub async fn retry_reconciled_delivery_item(
+    item_id: String,
+    note: Option<String>,
+    state: State<'_, RuntimeState>,
+) -> Result<(), String> {
+    if note.as_deref().map(|v|v.chars().count()>1000).unwrap_or(false) {
+        return Err("备注最多 1000 个字符".to_owned());
+    }
+    let mut tx=state.database_pool.begin().await.map_err(|e|format!("开启重试授权事务失败：{e}"))?;
+    let attempt:Option<i64>=sqlx::query_scalar(
+        "SELECT i.attempt_count FROM engagement_plan_item i
+         JOIN engagement_delivery_hold h ON h.item_id=i.id
+         JOIN engagement_plan p ON p.id=i.plan_id
+         WHERE i.id=? AND i.status='failed' AND h.resolution='reconciled_not_sent' AND p.status='approved'"
+    ).bind(item_id.trim()).fetch_optional(&mut *tx).await
+     .map_err(|e|format!("检查重试条件失败：{e}"))?;
+    let attempt=attempt.ok_or_else(||"只有已核实未发送、且所属策略仍获批准的任务才能重试".to_owned())?;
+    sqlx::query("UPDATE engagement_plan_item SET status='queued',last_error=NULL,updated_at=CURRENT_TIMESTAMP WHERE id=? AND status='failed'")
+        .bind(item_id.trim()).execute(&mut *tx).await.map_err(|e|format!("重新排队失败：{e}"))?;
+    sqlx::query("INSERT INTO engagement_delivery_event (id,item_id,attempt_no,event_type,provider_type,detail_code,detail_summary) VALUES (lower(hex(randomblob(16))),?,?, 'retry_authorized','wechat','operator_retry',?)")
+        .bind(item_id.trim()).bind(attempt).bind(note.as_deref().unwrap_or("Operator explicitly authorized retry after confirming not sent"))
+        .execute(&mut *tx).await.map_err(|e|format!("记录重试授权失败：{e}"))?;
+    tx.commit().await.map_err(|e|format!("提交重试授权失败：{e}"))?;
+    Ok(())
+}
+
+#[tauri::command]
 pub async fn get_engagement_delivery_readiness(
     state: State<'_, RuntimeState>,
 ) -> Result<serde_json::Value, String> {
