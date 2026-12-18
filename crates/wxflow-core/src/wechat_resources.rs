@@ -300,11 +300,14 @@ pub fn read_message_resource_rows(
                 });
             }
         } else if table_lower == "voiceinfo" {
-            let local_id_col = column(schema, &["local_id", "message_local_id", "msg_local_id", "id"]);
+            // VoiceInfo may contain its own row primary key; never treat a generic
+            // "id" column as a message local_id without a verified schema mapping.
+            if result.voice_resources.len() >= row_limit { continue; }
+            let local_id_col = column(schema, &["local_id", "message_local_id", "msg_local_id"]);
             let message_id_col = column(schema, &["message_id", "msg_id", "server_id", "message_svr_id"]);
             let data_index_col = column(schema, &["data_index", "dataindex", "index"]);
             let create_time_col = column(schema, &["create_time", "createtime", "timestamp"]);
-            let duration_col = column(schema, &["duration", "voice_length", "length", "play_length"]);
+            let duration_col = column(schema, &["duration", "voice_duration", "voice_length", "play_length"]);
             let voice_data_col = column(schema, &["voice_data", "voicedata", "data"]);
             if data_index_col.is_none() && voice_data_col.is_none() { continue; }
             let selected = [
@@ -497,6 +500,24 @@ mod tests {
         assert_eq!(report.voice_resources[0].local_id.as_deref(), Some("42"));
         assert_eq!(report.voice_resources[0].message_id.as_deref(), Some("99"));
         assert_eq!(report.voice_resources[0].data_index.as_deref(), Some("7"));
+        assert_eq!(report.voice_resources[0].voice_data_bytes, Some(5));
+    }
+
+    #[test]
+    fn voiceinfo_does_not_mistake_row_id_or_blob_length_for_message_metadata() {
+        let db = Connection::open_in_memory().unwrap();
+        db.execute_batch(
+            "CREATE TABLE VoiceInfo(id INTEGER PRIMARY KEY, data_index INTEGER, length INTEGER, voice_data BLOB);
+             INSERT INTO VoiceInfo(data_index, length, voice_data) VALUES(3, 5, X'0102030405');"
+        ).unwrap();
+        let report = read_message_resource_rows(
+            &db,
+            &[schema("VoiceInfo", &["id", "data_index", "length", "voice_data"])],
+            10,
+        ).unwrap();
+        assert_eq!(report.voice_resources.len(), 1);
+        assert_eq!(report.voice_resources[0].local_id, None);
+        assert_eq!(report.voice_resources[0].duration, None);
         assert_eq!(report.voice_resources[0].voice_data_bytes, Some(5));
     }
 
