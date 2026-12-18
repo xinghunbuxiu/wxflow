@@ -53,6 +53,7 @@ fn load_or_create_token(app_data_dir: &PathBuf) -> Result<String, Box<dyn std::e
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let app = tauri::Builder::default()
+        .plugin(tauri_plugin_notification::init())
         .invoke_handler(tauri::generate_handler![
             commands::get_service_status,
             commands::get_mcp_connection_info,
