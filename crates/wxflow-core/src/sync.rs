@@ -850,4 +850,42 @@ mod tests {
         assert_eq!(resumed, ("running".to_owned(), None));
     }
 
+
+    #[tokio::test]
+    async fn checkpoint_error_preserves_last_successful_cursor_and_records_failure() {
+        let (pool, store, account_id) = setup().await;
+        store.persist_message_page(&account_id, "conversation-1", &SourcePage {
+            items: vec![message("message-1", "conversation-1", "committed")],
+            next_cursor: Some("stable-cursor".into()),
+            has_more: false,
+        }).await.unwrap();
+
+        store.record_checkpoint_error(&account_id, "conversation-1", "provider page read failed")
+            .await.unwrap();
+
+        let checkpoint: (Option<String>, Option<String>) = sqlx::query_as(
+            "SELECT cursor, last_error FROM sync_checkpoint WHERE account_id=? AND scope_type='messages' AND source_scope_id='conversation-1'"
+        ).bind(&account_id).fetch_one(&pool).await.unwrap();
+        assert_eq!(checkpoint.0.as_deref(), Some("stable-cursor"));
+        assert_eq!(checkpoint.1.as_deref(), Some("provider page read failed"));
+    }
+
+    #[tokio::test]
+    async fn account_sync_stage_tracks_progress_and_clears_on_success() {
+        let (pool, store, account_id) = setup().await;
+        store.begin_account_sync(&account_id).await.unwrap();
+        store.record_sync_stage(&account_id, "messages").await.unwrap();
+
+        let stage: (String, Option<String>) = sqlx::query_as(
+            "SELECT sync_state, sync_stage FROM source_account WHERE id=?"
+        ).bind(&account_id).fetch_one(&pool).await.unwrap();
+        assert_eq!(stage, ("running".into(), Some("messages".into())));
+
+        store.record_account_sync(&account_id, true, None).await.unwrap();
+        let completed: (String, Option<String>) = sqlx::query_as(
+            "SELECT sync_state, sync_stage FROM source_account WHERE id=?"
+        ).bind(&account_id).fetch_one(&pool).await.unwrap();
+        assert_eq!(completed, ("completed".into(), None));
+    }
+
 }
