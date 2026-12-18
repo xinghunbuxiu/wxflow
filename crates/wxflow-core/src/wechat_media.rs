@@ -533,6 +533,21 @@ mod tests {
     }
 
     #[test]
+    fn rejects_symlink_in_intermediate_dat_path_component() {
+        let root = temp_root();
+        let outside = temp_root();
+        fs::write(outside.join("image.dat"), b"not-a-real-dat").unwrap();
+        fs::create_dir_all(root.join("msg")).unwrap();
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(&outside, root.join("msg/attach")).unwrap();
+            assert!(decode_image_dat_v2_file(&root, "msg/attach/image.dat", "123456", "wxid_demo").is_err());
+        }
+        fs::remove_dir_all(root).unwrap();
+        fs::remove_dir_all(outside).unwrap();
+    }
+
+    #[test]
     fn rejects_symlink_account_roots() {
         let root = temp_root();
         let target = root.join("target");
