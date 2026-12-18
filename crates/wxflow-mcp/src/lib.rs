@@ -36,6 +36,8 @@ struct AccountListArgs {
     /// Maximum number of accounts to return (1-100).
     limit: Option<i64>,
 }
+#[derive(Debug, schemars::JsonSchema, serde::Deserialize)]
+struct AccountIdArgs { account_id: String }
 
 
 #[derive(Debug, schemars::JsonSchema, serde::Deserialize)]
@@ -161,8 +163,8 @@ impl WxflowMcp {
         Parameters(args): Parameters<AccountListArgs>,
     ) -> Result<String, rmcp::ErrorData> {
         let limit = args.limit.unwrap_or(50).clamp(1, 100);
-        let rows = sqlx::query_as::<_, (String, String, String, String, Option<String>, String, String, Option<String>, Option<String>)>(
-            "SELECT id, source_type, source_instance_id, source_account_id, display_name, status, sync_state, last_sync_at, last_sync_error FROM source_account ORDER BY created_at DESC LIMIT ?",
+        let rows = sqlx::query_as::<_, (String, String, String, String, Option<String>, String, String, Option<String>, Option<String>, Option<String>)>(
+            "SELECT id, source_type, source_instance_id, source_account_id, display_name, status, sync_state, last_sync_at, last_sync_error, archived_at FROM source_account ORDER BY created_at DESC LIMIT ?",
         )
         .bind(limit)
         .fetch_all(&self.pool)
@@ -174,7 +176,7 @@ impl WxflowMcp {
 
         let accounts: Vec<serde_json::Value> = rows
             .into_iter()
-            .map(|(id, source_type, source_instance_id, source_account_id, display_name, status, sync_state, last_sync_at, last_sync_error)| {
+            .map(|(id, source_type, source_instance_id, source_account_id, display_name, status, sync_state, last_sync_at, last_sync_error, archived_at)| {
                 serde_json::json!({
                     "id": id,
                     "sourceType": source_type,
@@ -184,7 +186,8 @@ impl WxflowMcp {
                     "status": status,
                     "syncState": sync_state,
                     "lastSyncAt": last_sync_at,
-                    "lastSyncError": last_sync_error
+                    "lastSyncError": last_sync_error,
+                    "archivedAt": archived_at
                 })
             })
             .collect();
@@ -195,6 +198,20 @@ impl WxflowMcp {
                 None,
             )
         })
+    }
+
+    #[tool(description = "Archive a local source account without deleting its messages, contacts, customer facts, events, tasks or evidence. Archived accounts cannot be synchronized until restored.")]
+    async fn archive_account(&self, Parameters(args): Parameters<AccountIdArgs>) -> Result<String, rmcp::ErrorData> {
+        wxflow_core::sync::SyncStore::new(self.pool.clone()).archive_account(&args.account_id).await
+            .map_err(|e| rmcp::ErrorData::invalid_params(e.to_string(), None))?;
+        Ok(serde_json::json!({"accountId":args.account_id,"archived":true,"dataDeleted":false}).to_string())
+    }
+
+    #[tool(description = "Restore an archived local source account. Its retained conversations, messages and customer history become available for synchronization again.")]
+    async fn restore_account(&self, Parameters(args): Parameters<AccountIdArgs>) -> Result<String, rmcp::ErrorData> {
+        wxflow_core::sync::SyncStore::new(self.pool.clone()).restore_account(&args.account_id).await
+            .map_err(|e| rmcp::ErrorData::invalid_params(e.to_string(), None))?;
+        Ok(serde_json::json!({"accountId":args.account_id,"archived":false,"historyPreserved":true}).to_string())
     }
 
     #[tool(description = "List contacts already stored in the local wxflow database. Does not access the network.")]
