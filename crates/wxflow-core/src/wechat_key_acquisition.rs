@@ -128,11 +128,13 @@ pub fn discover_wechat_processes() -> Result<Vec<WeChatProcessInfo>, String> {
             let Ok(pid) = pid_text.trim().parse::<u32>() else {
                 continue;
             };
-            let name = path.rsplit('/').next().unwrap_or(path).trim();
+            // ps's comm field is not guaranteed to be a full executable path.
+            // Resolve the executable through libproc when macOS permits it.
+            let executable_path = macos_process_path(pid).unwrap_or_else(|| path.trim().to_owned());
+            let name = executable_path.rsplit('/').next().unwrap_or(path).trim();
             if !is_primary_wechat_process(name) {
                 continue;
             }
-            let executable_path = path.trim().to_owned();
             let (bundle_version, binary_architectures) = inspect_macos_executable(&executable_path);
             found.push(WeChatProcessInfo {
                 pid,
@@ -184,6 +186,34 @@ pub fn discover_wechat_processes() -> Result<Vec<WeChatProcessInfo>, String> {
     }
 }
 
+
+
+#[cfg(target_os = "macos")]
+#[link(name = "proc")]
+extern "C" {
+    fn proc_pidpath(pid: i32, buffer: *mut std::ffi::c_void, buffersize: u32) -> i32;
+}
+
+#[cfg(target_os = "macos")]
+fn macos_process_path(pid: u32) -> Option<String> {
+    let mut buffer = [0_u8; 4096];
+    // libproc returns the path of the process executable, not its arguments.
+    let length = unsafe {
+        proc_pidpath(
+            pid as i32,
+            buffer.as_mut_ptr().cast::<std::ffi::c_void>(),
+            buffer.len() as u32,
+        )
+    };
+    if length <= 0 || length as usize > buffer.len() {
+        return None;
+    }
+    std::ffi::CStr::from_bytes_until_nul(&buffer[..length as usize])
+        .ok()?
+        .to_str()
+        .ok()
+        .map(str::to_owned)
+}
 
 /// Inspect bundle metadata and the Mach-O file header only. This does not
 /// attach to WeChat or read its process memory.
