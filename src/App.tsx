@@ -74,6 +74,7 @@ type NativeWeChatMessage = {
   senderUsername: string | null;
   content: string | null;
   payloadKind: string;
+  xmlMetadata: { appType: string | null; title: string | null; description: string | null; url: string | null; fileExtension: string | null } | null;
   contentStatus: string;
   compressionType: number | null;
 };
