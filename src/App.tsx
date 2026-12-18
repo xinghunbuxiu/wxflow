@@ -72,7 +72,7 @@ type NativeImportResult = {
     conversationsImported: number;
     messagesWithoutStableId: number;
     messagesWithoutTimestamp: number;
-    duplicateMessagesSkipped: number;
+    duplicateMessagesReplayed: number;
   };
   shardErrors: string[];
 };
@@ -661,7 +661,7 @@ export default function App() {
                       <small>
                         跳过：无稳定 ID {nativeImportReports[account.accountPath].report.messagesWithoutStableId} 条；
                         无时间戳 {nativeImportReports[account.accountPath].report.messagesWithoutTimestamp} 条；
-                        跨分片重复 {nativeImportReports[account.accountPath].report.duplicateMessagesSkipped} 条
+                        跨分片重复 {nativeImportReports[account.accountPath].report.duplicateMessagesReplayed} 条
                       </small>
                       {nativeImportReports[account.accountPath].shardErrors.map((failure) => <small className="error-text" key={failure}>分片未导入：{failure}</small>)}
                     </div>
