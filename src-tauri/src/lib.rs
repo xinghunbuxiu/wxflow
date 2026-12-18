@@ -57,7 +57,9 @@ pub fn run() {
             commands::get_service_status,
             commands::get_mcp_connection_info,
             commands::import_bundle,
-            commands::list_accounts
+            commands::list_accounts,
+            commands::list_provider_instances,
+            commands::create_provider_instance
         ])
         .setup(|app| {
             let app_data_dir = app.path().app_data_dir()?;
