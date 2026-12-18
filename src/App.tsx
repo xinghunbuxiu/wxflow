@@ -61,6 +61,20 @@ type WeChatAccountDiscovery = {
   databases: WeChatDatabaseFile[];
 };
 
+type DatabaseSchemaReport = {
+  relativePath: string;
+  databaseRole: string;
+  schemaFingerprint: string;
+  unknownTableCount: number;
+  tables: Array<{
+    tableName: string;
+    role: string;
+    matchedColumns: string[];
+    missingRequiredColumns: string[];
+    confidence: string;
+  }>;
+};
+
 export default function App() {
   const [status, setStatus] = useState<ServiceStatus | null>(null);
   const [connection, setConnection] = useState<McpConnectionInfo | null>(null);
@@ -73,6 +87,10 @@ export default function App() {
   const [nativeAccounts, setNativeAccounts] = useState<WeChatAccountDiscovery[]>([]);
   const [discovering, setDiscovering] = useState(false);
   const [discoveryError, setDiscoveryError] = useState<string | null>(null);
+  const [keyCandidate, setKeyCandidate] = useState("");
+  const [inspectingDatabase, setInspectingDatabase] = useState<string | null>(null);
+  const [schemaReports, setSchemaReports] = useState<Record<string, DatabaseSchemaReport>>({});
+  const [schemaErrors, setSchemaErrors] = useState<Record<string, string>>({});
 
   useEffect(() => {
     Promise.all([
@@ -135,6 +153,27 @@ export default function App() {
       setDiscoveryError(reason instanceof Error ? reason.message : String(reason));
     } finally {
       setDiscovering(false);
+    }
+  };
+
+  const inspectWechatDatabase = async (account: WeChatAccountDiscovery, database: WeChatDatabaseFile) => {
+    const key = `${account.accountPath}::${database.relativePath}`;
+    setInspectingDatabase(key);
+    setSchemaErrors((current) => ({ ...current, [key]: "" }));
+    try {
+      const report = await invoke<DatabaseSchemaReport>("inspect_wechat_database", {
+        accountRoot: account.accountPath,
+        relativePath: database.relativePath,
+        keyCandidate: keyCandidate.trim() || null,
+      });
+      setSchemaReports((current) => ({ ...current, [key]: report }));
+    } catch (reason) {
+      setSchemaErrors((current) => ({
+        ...current,
+        [key]: reason instanceof Error ? reason.message : String(reason),
+      }));
+    } finally {
+      setInspectingDatabase(null);
     }
   };
 
@@ -265,9 +304,19 @@ export default function App() {
           </button>
         </div>
         <p className="import-description">
-          wxflow 正在直接识别本机微信账号目录和数据库文件。当前阶段只做文件发现与只读清点，不读取密钥、不修改微信数据。
+          wxflow 直接发现本机微信数据。结构检查会先复制数据库和 WAL 到本地私有缓存，再只读打开快照；不会写入微信原始目录。
         </p>
         {discoveryError && <p className="error-text">{discoveryError}</p>}
+        <label className="connection-field">
+          <span>临时密钥候选（可选，仅本次内存使用）</span>
+          <input
+            type="password"
+            autoComplete="off"
+            value={keyCandidate}
+            onChange={(event) => setKeyCandidate(event.currentTarget.value)}
+            placeholder="96 位十六进制 key + salt；不填写则仅检查明文 SQLite"
+          />
+        </label>
         {nativeAccounts.length === 0 ? (
           <p className="muted">暂未发现标准位置下的微信数据目录。请确认微信已安装并登录。</p>
         ) : (
@@ -302,6 +351,25 @@ export default function App() {
                   <div className="connection-field" key={db.relativePath}>
                     <span>{db.category}</span>
                     <code>{db.relativePath} · {db.format} · {db.sizeBytes.toLocaleString()} bytes</code>
+                    <button
+                      type="button"
+                      disabled={inspectingDatabase !== null}
+                      onClick={() => void inspectWechatDatabase(account, db)}
+                    >
+                      {inspectingDatabase === `${account.accountPath}::${db.relativePath}` ? "检查中…" : "识别表结构"}
+                    </button>
+                    {schemaErrors[`${account.accountPath}::${db.relativePath}`] && (
+                      <p className="error-text">{schemaErrors[`${account.accountPath}::${db.relativePath}`]}</p>
+                    )}
+                    {schemaReports[`${account.accountPath}::${db.relativePath}`] && (
+                      <div className="schema-report">
+                        <strong>{schemaReports[`${account.accountPath}::${db.relativePath}`].databaseRole}</strong>
+                        <span>{schemaReports[`${account.accountPath}::${db.relativePath}`].tables.length} 张表；未知结构 {schemaReports[`${account.accountPath}::${db.relativePath}`].unknownTableCount} 张</span>
+                        {schemaReports[`${account.accountPath}::${db.relativePath}`].tables.map((table) => (
+                          <small key={table.tableName}>{table.tableName} · {table.role} · {table.confidence}</small>
+                        ))}
+                      </div>
+                    )}
                   </div>
                 ))}
               </div>
@@ -314,7 +382,7 @@ export default function App() {
         <div className="next-icon">01</div>
         <div>
           <h3>连接微信数据源</h3>
-          <p>自研数据引擎第一阶段已开始：本机账号目录发现与数据库清点。下一阶段实现密钥获取、只读解密和表结构识别。</p>
+          <p>自研数据引擎已具备账号发现、数据库快照、SQLCipher 只读打开和结构指纹识别。下一阶段接入平台密钥获取并解析联系人、会话与消息分片。</p>
         </div>
         <span className="coming-soon">待接入</span>
       </section>
