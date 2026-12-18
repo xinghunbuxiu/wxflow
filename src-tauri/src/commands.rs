@@ -898,18 +898,18 @@ pub async fn list_pending_delivery_holds(
     state: State<'_, RuntimeState>,
 ) -> Result<Vec<serde_json::Value>, String> {
     let limit=limit.unwrap_or(50).clamp(1,100);
-    let rows=sqlx::query_as::<_,(String,String,String,String,String,i64,String)>(
-        "SELECT h.item_id,h.reason,h.created_at,c.display_name,i.message_text,i.attempt_count,p.title
+    let rows=sqlx::query_as::<_,(String,String,String,String,String,String,i64,String)>(
+        "SELECT h.item_id,h.resolution,h.reason,h.created_at,c.display_name,i.message_text,i.attempt_count,p.title
          FROM engagement_delivery_hold h
          JOIN engagement_plan_item i ON i.id=h.item_id
          JOIN engagement_plan p ON p.id=i.plan_id
          JOIN contact c ON c.id=i.contact_id
-         WHERE h.resolution='pending'
+         WHERE h.resolution='pending' OR (h.resolution='reconciled_not_sent' AND i.status='failed')
          ORDER BY h.created_at,h.item_id LIMIT ?"
     ).bind(limit).fetch_all(&state.database_pool).await
      .map_err(|e|format!("读取待核对发送结果失败：{e}"))?;
-    Ok(rows.into_iter().map(|(item_id,reason,created_at,recipient,message_text,attempt,plan_title)|serde_json::json!({
-        "itemId":item_id,"reason":reason,"createdAt":created_at,"recipientName":recipient,
+    Ok(rows.into_iter().map(|(item_id,resolution,reason,created_at,recipient,message_text,attempt,plan_title)|serde_json::json!({
+        "itemId":item_id,"resolution":resolution,"reason":reason,"createdAt":created_at,"recipientName":recipient,
         "messageText":message_text,"attemptCount":attempt,"planTitle":plan_title
     })).collect())
 }
