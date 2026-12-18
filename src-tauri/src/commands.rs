@@ -285,6 +285,217 @@ pub fn link_wechat_resources_to_messages(
     })
 }
 
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WeChatResourcePersistenceReport {
+    pub resource_rows: usize,
+    pub matched_messages: usize,
+    pub ambiguous_resources: usize,
+    pub unmatched_resources: usize,
+    pub attachment_candidates: usize,
+    pub attachments_saved: usize,
+    pub shard_errors: Vec<String>,
+}
+
+#[tauri::command]
+pub async fn persist_wechat_message_resources(
+    account_root: String,
+    source_account_id: String,
+    resource_relative_path: String,
+    resource_key_candidate: Option<String>,
+    message_databases: Vec<WeChatMessageDatabaseInput>,
+    app: tauri::AppHandle,
+    state: State<'_, RuntimeState>,
+) -> Result<WeChatResourcePersistenceReport, String> {
+    if source_account_id.trim().is_empty() {
+        return Err("微信来源账号标识不能为空".to_owned());
+    }
+    if message_databases.is_empty() || message_databases.len() > 64 {
+        return Err("请选择 1 到 64 个消息数据库分片".to_owned());
+    }
+    let cache_root = app.path().app_cache_dir()
+        .map_err(|error| format!("无法获取 wxflow 缓存目录: {error}"))?
+        .join("wechat-snapshots");
+    let account_path = std::path::Path::new(&account_root);
+    let resource_db = wxflow_core::wechat_schema::open_database_file(
+        account_path, &resource_relative_path, &cache_root, resource_key_candidate.as_deref(),
+    )?;
+    let resource_schemas = wxflow_core::wechat_db::inspect_schema(resource_db.connection())?;
+    let resource_index = wxflow_core::wechat_resources::read_message_resource_rows(
+        resource_db.connection(), &resource_schemas, 5_000,
+    )?;
+
+    let mut messages = Vec::new();
+    let mut shard_errors = Vec::new();
+    for database in &message_databases {
+        match wxflow_core::wechat_messages::read_messages_from_database_file(
+            account_path, &database.relative_path, &cache_root,
+            database.key_candidate.as_deref(), 5_000,
+        ) {
+            Ok(rows) => messages.extend(rows),
+            Err(error) => shard_errors.push(format!("{}：{error}", database.relative_path)),
+        }
+    }
+    if messages.is_empty() {
+        return Err(format!("没有成功读取消息分片：{}", shard_errors.join("；")));
+    }
+
+    let links = wxflow_core::wechat_message_link::link_resource_messages(
+        &resource_index.resources, &messages,
+    );
+    let media = wxflow_core::wechat_media_index::attribute_media_files(account_path, &resource_index)?;
+    let local_account_id = {
+        let store = wxflow_core::sync::SyncStore::new(state.database_pool.clone());
+        let account = wxflow_core::source::SourceAccount {
+            source_account_id: source_account_id.clone(),
+            display_name: Some(source_account_id.clone()),
+            status: "active".to_owned(),
+        };
+        store.upsert_account("wechat-native", &source_account_id, &account).await
+            .map_err(|error| format!("定位本地微信账号失败: {error}"))?
+    };
+
+    let message_for_identity = |identity: &wxflow_core::wechat_message_link::LinkedMessageIdentity| {
+        let conversation = identity.conversation_username.as_deref()
+            .filter(|value| !value.trim().is_empty())
+            .map(str::to_owned)
+            .unwrap_or_else(|| format!("native-table:{}", identity.conversation_ref));
+        let source_message_id = match (identity.server_id, identity.local_id) {
+            (Some(server), Some(local)) => format!("server:{server}:local:{local}"),
+            (Some(server), None) => format!("server:{server}"),
+            (None, Some(local)) => format!("{}:local:{local}", identity.table_name),
+            (None, None) => return None,
+        };
+        Some((conversation, source_message_id))
+    };
+
+    let resource_status = |resource_message_id: &str| {
+        links.iter().find(|link| link.resource_message_id == resource_message_id)
+    };
+    let mut attachments = Vec::<wxflow_core::sync::NativeMessageResourceAttachment>::new();
+
+    for attribution in &media.resource_matches {
+        let Some(link) = resource_status(&attribution.message_id) else { continue };
+        if link.status != wxflow_core::wechat_message_link::ResourceMessageLinkStatus::Matched { continue; }
+        let Some(identity) = link.message.as_ref() else { continue };
+        let Some((source_conversation_id, source_message_id)) = message_for_identity(identity) else { continue; };
+        for candidate in &attribution.candidates {
+            let kind = match candidate.kind {
+                wxflow_core::wechat_media_index::MediaFileKind::Image => "image",
+                wxflow_core::wechat_media_index::MediaFileKind::Video => "video",
+                wxflow_core::wechat_media_index::MediaFileKind::File => "file",
+            };
+            attachments.push(wxflow_core::sync::NativeMessageResourceAttachment {
+                source_conversation_id: source_conversation_id.clone(),
+                source_message_id: source_message_id.clone(),
+                source_resource_id: format!("resource:{}:{}", attribution.message_id, attribution.identifier),
+                resource_kind: kind.to_owned(),
+                match_status: match attribution.status {
+                    wxflow_core::wechat_media_index::MediaMatchStatus::Matched => "matched",
+                    wxflow_core::wechat_media_index::MediaMatchStatus::Shared => "shared",
+                    wxflow_core::wechat_media_index::MediaMatchStatus::Ambiguous => "ambiguous",
+                    wxflow_core::wechat_media_index::MediaMatchStatus::Missing => "missing",
+                }.to_owned(),
+                relative_path: Some(candidate.relative_path.clone()),
+                resource_identifier: Some(attribution.identifier.clone()),
+                file_size_bytes: Some(candidate.size_bytes),
+                metadata: serde_json::json!({
+                    "resourceMessageId": attribution.message_id,
+                    "chatUsername": attribution.chat_username,
+                    "referencingConversationCount": attribution.referencing_conversation_count,
+                    "fileName": candidate.file_name,
+                    "resourceDatabase": resource_relative_path,
+                }),
+            });
+        }
+    }
+
+    for attribution in &media.file_matches {
+        let Some(resource_message_id) = attribution.message_id.as_deref() else { continue };
+        let Some(link) = resource_status(resource_message_id) else { continue };
+        if link.status != wxflow_core::wechat_message_link::ResourceMessageLinkStatus::Matched { continue; }
+        let Some(identity) = link.message.as_ref() else { continue; };
+        let Some((source_conversation_id, source_message_id)) = message_for_identity(identity) else { continue; };
+        for candidate in &attribution.candidates {
+            attachments.push(wxflow_core::sync::NativeMessageResourceAttachment {
+                source_conversation_id: source_conversation_id.clone(),
+                source_message_id: source_message_id.clone(),
+                source_resource_id: format!("file:{}:{}", resource_message_id, attribution.requested_filename),
+                resource_kind: "file".to_owned(),
+                match_status: match attribution.status {
+                    wxflow_core::wechat_media_index::MediaMatchStatus::Matched => "matched",
+                    wxflow_core::wechat_media_index::MediaMatchStatus::Shared => "shared",
+                    wxflow_core::wechat_media_index::MediaMatchStatus::Ambiguous => "ambiguous",
+                    wxflow_core::wechat_media_index::MediaMatchStatus::Missing => "missing",
+                }.to_owned(),
+                relative_path: Some(candidate.relative_path.clone()),
+                resource_identifier: Some(attribution.requested_filename.clone()),
+                file_size_bytes: Some(candidate.size_bytes),
+                metadata: serde_json::json!({
+                    "resourceMessageId": resource_message_id,
+                    "requestedFilename": attribution.requested_filename,
+                    "chatUsername": attribution.chat_username,
+                    "resourceDatabase": resource_relative_path,
+                }),
+            });
+        }
+    }
+
+    // Voice resource rows have local IDs but no stable media path in this reader.
+    // They are retained as unresolved attachments only when the local message ID
+    // maps uniquely across every supplied message shard.
+    for voice in &resource_index.voice_resources {
+        let Some(local_id) = voice.local_id.as_deref().and_then(|value| value.parse::<i64>().ok()) else { continue };
+        let candidates: Vec<_> = messages.iter().filter(|message| message.local_id == Some(local_id)).collect();
+        if candidates.len() != 1 { continue; }
+        let identity = wxflow_core::wechat_message_link::LinkedMessageIdentity {
+            table_name: candidates[0].table_name.clone(),
+            conversation_ref: candidates[0].conversation_ref.clone(),
+            conversation_username: candidates[0].conversation_username.clone(),
+            local_id: candidates[0].local_id,
+            server_id: candidates[0].server_id,
+            create_time: candidates[0].create_time,
+        };
+        let Some((source_conversation_id, source_message_id)) = message_for_identity(&identity) else { continue; };
+        attachments.push(wxflow_core::sync::NativeMessageResourceAttachment {
+            source_conversation_id,
+            source_message_id,
+            source_resource_id: format!("voice:{}:{}", voice.table_name, voice.local_id.as_deref().unwrap_or("unknown")),
+            resource_kind: "voice".to_owned(),
+            match_status: "unmatched".to_owned(),
+            relative_path: None,
+            resource_identifier: voice.data_index.clone(),
+            file_size_bytes: voice.voice_data_bytes.and_then(|value| u64::try_from(value).ok()),
+            metadata: serde_json::json!({
+                "tableName": voice.table_name,
+                "localId": voice.local_id,
+                "messageId": voice.message_id,
+                "dataIndex": voice.data_index,
+                "createTime": voice.create_time,
+                "duration": voice.duration,
+                "association": "unique_local_id_only",
+                "resourceDatabase": resource_relative_path,
+            }),
+        });
+    }
+
+    let attachment_candidates = attachments.len();
+    let store = wxflow_core::sync::SyncStore::new(state.database_pool.clone());
+    let attachments_saved = store.append_native_message_resource_attachments(
+        &local_account_id, &attachments,
+    ).await.map_err(|error| format!("持久化消息资源关联失败: {error}"))? as usize;
+    Ok(WeChatResourcePersistenceReport {
+        resource_rows: resource_index.resources.len(),
+        matched_messages: links.iter().filter(|link| link.status == wxflow_core::wechat_message_link::ResourceMessageLinkStatus::Matched).count(),
+        ambiguous_resources: links.iter().filter(|link| link.status == wxflow_core::wechat_message_link::ResourceMessageLinkStatus::Ambiguous).count(),
+        unmatched_resources: links.iter().filter(|link| link.status == wxflow_core::wechat_message_link::ResourceMessageLinkStatus::Unmatched).count(),
+        attachment_candidates,
+        attachments_saved,
+        shard_errors,
+    })
+}
+
 #[derive(Debug, Clone, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct WeChatNativeImportInput {
