@@ -493,6 +493,7 @@ fn merge_metadata(existing: Option<Value>, incoming: Option<Value>) -> Option<Va
         }
     }
 
+    let incoming = incoming.filter(|value| !value.is_null());
     match (existing, incoming) {
         (Some(mut existing), Some(incoming)) => {
             merge_values(&mut existing, incoming);
@@ -675,6 +676,60 @@ mod tests {
             "SELECT cursor FROM sync_checkpoint WHERE account_id=? AND scope_type='messages' AND source_scope_id='conversation-1'"
         ).bind(&account_id).fetch_one(&pool).await.unwrap();
         assert_eq!(cursor.as_deref(), Some("cursor-2"));
+    }
+
+    #[tokio::test]
+    async fn message_sender_link_is_enriched_when_contact_arrives_later() {
+        let (pool, store, account_id) = setup().await;
+        let mut first = message("sender-enrichment", "conversation-1", "hello");
+        first.sender_source_contact_id = Some("alice".into());
+        store.persist_message_page(&account_id, "conversation-1", &SourcePage {
+            items: vec![first.clone()], next_cursor: None, has_more: false,
+        }).await.unwrap();
+
+        let before: Option<String> = sqlx::query_scalar(
+            "SELECT sender_contact_id FROM message WHERE source_message_id='sender-enrichment'"
+        ).fetch_one(&pool).await.unwrap();
+        assert!(before.is_none());
+
+        store.upsert_contacts(&account_id, &[SourceContact {
+            source_contact_id: "alice".into(),
+            display_name: "Alice".into(),
+            remark: None,
+            contact_type: "friend".into(),
+        }]).await.unwrap();
+        store.persist_message_page(&account_id, "conversation-1", &SourcePage {
+            items: vec![first], next_cursor: None, has_more: false,
+        }).await.unwrap();
+
+        let linked: Option<String> = sqlx::query_scalar(
+            "SELECT sender_contact_id FROM message WHERE source_message_id='sender-enrichment'"
+        ).fetch_one(&pool).await.unwrap();
+        let contact: String = sqlx::query_scalar(
+            "SELECT id FROM contact WHERE account_id=? AND source_contact_id='alice'"
+        ).bind(&account_id).fetch_one(&pool).await.unwrap();
+        assert_eq!(linked.as_deref(), Some(contact.as_str()));
+    }
+
+    #[tokio::test]
+    async fn replay_does_not_rewrite_a_valid_source_timestamp() {
+        let (pool, store, account_id) = setup().await;
+        let original = message("stable-time", "conversation-1", "hello");
+        store.persist_message_page(&account_id, "conversation-1", &SourcePage {
+            items: vec![original], next_cursor: None, has_more: false,
+        }).await.unwrap();
+
+        let mut replay = message("stable-time", "conversation-1", "hello updated");
+        replay.source_created_at = "2026-12-19T10:00:00+08:00".into();
+        store.persist_message_page(&account_id, "conversation-1", &SourcePage {
+            items: vec![replay], next_cursor: None, has_more: false,
+        }).await.unwrap();
+
+        let row: (String, String) = sqlx::query_as(
+            "SELECT content_text, source_created_at FROM message WHERE source_message_id='stable-time'"
+        ).fetch_one(&pool).await.unwrap();
+        assert_eq!(row.0, "hello updated");
+        assert_eq!(row.1, "2026-12-18T10:00:00+08:00");
     }
 
     #[tokio::test]
