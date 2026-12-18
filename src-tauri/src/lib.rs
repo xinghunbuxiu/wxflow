@@ -1,4 +1,5 @@
 mod commands;
+mod provider_process;
 
 use std::{
     fs,
