@@ -46,6 +46,21 @@ async fn source_instance_migration_preserves_existing_graph_and_foreign_keys() {
         .execute(&pool).await.unwrap();
     sqlx::raw_sql(include_str!("../migrations/0008_customer_event_evidence_excerpt.sql"))
         .execute(&pool).await.unwrap();
+    sqlx::raw_sql(include_str!("../migrations/0012_message_observation_retention.sql"))
+        .execute(&pool).await.unwrap();
+
+    let contact_delete = sqlx::query("DELETE FROM contact WHERE id='contact-old'")
+        .execute(&pool).await;
+    assert!(contact_delete.is_err(), "historical contacts must not be hard-deleted");
+    let retained_sender: Option<String> = sqlx::query_scalar(
+        "SELECT sender_contact_id FROM message WHERE id='message-old'"
+    ).fetch_one(&pool).await.unwrap();
+    assert_eq!(retained_sender.as_deref(), Some("contact-old"));
+    let retained_evidence: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM customer_fact_evidence WHERE fact_id='fact-old' AND message_id='message-old'"
+    ).fetch_one(&pool).await.unwrap();
+    assert_eq!(retained_evidence, 1);
+
 
     let seeded_instances: i64 = sqlx::query_scalar(
         "SELECT COUNT(*) FROM source_instance WHERE source_type = 'wxauto' AND id = 'legacy-default'"
