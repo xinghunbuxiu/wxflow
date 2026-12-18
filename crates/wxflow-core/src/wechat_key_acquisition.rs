@@ -6,7 +6,9 @@
 //! and must return the 32-byte pre-KDF passphrase, not a derived SQLCipher key.
 
 use serde::Serialize;
-use std::{io::Read, process::Command};
+use std::process::Command;
+#[cfg(target_os = "macos")]
+use std::io::Read;
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -128,6 +130,12 @@ pub fn discover_wechat_processes() -> Result<Vec<WeChatProcessInfo>, String> {
             let Ok(pid) = pid_text.trim().parse::<u32>() else {
                 continue;
             };
+            // Filter by the cheap process-list name first; do not call libproc
+            // for every process on the machine.
+            let listed_name = path.rsplit('/').next().unwrap_or(path).trim();
+            if !is_primary_wechat_process(listed_name) {
+                continue;
+            }
             // ps's comm field is not guaranteed to be a full executable path.
             // Resolve the executable through libproc when macOS permits it.
             let executable_path = macos_process_path(pid).unwrap_or_else(|| path.trim().to_owned());
