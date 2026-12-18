@@ -125,7 +125,10 @@ async fn collect_contacts(
     let mut items = Vec::new();
     let mut cursor: Option<String> = None;
     let mut seen = HashSet::new();
+    let mut pages = 0_usize;
     loop {
+        pages += 1;
+        if pages > MAX_PAGES_PER_COLLECTION { return Err(invalid("contact pagination exceeded safety limit")); }
         let page = adapter.list_contacts(account_id, cursor.as_deref(), PAGE_SIZE).await?;
         items.extend(page.items);
         if !page.has_more { break; }
@@ -143,7 +146,10 @@ async fn collect_conversations(
     let mut items = Vec::new();
     let mut cursor: Option<String> = None;
     let mut seen = HashSet::new();
+    let mut pages = 0_usize;
     loop {
+        pages += 1;
+        if pages > MAX_PAGES_PER_COLLECTION { return Err(invalid("conversation pagination exceeded safety limit")); }
         let page = adapter.list_conversations(account_id, cursor.as_deref(), PAGE_SIZE).await?;
         items.extend(page.items);
         if !page.has_more { break; }
@@ -238,6 +244,7 @@ mod tests {
         ).fetch_one(&pool).await.unwrap();
         assert_eq!(counts, (1, 1, 1, 1));
 
+        drop(coordinator);
         drop(pool);
         drop(db);
         let _ = fs::remove_file(path);
