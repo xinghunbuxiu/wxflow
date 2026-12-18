@@ -8,6 +8,7 @@ pub mod provider_instance;
 pub mod provider_runtime;
 pub mod customer;
 pub mod wechat;
+pub mod wechat_db;
 
 use std::path::Path;
 
