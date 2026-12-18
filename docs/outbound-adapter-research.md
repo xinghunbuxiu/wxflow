@@ -79,7 +79,7 @@ This diagnostic is a prerequisite for implementing selectors, not a send feature
 
 ## Accessibility diagnostics hardening
 
-The UI-tree diagnostic now matches top-level windows by the actual WeChat process ID rather than by a loose window-title substring. It reports Windows UI Automation control type, automation ID, class, process ID, runtime ID, focusability, enabled/off-screen state and bounded hierarchy. On macOS it supports both `WeChat` and `Weixin` process names and reports AX roles, subroles, identifiers, enabled and focused state.
+The UI-tree diagnostic now matches top-level windows by the actual WeChat process ID rather than by a loose window-title substring. It reports Windows UI Automation control type, automation ID, class, process ID, runtime ID, focusability, enabled/off-screen state and bounded hierarchy. On macOS it supports both `WeChat` and `Weixin` process names, inspects every matching process (for multi-instance setups), and reports AX roles, subroles, identifiers, enabled and focused state.
 
 Privacy rule: text-bearing UI controls are redacted. macOS static-text labels and unknown-role titles/descriptions are not emitted; Windows Text and ListItem names are not emitted. AXValue, UIA Value, message body and composer contents are never read. The tree is still a local diagnostic and may contain control labels such as button names or window titles, so users should review it before sharing.
 
