@@ -141,6 +141,9 @@ impl CustomerStore {
             return Err(invalid("corrected_value is required when review_state is corrected"));
         }
         let new_value = corrected_value.map(str::trim).filter(|value| !value.is_empty());
+        if new_value.is_some() && review_state != "corrected" {
+            return Err(invalid("corrected_value can only be supplied when review_state is corrected"));
+        }
         let mut tx = self.pool.begin().await?;
         let old: Option<(String, String, String, String)> = sqlx::query_as(
             "SELECT contact_id, fact_value, review_state, lifecycle_state FROM customer_fact WHERE id = ?"
@@ -194,6 +197,12 @@ impl CustomerStore {
         if old_lifecycle != "current" { return Err(invalid("only a current fact can be superseded")); }
         if new_lifecycle != "current" { return Err(invalid("replacement fact must be current")); }
         ensure_individual_customer(&mut tx, &old_contact).await?;
+        let replacement_has_evidence: Option<i64> = sqlx::query_scalar(
+            "SELECT 1 FROM customer_fact_evidence WHERE fact_id=? LIMIT 1"
+        ).bind(new_fact_id).fetch_optional(&mut *tx).await?;
+        if replacement_has_evidence.is_none() {
+            return Err(invalid("replacement fact must have at least one source evidence record"));
+        }
         sqlx::query("UPDATE customer_fact SET lifecycle_state='superseded',superseded_by_fact_id=?,updated_at=CURRENT_TIMESTAMP WHERE id=?")
             .bind(new_fact_id).bind(old_fact_id).execute(&mut *tx).await?;
         sqlx::query(
@@ -437,6 +446,35 @@ mod tests {
             "SELECT COUNT(*) FROM customer_fact_history WHERE fact_id=? AND action='disputed'"
         ).bind(&fact).fetch_one(&db.pool()).await.unwrap();
         assert_eq!(history,1);
+        drop(store); drop(db); let _ = fs::remove_file(path);
+    }
+
+    #[tokio::test]
+    async fn review_fact_rejects_unlabelled_value_corrections() {
+        let (db, store, path) = fixture().await;
+        let fact = store.record_fact("c1", "need", "quotation", "explicit", 0.9, &["m1".into()])
+            .await.unwrap();
+        assert!(store.review_fact(&fact, "confirmed", "current", Some("different value"), None).await.is_err());
+        let value: String = sqlx::query_scalar("SELECT fact_value FROM customer_fact WHERE id=?")
+            .bind(&fact).fetch_one(&db.pool()).await.unwrap();
+        assert_eq!(value, "quotation");
+        drop(store); drop(db); let _ = fs::remove_file(path);
+    }
+
+    #[tokio::test]
+    async fn supersession_requires_replacement_evidence() {
+        let (db, store, path) = fixture().await;
+        let old = store.record_fact("c1", "need", "quotation", "explicit", 0.9, &["m1".into()])
+            .await.unwrap();
+        let replacement = Uuid::new_v4().to_string();
+        sqlx::query(
+            "INSERT INTO customer_fact (id,contact_id,fact_key,fact_value,evidence_kind,confidence,review_state,lifecycle_state,first_observed_at)
+             VALUES (?, 'c1', 'need', 'quotation and delivery', 'inferred', 0.7, 'unreviewed', 'current', CURRENT_TIMESTAMP)"
+        ).bind(&replacement).execute(&db.pool()).await.unwrap();
+        assert!(store.supersede_fact(&old, &replacement, None).await.is_err());
+        let lifecycle: String = sqlx::query_scalar("SELECT lifecycle_state FROM customer_fact WHERE id=?")
+            .bind(&old).fetch_one(&db.pool()).await.unwrap();
+        assert_eq!(lifecycle, "current");
         drop(store); drop(db); let _ = fs::remove_file(path);
     }
 
