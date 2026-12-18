@@ -548,31 +548,87 @@ impl WxflowMcp {
         Ok(serde_json::json!({"id":id,"contactId":args.contact_id,"candidateType":candidate_type,"confidence":args.confidence,"reviewStatus":"pending","evidenceMessageIds":all_evidence.iter().map(|(id,role)|serde_json::json!({"messageId":id,"role":role})).collect::<Vec<_>>(),"confirmedFactCreated":false}).to_string())
     }
 
-    #[tool(description = "Submit 1-30 customer insight candidates in one MCP call. Each item is independently validated and deduplicated; the response reports per-item results. No confirmed facts, events, or tasks are created.")]
+    #[tool(description = "Submit 1-30 customer insight candidates atomically. All items are validated before commit; any invalid item rolls back the entire batch. Exact pending/deferred duplicates are reported without insertion.")]
     async fn propose_customer_insights(&self, Parameters(args): Parameters<ProposeCustomerInsightsArgs>) -> Result<String, rmcp::ErrorData> {
         if args.candidates.is_empty() || args.candidates.len() > 30 {
             return Err(rmcp::ErrorData::invalid_params("provide 1-30 candidates", None));
         }
-        let mut results = Vec::with_capacity(args.candidates.len());
-        let mut created = 0usize;
-        let mut duplicates = 0usize;
-        let mut errors = 0usize;
+        let mut tx=self.pool.begin().await.map_err(db_error)?;
+        let mut results=Vec::with_capacity(args.candidates.len());
+        let mut created=0usize;
+        let mut duplicates=0usize;
         for candidate in args.candidates {
-            let result = self.propose_customer_insight(Parameters(candidate)).await;
-            match result {
-                Ok(value) => {
-                    let payload=serde_json::from_str::<serde_json::Value>(&value).unwrap_or(serde_json::Value::String(value));
-                    let duplicate=payload.get("duplicate").and_then(|v|v.as_bool()).unwrap_or(false);
-                    if duplicate { duplicates+=1; } else { created+=1; }
-                    results.push(serde_json::json!({"status":if duplicate {"duplicate"} else {"created"},"result":payload}));
-                },
-                Err(error) => {
-                    errors+=1;
-                    results.push(serde_json::json!({"status":"error","message":error.message}));
-                },
+            let candidate_type=candidate.candidate_type.trim();
+            let description=candidate.description.trim();
+            if !matches!(candidate_type,"need"|"purchase_intent"|"budget"|"objection"|"commitment"|"followup") {
+                return Err(rmcp::ErrorData::invalid_params("invalid candidate_type; batch rolled back",None));
             }
+            if description.is_empty() || description.chars().count()>2000 {
+                return Err(rmcp::ErrorData::invalid_params("description must contain 1-2000 characters; batch rolled back",None));
+            }
+            if !candidate.confidence.is_finite() || !(0.0..=1.0).contains(&candidate.confidence) {
+                return Err(rmcp::ErrorData::invalid_params("confidence must be between 0 and 1; batch rolled back",None));
+            }
+            let supporting=candidate.evidence_message_ids.iter().map(|id|(id,"supporting")).collect::<Vec<_>>();
+            let contradicting=candidate.contradicting_evidence_message_ids.as_deref().unwrap_or(&[]).iter().map(|id|(id,"contradicting")).collect::<Vec<_>>();
+            let context=candidate.context_evidence_message_ids.as_deref().unwrap_or(&[]).iter().map(|id|(id,"context")).collect::<Vec<_>>();
+            let all_evidence=supporting.into_iter().chain(contradicting).chain(context).collect::<Vec<_>>();
+            if candidate.evidence_message_ids.is_empty() || all_evidence.is_empty() || all_evidence.len()>50 {
+                return Err(rmcp::ErrorData::invalid_params("each candidate requires 1-50 evidence IDs and at least one supporting ID; batch rolled back",None));
+            }
+            let mut unique=std::collections::HashSet::new();
+            if all_evidence.iter().any(|(id,_)|id.trim().is_empty() || !unique.insert(id.trim().to_string())) {
+                return Err(rmcp::ErrorData::invalid_params("evidence IDs must be non-empty and unique across roles; batch rolled back",None));
+            }
+            let contact_id=candidate.contact_id.trim();
+            let account_id:Option<String>=sqlx::query_scalar("SELECT account_id FROM contact WHERE id=?")
+                .bind(contact_id).fetch_optional(&mut *tx).await.map_err(db_error)?;
+            let account_id=account_id.ok_or_else(||rmcp::ErrorData::invalid_params("contact_id was not found; batch rolled back",None))?;
+            let contact_type:String=sqlx::query_scalar("SELECT contact_type FROM contact WHERE id=?")
+                .bind(contact_id).fetch_one(&mut *tx).await.map_err(db_error)?;
+            ensure_individual_contact_type(&contact_type)?;
+            if let Some(conversation_id)=candidate.conversation_id.as_deref() {
+                let valid:Option<i64>=sqlx::query_scalar("SELECT 1 FROM conversation c WHERE c.id=? AND c.account_id=? AND c.conversation_type='direct' AND c.source_conversation_id=(SELECT source_contact_id FROM contact WHERE id=?)")
+                    .bind(conversation_id.trim()).bind(&account_id).bind(contact_id).fetch_optional(&mut *tx).await.map_err(db_error)?;
+                if valid.is_none() { return Err(rmcp::ErrorData::invalid_params("conversation_id must be this contact's direct conversation; batch rolled back",None)); }
+            }
+            if let Some(run_id)=candidate.analysis_run_id.as_deref() {
+                let valid:Option<i64>=sqlx::query_scalar("SELECT 1 FROM analysis_run WHERE id=? AND ((scope_type='contact' AND scope_id=?) OR (scope_type='conversation' AND ? IS NOT NULL AND scope_id=?))")
+                    .bind(run_id.trim()).bind(contact_id).bind(candidate.conversation_id.as_deref()).bind(candidate.conversation_id.as_deref().unwrap_or("")).fetch_optional(&mut *tx).await.map_err(db_error)?;
+                if valid.is_none() { return Err(rmcp::ErrorData::invalid_params("analysis_run_id scope mismatch; batch rolled back",None)); }
+            }
+            for (message_id,_) in &all_evidence {
+                let valid:Option<i64>=sqlx::query_scalar("SELECT 1 FROM message m JOIN conversation c ON c.id=m.conversation_id WHERE m.id=? AND c.account_id=? AND c.conversation_type='direct' AND c.source_conversation_id=(SELECT source_contact_id FROM contact WHERE id=?)")
+                    .bind(message_id.trim()).bind(&account_id).bind(contact_id).fetch_optional(&mut *tx).await.map_err(db_error)?;
+                if valid.is_none() { return Err(rmcp::ErrorData::invalid_params("evidence message does not belong to target contact; batch rolled back",None)); }
+                if let Some(conversation_id)=candidate.conversation_id.as_deref() {
+                    let matches:Option<i64>=sqlx::query_scalar("SELECT 1 FROM message WHERE id=? AND conversation_id=?")
+                        .bind(message_id.trim()).bind(conversation_id.trim()).fetch_optional(&mut *tx).await.map_err(db_error)?;
+                    if matches.is_none() { return Err(rmcp::ErrorData::invalid_params("evidence message is outside supplied conversation; batch rolled back",None)); }
+                }
+            }
+            let duplicate:Option<String>=sqlx::query_scalar("SELECT id FROM customer_insight_candidate WHERE contact_id=? AND candidate_type=? AND lower(trim(description))=lower(trim(?)) AND review_status IN ('pending','deferred') ORDER BY created_at DESC,id LIMIT 1")
+                .bind(contact_id).bind(candidate_type).bind(description).fetch_optional(&mut *tx).await.map_err(db_error)?;
+            if let Some(existing_id)=duplicate {
+                duplicates+=1;
+                results.push(serde_json::json!({"status":"duplicate","id":existing_id,"contactId":contact_id,"candidateType":candidate_type}));
+                continue;
+            }
+            let id:String=sqlx::query_scalar("SELECT lower(hex(randomblob(16)))").fetch_one(&mut *tx).await.map_err(db_error)?;
+            sqlx::query("INSERT INTO customer_insight_candidate (id,contact_id,conversation_id,analysis_run_id,candidate_type,description,confidence) VALUES (?,?,?,?,?,?,?)")
+                .bind(&id).bind(contact_id).bind(candidate.conversation_id.as_deref()).bind(candidate.analysis_run_id.as_deref())
+                .bind(candidate_type).bind(description).bind(candidate.confidence).execute(&mut *tx).await.map_err(db_error)?;
+            for (message_id,role) in &all_evidence {
+                sqlx::query("INSERT INTO customer_insight_candidate_evidence (candidate_id,message_id,message_observation_id,evidence_role,excerpt) VALUES (?,?,(SELECT id FROM message_observation WHERE message_id=? ORDER BY observed_at DESC,id DESC LIMIT 1),?,(SELECT substr(COALESCE(content_text,''),1,240) FROM message WHERE id=?))")
+                    .bind(&id).bind(message_id.trim()).bind(message_id.trim()).bind(role).bind(message_id.trim()).execute(&mut *tx).await.map_err(db_error)?;
+            }
+            sqlx::query("INSERT INTO customer_insight_candidate_history (id,candidate_id,action,new_status,note) VALUES (lower(hex(randomblob(16))),?,'created','pending','Candidate proposed in atomic batch')")
+                .bind(&id).execute(&mut *tx).await.map_err(db_error)?;
+            created+=1;
+            results.push(serde_json::json!({"status":"created","id":id,"contactId":contact_id,"candidateType":candidate_type,"confidence":candidate.confidence,"reviewStatus":"pending","evidenceCount":all_evidence.len()}));
         }
-        serde_json::to_string(&serde_json::json!({"count":results.len(),"created":created,"duplicates":duplicates,"errors":errors,"results":results,"atomic":false})).map_err(json_error)
+        tx.commit().await.map_err(db_error)?;
+        serde_json::to_string(&serde_json::json!({"count":results.len(),"created":created,"duplicates":duplicates,"results":results,"atomic":true})).map_err(json_error)
     }
 
     #[tool(description = "List reviewable customer insight candidates and their pinned source evidence. Accepted candidates remain hypotheses until separately reviewed into customer memory.")]
