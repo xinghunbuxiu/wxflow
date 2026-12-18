@@ -65,6 +65,9 @@ async fn source_instance_migration_preserves_existing_graph_and_foreign_keys() {
 
     sqlx::raw_sql(include_str!("../migrations/0015_message_resource_attachment.sql"))
         .execute(&pool).await.unwrap();
+
+    sqlx::raw_sql(include_str!("../migrations/0016_customer_insight_candidates.sql"))
+        .execute(&pool).await.unwrap();
     sqlx::query("INSERT INTO message_resource_attachment (id, message_id, source_type, source_resource_id, resource_kind, match_status, relative_path, resource_identifier, file_size_bytes, metadata_json) VALUES ('attachment-old', 'message-old', 'wechat-native', 'resource:10:abc', 'image', 'matched', 'msg/attach/a/Img/abc.dat', 'abc', 123, '{\"resourceMessageId\":\"10\"}')")
         .execute(&pool).await.unwrap();
     let attachment_update = sqlx::query("UPDATE message_resource_attachment SET match_status='missing' WHERE id='attachment-old'")
@@ -73,6 +76,19 @@ async fn source_instance_migration_preserves_existing_graph_and_foreign_keys() {
     let attachment_delete = sqlx::query("DELETE FROM message_resource_attachment WHERE id='attachment-old'")
         .execute(&pool).await;
     assert!(attachment_delete.is_err(), "message resource attachments must be retained");
+    sqlx::query("INSERT INTO customer_insight_candidate (id,contact_id,candidate_type,description,confidence) VALUES ('candidate-old','contact-old','purchase_intent','May be evaluating a purchase',0.72)")
+        .execute(&pool).await.unwrap();
+    sqlx::query("INSERT INTO customer_insight_candidate_evidence (candidate_id,message_id,message_observation_id,evidence_role,excerpt) VALUES ('candidate-old','message-old','observation-old','supporting','Need a quote')")
+        .execute(&pool).await.unwrap();
+    sqlx::query("INSERT INTO customer_insight_candidate_history (id,candidate_id,action,new_status,note) VALUES ('candidate-history-old','candidate-old','created','pending','seed')")
+        .execute(&pool).await.unwrap();
+    let candidate_evidence_update=sqlx::query("UPDATE customer_insight_candidate_evidence SET excerpt='rewritten' WHERE candidate_id='candidate-old'").execute(&pool).await;
+    assert!(candidate_evidence_update.is_err(),"candidate evidence must be immutable");
+    let candidate_history_delete=sqlx::query("DELETE FROM customer_insight_candidate_history WHERE candidate_id='candidate-old'").execute(&pool).await;
+    assert!(candidate_history_delete.is_err(),"candidate review history must be retained");
+    let candidate_delete=sqlx::query("DELETE FROM customer_insight_candidate WHERE id='candidate-old'").execute(&pool).await;
+    assert!(candidate_delete.is_err(),"candidate records must be retained");
+
     sqlx::query("INSERT INTO contact_source_observation (id, contact_id, source_type, metadata_json) VALUES ('contact-observation-old', 'contact-old', 'wechat-native', '{\"username\":\"wxid-customer\",\"alias\":\"customer_alias\"}')")
         .execute(&pool).await.unwrap();
     let contact_observation_update = sqlx::query("UPDATE contact_source_observation SET metadata_json='{}' WHERE id='contact-observation-old'")
@@ -147,6 +163,9 @@ async fn source_instance_migration_preserves_existing_graph_and_foreign_keys() {
         ("customer_event_evidence", 0),
         ("conversation_summary", 0),
         ("analysis_run", 0),
+        ("customer_insight_candidate", 1),
+        ("customer_insight_candidate_evidence", 1),
+        ("customer_insight_candidate_history", 1),
     ] {
         let count: i64 = sqlx::query_scalar(&format!("SELECT COUNT(*) FROM {table}"))
             .fetch_one(&pool).await.unwrap();
