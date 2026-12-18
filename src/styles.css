@@ -112,3 +112,38 @@ footer { padding: 32px 0 0; color: #637187; text-align: center; font-size: 11px;
   .connection-field, .token-field { grid-template-columns: 1fr; gap: 8px; }
   .token-field button { justify-self: start; }
 }
+
+
+.import-panel {
+  margin-top: 18px;
+  padding: 24px 28px;
+  border: 1px solid #263448;
+  border-radius: 18px;
+  background: rgba(17, 28, 43, .82);
+}
+.import-description {
+  margin: 16px 0 18px;
+  color: #8190a5;
+  font-size: 12px;
+  line-height: 1.8;
+}
+.import-button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 38px;
+  padding: 0 16px;
+  border: 1px solid #315d5a;
+  border-radius: 9px;
+  color: #91e4cd;
+  background: #173b3b;
+  cursor: pointer;
+  font-size: 12px;
+}
+.import-button input { display: none; }
+.import-button.disabled { opacity: .6; cursor: wait; }
+.import-success { margin: 14px 0 0; color: #8ce2ca; font-size: 12px; line-height: 1.7; }
+.import-panel .error-text { margin: 14px 0 0; }
+@media (max-width: 680px) {
+  .import-panel { padding: 20px; }
+}
