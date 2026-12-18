@@ -19,13 +19,14 @@ impl SyncStore {
     pub async fn upsert_account(
         &self,
         source_type: &str,
+        source_instance_id: &str,
         account: &SourceAccount,
     ) -> Result<String, sqlx::Error> {
         let id = Uuid::new_v4().to_string();
         let row: SqliteRow = sqlx::query(
-            "INSERT INTO source_account (id, source_type, source_account_id, display_name, status)
-             VALUES (?, ?, ?, ?, ?)
-             ON CONFLICT (source_type, source_account_id) DO UPDATE SET
+            "INSERT INTO source_account (id, source_type, source_instance_id, source_account_id, display_name, status)
+             VALUES (?, ?, ?, ?, ?, ?)
+             ON CONFLICT (source_type, source_instance_id, source_account_id) DO UPDATE SET
                display_name = excluded.display_name,
                status = excluded.status,
                updated_at = CURRENT_TIMESTAMP
@@ -33,6 +34,7 @@ impl SyncStore {
         )
         .bind(id)
         .bind(source_type)
+        .bind(source_instance_id)
         .bind(&account.source_account_id)
         .bind(&account.display_name)
         .bind(&account.status)
@@ -240,6 +242,7 @@ mod tests {
         let store = SyncStore::new(pool.clone());
         let account_id = store.upsert_account(
             "test",
+            "instance-one",
             &SourceAccount {
                 source_account_id: "account-1".into(),
                 display_name: Some("Test account".into()),
@@ -297,6 +300,7 @@ mod tests {
         let (pool, store, first_account_id) = setup().await;
         let second_account_id = store.upsert_account(
             "test",
+            "instance-two",
             &SourceAccount {
                 source_account_id: "account-2".into(),
                 display_name: Some("Second account".into()),
