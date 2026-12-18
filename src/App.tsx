@@ -841,7 +841,7 @@ export default function App() {
                         {inspectingDatabase === `${account.accountPath}::${db.relativePath}` ? "读取中…" : "读取前 20 条消息"}
                       </button>
                     )}
-                    {db.relativePath.toLowerCase().endsWith("message_resource.db") && (
+                    {db.category === "resource" && (
                       <button
                         type="button"
                         disabled={inspectingDatabase !== null}
@@ -850,7 +850,7 @@ export default function App() {
                         {inspectingDatabase === `${account.accountPath}::${db.relativePath}` ? "读取中…" : "解析媒体资源索引"}
                       </button>
                     )}
-                    {db.relativePath.toLowerCase().endsWith("message_resource.db") && (
+                    {db.category === "resource" && (
                       <button
                         type="button"
                         disabled={inspectingDatabase !== null || !account.databases.some((item) => item.category === "message")}
@@ -860,7 +860,7 @@ export default function App() {
                       </button>
                     )}
 
-                    {db.relativePath.toLowerCase().endsWith("message_resource.db") && (
+                    {db.category === "resource" && (
                       <button
                         type="button"
                         disabled={inspectingDatabase !== null || !account.databases.some((item) => item.category === "message")}
