@@ -1,6 +1,4 @@
-use std::{collections::{HashMap, HashSet}, io::{Error as IoError, ErrorKind}, sync::Arc};
-
-use tokio::sync::{Mutex, OwnedMutexGuard};
+use std::{collections::HashSet, io::{Error as IoError, ErrorKind}, sync::Arc};
 
 use crate::{
     source::{AdapterResult, SourceAdapter},
@@ -39,28 +37,10 @@ pub struct AccountSyncResult {
 #[derive(Clone)]
 pub struct SyncCoordinator {
     store: SyncStore,
-    account_locks: Arc<Mutex<HashMap<String, Arc<Mutex<()>>>>>,
 }
 
 impl SyncCoordinator {
-    pub fn new(store: SyncStore) -> Self {
-        Self {
-            store,
-            account_locks: Arc::new(Mutex::new(HashMap::new())),
-        }
-    }
-
-    /// Serializes sync runs for one local account across cloned coordinators.
-    /// Different accounts remain independently synchronizable.
-    async fn account_lock(&self, local_account_id: &str) -> OwnedMutexGuard<()> {
-        let lock = {
-            let mut locks = self.account_locks.lock().await;
-            locks.entry(local_account_id.to_owned())
-                .or_insert_with(|| Arc::new(Mutex::new(())))
-                .clone()
-        };
-        lock.lock_owned().await
-    }
+    pub fn new(store: SyncStore) -> Self { Self { store } }
 
     pub async fn sync_source(
         &self,
@@ -115,7 +95,7 @@ impl SyncCoordinator {
                 }
             };
 
-            let _account_guard = self.account_lock(&local_account_id).await;
+            let _account_guard = self.store.account_sync_lock(&local_account_id).await;
             match sync_one_account(adapter.as_ref(), &self.store, &local_account_id, &account, capabilities.supports_incremental_sync).await {
                 Ok((contacts, conversations, messages)) => {
                     self.store.record_account_sync(&local_account_id, true, None).await?;
@@ -316,9 +296,9 @@ mod tests {
         let coordinator = SyncCoordinator::new(SyncStore::new(db.pool()));
         let clone = coordinator.clone();
 
-        let first_guard = coordinator.account_lock("account-one").await;
+        let first_guard = coordinator.store.account_sync_lock("account-one").await;
         let waiter = tokio::spawn(async move {
-            let _guard = clone.account_lock("account-one").await;
+            let _guard = clone.store.account_sync_lock("account-one").await;
             true
         });
         tokio::task::yield_now().await;
@@ -326,6 +306,8 @@ mod tests {
         drop(first_guard);
         assert!(waiter.await.unwrap());
 
+        drop(coordinator);
+        drop(db);
         let _ = fs::remove_file(path);
     }
 
