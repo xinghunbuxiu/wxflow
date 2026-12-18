@@ -28,6 +28,7 @@ impl CustomerStore {
         let account_id: String = sqlx::query_scalar("SELECT account_id FROM contact WHERE id = ?")
             .bind(contact_id).fetch_optional(&mut *tx).await?
             .ok_or_else(|| invalid("contact was not found"))?;
+        ensure_individual_customer(&mut tx, contact_id).await?;
         for message_id in evidence_message_ids {
             let valid: Option<i64> = sqlx::query_scalar(
                 "SELECT 1 FROM message m JOIN conversation c ON c.id = m.conversation_id
@@ -107,16 +108,19 @@ impl CustomerStore {
     pub async fn supersede_fact(&self, old_fact_id: &str, new_fact_id: &str, note: Option<&str>) -> CustomerResult<()> {
         if old_fact_id == new_fact_id { return Err(invalid("a fact cannot supersede itself")); }
         let mut tx = self.pool.begin().await?;
-        let old: Option<(String,String,String,String)> = sqlx::query_as(
-            "SELECT contact_id,fact_value,review_state,lifecycle_state FROM customer_fact WHERE id=?"
+        let old: Option<(String,String,String,String,String)> = sqlx::query_as(
+            "SELECT contact_id,fact_key,fact_value,review_state,lifecycle_state FROM customer_fact WHERE id=?"
         ).bind(old_fact_id).fetch_optional(&mut *tx).await?;
-        let new: Option<(String,String)> = sqlx::query_as(
-            "SELECT contact_id,fact_value FROM customer_fact WHERE id=?"
+        let new: Option<(String,String,String,String)> = sqlx::query_as(
+            "SELECT contact_id,fact_key,fact_value,lifecycle_state FROM customer_fact WHERE id=?"
         ).bind(new_fact_id).fetch_optional(&mut *tx).await?;
-        let (old_contact,old_value,old_review,old_lifecycle)=old.ok_or_else(||invalid("old fact was not found"))?;
-        let (new_contact,new_value)=new.ok_or_else(||invalid("replacement fact was not found"))?;
+        let (old_contact,old_key,old_value,old_review,old_lifecycle)=old.ok_or_else(||invalid("old fact was not found"))?;
+        let (new_contact,new_key,new_value,new_lifecycle)=new.ok_or_else(||invalid("replacement fact was not found"))?;
         if old_contact != new_contact { return Err(invalid("facts must belong to the same contact")); }
+        if old_key != new_key { return Err(invalid("replacement fact must use the same fact key")); }
         if old_lifecycle != "current" { return Err(invalid("only a current fact can be superseded")); }
+        if new_lifecycle != "current" { return Err(invalid("replacement fact must be current")); }
+        ensure_individual_customer(&mut tx, &old_contact).await?;
         sqlx::query("UPDATE customer_fact SET lifecycle_state='superseded',superseded_by_fact_id=?,updated_at=CURRENT_TIMESTAMP WHERE id=?")
             .bind(new_fact_id).bind(old_fact_id).execute(&mut *tx).await?;
         sqlx::query(
@@ -143,6 +147,7 @@ impl CustomerStore {
         let account_id: String = sqlx::query_scalar("SELECT account_id FROM contact WHERE id = ?")
             .bind(contact_id).fetch_optional(&mut *tx).await?
             .ok_or_else(|| invalid("contact was not found"))?;
+        ensure_individual_customer(&mut tx, contact_id).await?;
         for message_id in evidence_message_ids {
             let valid: Option<i64> = sqlx::query_scalar(
                 "SELECT 1 FROM message m JOIN conversation c ON c.id = m.conversation_id
@@ -178,13 +183,19 @@ impl CustomerStore {
         if title.trim().is_empty() || rationale.trim().is_empty() || suggested_action.trim().is_empty() {
             return Err(invalid("task title, rationale and suggested action are required"));
         }
+        let mut tx = self.pool.begin().await?;
         let account_id: String = sqlx::query_scalar("SELECT account_id FROM contact WHERE id = ?")
-            .bind(contact_id).fetch_optional(&self.pool).await?
+            .bind(contact_id).fetch_optional(&mut *tx).await?
             .ok_or_else(|| invalid("contact was not found"))?;
+        ensure_individual_customer(&mut tx, contact_id).await?;
         if let Some(conversation_id) = conversation_id {
-            let valid: Option<i64> = sqlx::query_scalar("SELECT 1 FROM conversation WHERE id = ? AND account_id = ?")
-                .bind(conversation_id).bind(&account_id).fetch_optional(&self.pool).await?;
-            if valid.is_none() { return Err(invalid("related conversation does not belong to the contact's account")); }
+            let valid: Option<i64> = sqlx::query_scalar(
+                "SELECT 1 FROM conversation v JOIN contact c ON c.id = ?
+                 WHERE v.id = ? AND v.account_id = c.account_id
+                   AND v.conversation_type = 'direct'
+                   AND v.source_conversation_id = c.source_contact_id"
+            ).bind(contact_id).bind(conversation_id).fetch_optional(&mut *tx).await?;
+            if valid.is_none() { return Err(invalid("related conversation must be the direct conversation with this contact")); }
         }
         if let Some(event_id) = event_id {
             let valid: Option<i64> = sqlx::query_scalar("SELECT 1 FROM customer_event WHERE id = ? AND contact_id = ?")
@@ -222,8 +233,15 @@ impl CustomerStore {
         let exists: Option<i64> = sqlx::query_scalar("SELECT 1 FROM conversation WHERE id = ?")
             .bind(conversation_id).fetch_optional(&mut *tx).await?;
         if exists.is_none() { return Err(invalid("conversation was not found")); }
-        let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM message WHERE conversation_id = ?")
-            .bind(conversation_id).fetch_one(&mut *tx).await?;
+        let count: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM message
+             WHERE conversation_id = ?
+               AND (? IS NULL OR source_created_at >= ?)
+               AND (? IS NULL OR source_created_at <= ?)"
+        ).bind(conversation_id)
+            .bind(range_start).bind(range_start)
+            .bind(range_end).bind(range_end)
+            .fetch_one(&mut *tx).await?;
         let run_id = Uuid::new_v4().to_string();
         sqlx::query(
             "INSERT INTO analysis_run (id, scope_type, scope_id, analysis_type, status, model_provider, model_name, completed_at)
@@ -241,6 +259,20 @@ impl CustomerStore {
         tx.commit().await?;
         Ok(summary_id)
     }
+}
+
+async fn ensure_individual_customer(
+    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    contact_id: &str,
+) -> CustomerResult<()> {
+    let contact_type: String = sqlx::query_scalar("SELECT contact_type FROM contact WHERE id = ?")
+        .bind(contact_id).fetch_optional(&mut **tx).await?
+        .ok_or_else(|| invalid("contact was not found"))?;
+    let normalized = contact_type.trim().to_ascii_lowercase();
+    if matches!(normalized.as_str(), "group" | "chatroom" | "group_chat" | "official" | "official_account" | "service_account" | "subscription_account") {
+        return Err(invalid("group chats and official accounts cannot be managed as individual customers"));
+    }
+    Ok(())
 }
 
 fn validate_unique_ids(ids: &[String]) -> CustomerResult<()> {
