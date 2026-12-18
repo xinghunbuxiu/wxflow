@@ -1,6 +1,7 @@
--- no-transaction
--- Preserve all existing local IDs and child-table foreign keys while replacing
--- the legacy (source_type, source_account_id) uniqueness constraint.
+-- SQLx 0.8.6 wraps SQLite migrations in a transaction and does not honor
+-- -- no-transaction for SQLite. Temporarily close that transaction so SQLite
+-- can change foreign_keys, then reopen one for SQLx's migration bookkeeping.
+COMMIT;
 PRAGMA foreign_keys = OFF;
 BEGIN IMMEDIATE;
 
@@ -35,3 +36,4 @@ CREATE INDEX idx_source_account_instance
 
 COMMIT;
 PRAGMA foreign_keys = ON;
+BEGIN;
