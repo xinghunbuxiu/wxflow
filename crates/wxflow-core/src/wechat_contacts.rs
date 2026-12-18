@@ -126,7 +126,6 @@ pub fn read_contact_rows(
                 match value {
                     Ok(value) => parsed.push(value),
                     Err(()) => { oversized = true; parsed.push(None); }
-                    Err(error) => return Err(format!("读取联系人字段失败: {error}")),
                 }
             }
             if oversized { result.skipped_oversized_fields += 1; }
