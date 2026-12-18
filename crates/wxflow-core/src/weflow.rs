@@ -53,7 +53,10 @@ impl WeFlowHttpAdapter {
         if instance_id.trim().is_empty() || account_id.trim().is_empty() {
             return Err("WeFlow instance ID and account ID are required".into());
         }
-        url.set_path(url.path().trim_end_matches('/'));
+        if !url.path().is_empty() && url.path() != "/" {
+            return Err("WeFlow API URL must point to the server root".into());
+        }
+        url.set_path("");
         let client = Client::builder()
             .connect_timeout(std::time::Duration::from_secs(5))
             .timeout(std::time::Duration::from_secs(45))

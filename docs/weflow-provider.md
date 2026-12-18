@@ -8,7 +8,7 @@ wxflow can read a locally running WeFlow CLI HTTP API through the native Rust ad
 2. Configure one WeFlow profile for one WeChat account and verify it with the WeFlow database test command.
 3. Start its command API on loopback only, for example:
 
-   `weflow serve --api-only --host 127.0.0.1 --port 18108 --api-token <local-token>`
+   `weflow serve --api-only --no-browser --host 127.0.0.1 --port 18108 --api-token <local-token>`
 
 4. Configure wxflow with the matching loopback endpoint, API token, provider instance ID and wxid.
 5. Run a sync. Contacts and sessions are read as snapshots; message history is paginated and subsequent syncs use the opaque WeFlow message cursor.
