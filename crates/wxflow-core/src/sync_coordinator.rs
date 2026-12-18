@@ -421,6 +421,17 @@ mod tests {
 
         let coordinator = SyncCoordinator::new(SyncStore::new(db.pool()));
         let first = coordinator.sync_source(&registry, "wx_export", "test-import-instance").await.unwrap();
+        let local_account_id = first.account_results[0].local_account_id.as_deref().unwrap();
+        coordinator.store.record_checkpoint_error(
+            local_account_id, "contacts", "__account__", "stale contact error"
+        ).await.unwrap();
+        coordinator.store.record_checkpoint_error(
+            local_account_id, "conversations", "__account__", "stale conversation error"
+        ).await.unwrap();
+        coordinator.store.record_checkpoint_error(
+            local_account_id, "messages", "chat-alice", "stale message error"
+        ).await.unwrap();
+
         let second = coordinator.sync_source(&registry, "wx_export", "test-import-instance").await.unwrap();
 
         assert_eq!(first.accounts_seen, 1);
@@ -431,6 +442,11 @@ mod tests {
         assert_eq!(first.conversations_seen, 1);
         assert_eq!(first.messages_seen, 1);
         assert_eq!(second.messages_seen, 1);
+
+        let remaining_errors: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM sync_checkpoint WHERE account_id=? AND last_error IS NOT NULL"
+        ).bind(local_account_id).fetch_one(&db.pool()).await.unwrap();
+        assert_eq!(remaining_errors, 0, "successful retry must clear recovered scope errors");
 
         let pool = db.pool();
         let counts: (i64, i64, i64, i64) = sqlx::query_as(
