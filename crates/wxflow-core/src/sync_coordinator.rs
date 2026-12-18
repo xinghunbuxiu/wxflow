@@ -1,0 +1,254 @@
+use std::{collections::HashSet, io::{Error as IoError, ErrorKind}, sync::Arc};
+
+use crate::{
+    source::{AdapterResult, SourceAdapter},
+    source_registry::{RegistryError, SourceRegistry},
+    sync::SyncStore,
+};
+
+const PAGE_SIZE: u32 = 200;
+const MAX_PAGES_PER_COLLECTION: usize = 100_000;
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SyncReport {
+    pub source_type: String,
+    pub accounts_seen: u64,
+    pub contacts_seen: u64,
+    pub conversations_seen: u64,
+    pub messages_seen: u64,
+}
+
+/// Coordinates provider reads and local persistence. It never performs source
+/// UI automation itself; providers own that boundary and SyncStore owns writes.
+#[derive(Clone)]
+pub struct SyncCoordinator {
+    store: SyncStore,
+}
+
+impl SyncCoordinator {
+    pub fn new(store: SyncStore) -> Self { Self { store } }
+
+    pub async fn sync_source(
+        &self,
+        registry: &SourceRegistry,
+        source_type: &str,
+    ) -> AdapterResult<SyncReport> {
+        let adapter = registry.get_for_current_platform(source_type)
+            .map_err(registry_error)?;
+        self.sync_adapter(adapter).await
+    }
+
+    pub async fn sync_adapter(
+        &self,
+        adapter: Arc<dyn SourceAdapter>,
+    ) -> AdapterResult<SyncReport> {
+        let capabilities = adapter.capabilities();
+        if !capabilities.supports_accounts
+            || !capabilities.supports_contacts
+            || !capabilities.supports_conversations
+            || !capabilities.supports_messages
+        {
+            return Err(invalid(format!(
+                "source '{}' does not provide all required account/contact/conversation/message capabilities",
+                adapter.source_type()
+            )));
+        }
+
+        let mut report = SyncReport {
+            source_type: adapter.source_type().to_owned(),
+            ..SyncReport::default()
+        };
+
+        let accounts = adapter.list_accounts().await?;
+        report.accounts_seen = accounts.len() as u64;
+
+        for account in accounts {
+            let local_account_id = self.store
+                .upsert_account(adapter.source_type(), &account).await?;
+
+            let contacts = collect_pages(|cursor| {
+                adapter.list_contacts(&account.source_account_id, cursor, PAGE_SIZE)
+            }).await?;
+            self.store.upsert_contacts(&local_account_id, &contacts).await?;
+            report.contacts_seen += contacts.len() as u64;
+
+            let conversations = collect_pages(|cursor| {
+                adapter.list_conversations(&account.source_account_id, cursor, PAGE_SIZE)
+            }).await?;
+            self.store.upsert_conversations(&local_account_id, &conversations).await?;
+            report.conversations_seen += conversations.len() as u64;
+
+            for conversation in conversations {
+                let mut cursor: Option<String> = None;
+                let mut seen_cursors = HashSet::new();
+                let mut page_count = 0_usize;
+
+                loop {
+                    page_count += 1;
+                    if page_count > MAX_PAGES_PER_COLLECTION {
+                        return Err(invalid("message pagination exceeded safety limit"));
+                    }
+                    let page = adapter.list_messages(
+                        &account.source_account_id,
+                        &conversation.source_conversation_id,
+                        cursor.as_deref(),
+                        PAGE_SIZE,
+                    ).await?;
+
+                    report.messages_seen += page.items.len() as u64;
+                    let has_more = page.has_more;
+                    let next_cursor = page.next_cursor.clone();
+                    if has_more {
+                        let next = next_cursor.as_deref()
+                            .ok_or_else(|| invalid("provider returned has_more=true without next_cursor"))?;
+                        if !seen_cursors.insert(next.to_owned()) {
+                            return Err(invalid("provider repeated a message pagination cursor"));
+                        }
+                    }
+
+                    self.store.persist_message_page(
+                        &local_account_id,
+                        &conversation.source_conversation_id,
+                        &page,
+                    ).await?;
+
+                    if !has_more { break; }
+                    cursor = next_cursor;
+                }
+            }
+        }
+
+        Ok(report)
+    }
+}
+
+/// Fetches a complete paged collection while guarding against broken providers
+/// that repeat cursors or claim more data without returning a continuation.
+async fn collect_pages<T, F, Fut>(mut fetch: F) -> AdapterResult<Vec<T>>
+where
+    F: FnMut(Option<&str>) -> Fut,
+    Fut: std::future::Future<Output = AdapterResult<crate::source::SourcePage<T>>>,
+{
+    let mut items = Vec::new();
+    let mut cursor: Option<String> = None;
+    let mut seen_cursors = HashSet::new();
+    let mut pages = 0_usize;
+
+    loop {
+        pages += 1;
+        if pages > MAX_PAGES_PER_COLLECTION {
+            return Err(invalid("provider pagination exceeded safety limit"));
+        }
+        let page = fetch(cursor.as_deref()).await?;
+        let has_more = page.has_more;
+        let next_cursor = page.next_cursor;
+        items.extend(page.items);
+
+        if !has_more { break; }
+        let next = next_cursor.as_deref()
+            .ok_or_else(|| invalid("provider returned has_more=true without next_cursor"))?;
+        if !seen_cursors.insert(next.to_owned()) {
+            return Err(invalid("provider repeated a pagination cursor"));
+        }
+        cursor = next_cursor;
+    }
+    Ok(items)
+}
+
+fn registry_error(error: RegistryError) -> Box<dyn std::error::Error + Send + Sync> {
+    Box::new(error)
+}
+
+fn invalid(message: impl Into<String>) -> Box<dyn std::error::Error + Send + Sync> {
+    Box::new(IoError::new(ErrorKind::InvalidData, message.into()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        import_bundle::{ImportAccount, ImportBundleAdapter, ImportBundleV1, ImportContact,
+            ImportConversation, ImportMessage},
+        source::{MessageDirection, SourcePlatform},
+        sync::SyncStore,
+        LocalDatabase,
+    };
+    use serde_json::json;
+    use std::{fs, sync::Arc};
+    use uuid::Uuid;
+
+    fn test_bundle() -> ImportBundleV1 {
+        ImportBundleV1 {
+            schema_version: 1,
+            source_type: "wx_export".into(),
+            exported_at: "2026-12-18T12:00:00+08:00".into(),
+            accounts: vec![ImportAccount {
+                source_account_id: "self".into(),
+                display_name: Some("My WeChat".into()),
+                status: "imported".into(),
+                contacts: vec![ImportContact {
+                    source_contact_id: "alice".into(),
+                    display_name: "Alice".into(),
+                    remark: Some("Customer".into()),
+                    contact_type: "friend".into(),
+                }],
+                conversations: vec![ImportConversation {
+                    source_conversation_id: "chat-alice".into(),
+                    conversation_type: "direct".into(),
+                    title: Some("Alice".into()),
+                    last_message_at: Some("2026-12-18T11:00:00+08:00".into()),
+                    messages: vec![ImportMessage {
+                        source_message_id: "m-1".into(),
+                        sender_source_contact_id: Some("alice".into()),
+                        direction: MessageDirection::Incoming,
+                        message_type: "text".into(),
+                        content_text: Some("Need a quotation".into()),
+                        source_created_at: "2026-12-18T11:00:00+08:00".into(),
+                        raw_metadata: Some(json!({"origin":"test"})),
+                    }],
+                }],
+            }],
+        }
+    }
+
+    #[tokio::test]
+    async fn coordinator_imports_bundle_idempotently_into_local_store() {
+        let path = std::env::temp_dir().join(format!("wxflow-sync-{}.sqlite", Uuid::new_v4()));
+        let db = LocalDatabase::connect(&path).await.unwrap();
+        let adapter = Arc::new(ImportBundleAdapter::new(test_bundle()).unwrap());
+        let mut registry = SourceRegistry::new();
+        registry.register(adapter).unwrap();
+
+        let coordinator = SyncCoordinator::new(SyncStore::new(db.pool()));
+        let first = coordinator.sync_source(&registry, "import_bundle").await.unwrap();
+        let second = coordinator.sync_source(&registry, "import_bundle").await.unwrap();
+
+        assert_eq!(first.accounts_seen, 1);
+        assert_eq!(first.contacts_seen, 1);
+        assert_eq!(first.conversations_seen, 1);
+        assert_eq!(first.messages_seen, 1);
+        assert_eq!(second.messages_seen, 1);
+
+        let pool = db.pool();
+        let counts: (i64, i64, i64, i64) = sqlx::query_as(
+            "SELECT
+                (SELECT COUNT(*) FROM source_account),
+                (SELECT COUNT(*) FROM contact),
+                (SELECT COUNT(*) FROM conversation),
+                (SELECT COUNT(*) FROM message)"
+        ).fetch_one(&pool).await.unwrap();
+        assert_eq!(counts, (1, 1, 1, 1));
+
+        drop(pool);
+        drop(db);
+        let _ = fs::remove_file(path);
+    }
+
+    #[test]
+    fn import_provider_is_platform_neutral_and_non_live() {
+        let caps = ImportBundleAdapter::declared_capabilities();
+        assert_eq!(caps.supported_platforms, vec![SourcePlatform::Any]);
+        assert!(!caps.supports_incremental_sync);
+        assert!(!caps.supports_live_events);
+    }
+}
