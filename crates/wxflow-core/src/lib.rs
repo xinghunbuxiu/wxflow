@@ -4,6 +4,7 @@ pub mod import_bundle;
 pub mod sync_coordinator;
 pub mod sync;
 pub mod status;
+pub mod provider_instance;
 
 use std::path::Path;
 
