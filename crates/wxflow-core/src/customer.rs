@@ -134,8 +134,8 @@ impl CustomerStore {
         if !matches!(review_state, "unreviewed" | "confirmed" | "corrected" | "rejected") {
             return Err(invalid("invalid review state"));
         }
-        if !matches!(lifecycle_state, "current" | "superseded" | "disputed" | "withdrawn") {
-            return Err(invalid("invalid lifecycle state"));
+        if !matches!(lifecycle_state, "current" | "disputed" | "withdrawn") {
+            return Err(invalid("lifecycle state must be current, disputed or withdrawn; use supersede_fact to supersede a fact"));
         }
         if review_state == "corrected" && corrected_value.map(str::trim).unwrap_or_default().is_empty() {
             return Err(invalid("corrected_value is required when review_state is corrected"));
@@ -148,9 +148,11 @@ impl CustomerStore {
         let (contact_id, old_value, old_review, old_lifecycle) =
             old.ok_or_else(|| invalid("fact was not found"))?;
         ensure_individual_customer(&mut tx, &contact_id).await?;
+        if old_lifecycle == "superseded" {
+            return Err(invalid("a superseded fact is immutable; create a new fact and use supersede_fact"));
+        }
         let value_after = new_value.unwrap_or(&old_value);
         let action = match lifecycle_state {
-            "superseded" => "superseded",
             "disputed" => "disputed",
             "withdrawn" => "withdrawn",
             _ if review_state == "corrected" => "corrected",
