@@ -63,6 +63,20 @@ type WeChatAccountDiscovery = {
   databases: WeChatDatabaseFile[];
 };
 
+type NativeImportResult = {
+  report: {
+    localAccountId: string;
+    sourceMessagesRead: number;
+    sourceMessagesImported: number;
+    contactsImported: number;
+    conversationsImported: number;
+    messagesWithoutStableId: number;
+    messagesWithoutTimestamp: number;
+    duplicateMessagesSkipped: number;
+  };
+  shardErrors: string[];
+};
+
 type WeChatMediaAccountMetadata = {
   accountDirectory: string;
   accountNameCandidates: Array<{ value: string; derivation: string }>;
@@ -217,6 +231,10 @@ export default function App() {
   const [messageErrors, setMessageErrors] = useState<Record<string, string>>({});
   const [resourcePreviews, setResourcePreviews] = useState<Record<string, NativeMessageResourceRead>>({});
   const [resourceErrors, setResourceErrors] = useState<Record<string, string>>({});
+  const [nativeImporting, setNativeImporting] = useState<string | null>(null);
+  const [nativeImportErrors, setNativeImportErrors] = useState<Record<string, string>>({});
+  const [nativeImportReports, setNativeImportReports] = useState<Record<string, NativeImportResult>>({});
+
 
   useEffect(() => {
     Promise.all([
@@ -369,6 +387,38 @@ export default function App() {
       }));
     } finally {
       setInspectingDatabase(null);
+    }
+  };
+
+  const importNativeWechatAccount = async (account: WeChatAccountDiscovery) => {
+    const key = account.accountPath;
+    const messageDatabases = account.databases.filter((database) => database.category === "message");
+    if (messageDatabases.length === 0) {
+      setNativeImportErrors((current) => ({ ...current, [key]: "没有发现消息数据库分片。" }));
+      return;
+    }
+    setNativeImporting(key);
+    setNativeImportErrors((current) => ({ ...current, [key]: "" }));
+    try {
+      const result = await invoke<NativeImportResult>("import_native_wechat_messages", {
+        accountRoot: account.accountPath,
+        sourceAccountId: account.accountId,
+        displayName: account.accountId,
+        messageDatabases: messageDatabases.map((database) => ({
+          relativePath: database.relativePath,
+          keyCandidate: databaseKeyCandidates[`${account.accountPath}::${database.relativePath}`]?.trim() || null,
+        })),
+        perTableLimit: 5000,
+      });
+      setNativeImportReports((current) => ({ ...current, [key]: result }));
+      setAccounts(await invoke<AccountSummary[]>("list_accounts"));
+    } catch (reason) {
+      setNativeImportErrors((current) => ({
+        ...current,
+        [key]: reason instanceof Error ? reason.message : String(reason),
+      }));
+    } finally {
+      setNativeImporting(null);
     }
   };
 
@@ -591,6 +641,31 @@ export default function App() {
                   <strong>{account.accountId}</strong>
                   <span>{account.databases.length} 个数据库文件</span>
                   <small>{account.dbStoragePath}</small>
+                  <button
+                    type="button"
+                    disabled={nativeImporting !== null}
+                    onClick={() => void importNativeWechatAccount(account)}
+                  >
+                    {nativeImporting === account.accountPath ? "正在导入消息…" : "导入消息到客户库"}
+                  </button>
+                  {nativeImportErrors[account.accountPath] && <small className="error-text">{nativeImportErrors[account.accountPath]}</small>}
+                  {nativeImportReports[account.accountPath] && (
+                    <div className="schema-report">
+                      <strong>本地客户库导入完成</strong>
+                      <small>
+                        读取 {nativeImportReports[account.accountPath].report.sourceMessagesRead} 条；
+                        写入 {nativeImportReports[account.accountPath].report.sourceMessagesImported} 条消息；
+                        {nativeImportReports[account.accountPath].report.contactsImported} 个联系人映射；
+                        {nativeImportReports[account.accountPath].report.conversationsImported} 个会话映射
+                      </small>
+                      <small>
+                        跳过：无稳定 ID {nativeImportReports[account.accountPath].report.messagesWithoutStableId} 条；
+                        无时间戳 {nativeImportReports[account.accountPath].report.messagesWithoutTimestamp} 条；
+                        跨分片重复 {nativeImportReports[account.accountPath].report.duplicateMessagesSkipped} 条
+                      </small>
+                      {nativeImportReports[account.accountPath].shardErrors.map((failure) => <small className="error-text" key={failure}>分片未导入：{failure}</small>)}
+                    </div>
+                  )}
                   <button type="button" onClick={() => void inspectMediaAccountMetadata(account)}>发现图片解码参数</button>
                   {mediaMetadataErrors[account.accountPath] && <small className="error-text">{mediaMetadataErrors[account.accountPath]}</small>}
                   {mediaAccountMetadata[account.accountPath] && (
