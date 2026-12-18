@@ -710,9 +710,9 @@ impl WxflowMcp {
         let mut added=0usize;
         let mut duplicates=0usize;
         for message_id in &args.message_ids {
-            let existing_roles:Option<(String,String)>=sqlx::query_as("SELECT MIN(evidence_role),MAX(evidence_role) FROM customer_insight_candidate_evidence WHERE candidate_id=? AND message_id=?")
-                .bind(args.candidate_id.trim()).bind(message_id.trim()).fetch_optional(&mut *tx).await.map_err(db_error)?;
-            if let Some((min_role,max_role))=existing_roles {
+            let existing_roles:(Option<String>,Option<String>)=sqlx::query_as("SELECT MIN(evidence_role),MAX(evidence_role) FROM customer_insight_candidate_evidence WHERE candidate_id=? AND message_id=?")
+                .bind(args.candidate_id.trim()).bind(message_id.trim()).fetch_one(&mut *tx).await.map_err(db_error)?;
+            if let (Some(min_role),Some(max_role))=existing_roles {
                 if min_role!=max_role || min_role!=role {
                     return Err(rmcp::ErrorData::invalid_params("message already exists on this candidate with a different or conflicting evidence role; evidence roles are immutable",None));
                 }
