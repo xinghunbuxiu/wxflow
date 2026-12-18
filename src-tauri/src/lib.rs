@@ -1,6 +1,7 @@
 mod commands;
 mod automation_readiness;
 mod wechat_accessibility;
+mod wechat_process_lock;
 
 use std::{
     fs,
@@ -19,6 +20,7 @@ pub struct RuntimeState {
     sync_store: wxflow_core::sync::SyncStore,
     database_pool: sqlx::SqlitePool,
     outbound_transports: wxflow_core::outbound::OutboundTransportRegistry,
+    wechat_process_locks: wechat_process_lock::WeChatProcessLockRegistry,
 }
 
 impl RuntimeState {
@@ -119,6 +121,7 @@ pub fn run() {
                 sync_store: wxflow_core::sync::SyncStore::new(database.pool()),
                 database_pool: database.pool(),
                 outbound_transports: wxflow_core::outbound::OutboundTransportRegistry::new(),
+                wechat_process_locks: wechat_process_lock::WeChatProcessLockRegistry::new(),
             });
 
             Ok(())
