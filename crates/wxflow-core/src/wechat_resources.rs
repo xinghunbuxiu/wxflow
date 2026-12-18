@@ -433,6 +433,24 @@ mod tests {
         assert_eq!(report.details[0].filename.as_deref(), Some("clip.mp4"));
     }
 
+
+    #[test]
+    fn handles_resource_info_schema_without_optional_identity_columns() {
+        let db = Connection::open_in_memory().unwrap();
+        let packed = pb_bytes(2, &pb_bytes(1, b"0123456789abcdef0123456789abcdef"));
+        db.execute_batch("CREATE TABLE MessageResourceInfo(message_id INTEGER, packed_info BLOB);").unwrap();
+        db.execute("INSERT INTO MessageResourceInfo VALUES(77, ?1)", [&packed]).unwrap();
+        let report = read_message_resource_rows(
+            &db,
+            &[schema("MessageResourceInfo", &["message_id", "packed_info"])],
+            10,
+        ).unwrap();
+        assert_eq!(report.resources.len(), 1);
+        assert_eq!(report.resources[0].message_id, "77");
+        assert_eq!(report.resources[0].resource_md5.as_deref(), Some("0123456789abcdef0123456789abcdef"));
+        assert_eq!(report.resources[0].chat_id, None);
+    }
+
     #[test]
     fn rejects_unbounded_row_limits_and_malformed_protobuf() {
         let db = Connection::open_in_memory().unwrap();
