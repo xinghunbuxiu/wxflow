@@ -1,4 +1,10 @@
-use std::{net::SocketAddr, sync::Arc};
+us
+#[derive(Debug, schemars::JsonSchema, serde::Deserialize)]
+struct ProposeCustomerInsightsArgs {
+    /// 1-30 candidate hypotheses to persist for this contact.
+    candidates: Vec<ProposeCustomerInsightArgs>,
+}
+e std::{net::SocketAddr, sync::Arc};
 
 use axum::{
     extract::State,
@@ -531,6 +537,22 @@ impl WxflowMcp {
             .bind(&id).execute(&mut *tx).await.map_err(db_error)?;
         tx.commit().await.map_err(db_error)?;
         Ok(serde_json::json!({"id":id,"contactId":args.contact_id,"candidateType":candidate_type,"confidence":args.confidence,"reviewStatus":"pending","evidenceMessageIds":all_evidence.iter().map(|(id,role)|serde_json::json!({"messageId":id,"role":role})).collect::<Vec<_>>(),"confirmedFactCreated":false}).to_string())
+    }
+
+    #[tool(description = "Submit 1-30 customer insight candidates in one MCP call. Each item is independently validated and deduplicated; the response reports per-item results. No confirmed facts, events, or tasks are created.")]
+    async fn propose_customer_insights(&self, Parameters(args): Parameters<ProposeCustomerInsightsArgs>) -> Result<String, rmcp::ErrorData> {
+        if args.candidates.is_empty() || args.candidates.len() > 30 {
+            return Err(rmcp::ErrorData::invalid_params("provide 1-30 candidates", None));
+        }
+        let mut results = Vec::with_capacity(args.candidates.len());
+        for candidate in args.candidates {
+            let result = self.propose_customer_insight(Parameters(candidate)).await;
+            match result {
+                Ok(value) => results.push(serde_json::json!({"status":"saved","result":serde_json::from_str::<serde_json::Value>(&value).unwrap_or(serde_json::Value::String(value))})),
+                Err(error) => results.push(serde_json::json!({"status":"error","message":error.message})),
+            }
+        }
+        serde_json::to_string(&serde_json::json!({"count":results.len(),"results":results,"atomic":false})).map_err(json_error)
     }
 
     #[tool(description = "List reviewable customer insight candidates and their pinned source evidence. Accepted candidates remain hypotheses until separately reviewed into customer memory.")]
