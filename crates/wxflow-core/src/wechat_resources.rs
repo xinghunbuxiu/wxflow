@@ -249,14 +249,12 @@ pub fn read_message_resource_rows(
             let mut statement = connection.prepare(&sql).map_err(|e| format!("准备消息资源索引查询失败: {e}"))?;
             let rows = statement.query_map([row_limit as i64], |row| {
                 let message_id = value_as_string(row.get_ref(0)?).unwrap_or_default();
+                // SELECT keeps NULL placeholders, so column positions are stable
+                // even when a particular client build omits an optional column.
                 let chat_id = read_optional_string(row, chat_id_col.map(|_| 1))?;
-                let local_id = read_optional_string(row, local_id_col.map(|_| if chat_id_col.is_some() { 2 } else { 1 }))?;
-                let server_id = read_optional_string(row, server_id_col.map(|_| {
-                    1 + usize::from(chat_id_col.is_some()) + usize::from(local_id_col.is_some())
-                }))?;
-                let packed_index = 1 + usize::from(chat_id_col.is_some())
-                    + usize::from(local_id_col.is_some()) + usize::from(server_id_col.is_some());
-                let packed = read_bounded_blob(row.get_ref(packed_index)?);
+                let local_id = read_optional_string(row, local_id_col.map(|_| 2))?;
+                let server_id = read_optional_string(row, server_id_col.map(|_| 3))?;
+                let packed = read_bounded_blob(row.get_ref(4)?);
                 Ok((message_id, chat_id, local_id, server_id, packed))
             }).map_err(|e| format!("查询消息资源索引失败: {e}"))?;
 
