@@ -74,6 +74,7 @@ The repository now contains:
 - a local MCP Streamable HTTP service with a per-install bearer token;
 - Multi-account SQLite isolation: provider account identity, independent sync state/errors, and account-scoped contacts, conversations, messages, and checkpoints;
 - a platform-neutral JSON Bundle v1 import path, sync coordinator, and desktop import panel;
+- a read-only WeFlow CLI HTTP adapter for macOS Apple Silicon/Intel and Windows x64, including opaque incremental message cursors;
 - customer memory core for evidence-bound facts, audited corrections/supersession, dated events, versioned summaries, and follow-up task lifecycle;
 - MCP tools for customer context, fact review/history, event tracking, summaries, and follow-up task management;
 - read-only MCP tools for local accounts, contacts, conversations, messages, and message search, with explicit account identity and optional account filtering;
