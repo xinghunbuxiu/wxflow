@@ -242,6 +242,10 @@ impl CustomerStore {
         sqlx::query("INSERT INTO customer_event (id, contact_id, event_type, description, occurred_at) VALUES (?, ?, ?, ?, ?)")
             .bind(&id).bind(contact_id).bind(event_type.trim()).bind(description.trim()).bind(occurred_at.trim())
             .execute(&mut *tx).await?;
+        sqlx::query(
+            "INSERT INTO customer_event_history (id,event_id,action,new_status,note)
+             VALUES (?,?,'created','open','Event created')"
+        ).bind(Uuid::new_v4().to_string()).bind(&id).execute(&mut *tx).await?;
         for message_id in evidence_message_ids {
             let source_text: String = sqlx::query_scalar(
                 "SELECT COALESCE(content_text, '') FROM message WHERE id = ?"
@@ -259,13 +263,22 @@ impl CustomerStore {
     pub async fn update_event_status(&self, event_id: &str, status: &str) -> CustomerResult<()> {
         if !matches!(status, "open" | "resolved" | "cancelled") { return Err(invalid("invalid customer event status")); }
         let mut tx = self.pool.begin().await?;
-        let contact_id: Option<String> = sqlx::query_scalar(
-            "SELECT contact_id FROM customer_event WHERE id = ?"
+        let old: Option<(String,String)> = sqlx::query_as(
+            "SELECT contact_id,status FROM customer_event WHERE id = ?"
         ).bind(event_id.trim()).fetch_optional(&mut *tx).await?;
-        let contact_id = contact_id.ok_or_else(|| invalid("customer event was not found"))?;
+        let (contact_id,old_status) = old.ok_or_else(|| invalid("customer event was not found"))?;
         ensure_individual_customer(&mut tx, &contact_id).await?;
-        sqlx::query("UPDATE customer_event SET status=?,updated_at=CURRENT_TIMESTAMP WHERE id=?")
-            .bind(status).bind(event_id.trim()).execute(&mut *tx).await?;
+        if old_status != status {
+            sqlx::query("UPDATE customer_event SET status=?,updated_at=CURRENT_TIMESTAMP WHERE id=?")
+                .bind(status).bind(event_id.trim()).execute(&mut *tx).await?;
+            sqlx::query(
+                "INSERT INTO customer_event_history
+                 (id,event_id,action,previous_status,new_status,note)
+                 VALUES (?,?,'status_changed',?,?,?)"
+            ).bind(Uuid::new_v4().to_string()).bind(event_id.trim())
+                .bind(&old_status).bind(status).bind("Event status updated")
+                .execute(&mut *tx).await?;
+        }
         tx.commit().await?;
         Ok(())
     }
@@ -301,6 +314,12 @@ impl CustomerStore {
         ).bind(&id).bind(contact_id).bind(conversation_id).bind(event_id)
             .bind(title.trim()).bind(rationale.trim()).bind(suggested_action.trim()).bind(due_at)
             .execute(&mut *tx).await?;
+        sqlx::query(
+            "INSERT INTO followup_task_history
+             (id,task_id,action,new_status,new_due_at,note)
+             VALUES (?,?,'created','suggested',?,'Task created')"
+        ).bind(Uuid::new_v4().to_string()).bind(&id).bind(due_at)
+            .execute(&mut *tx).await?;
         tx.commit().await?;
         Ok(id)
     }
@@ -310,13 +329,23 @@ impl CustomerStore {
             return Err(invalid("invalid follow-up task status"));
         }
         let mut tx = self.pool.begin().await?;
-        let contact_id: Option<String> = sqlx::query_scalar(
-            "SELECT contact_id FROM followup_task WHERE id = ?"
+        let old: Option<(String,String,Option<String>)> = sqlx::query_as(
+            "SELECT contact_id,status,due_at FROM followup_task WHERE id = ?"
         ).bind(task_id.trim()).fetch_optional(&mut *tx).await?;
-        let contact_id = contact_id.ok_or_else(|| invalid("follow-up task was not found"))?;
+        let (contact_id,old_status,old_due_at) = old.ok_or_else(|| invalid("follow-up task was not found"))?;
         ensure_individual_customer(&mut tx, &contact_id).await?;
-        sqlx::query("UPDATE followup_task SET status = ?, due_at = COALESCE(?, due_at), updated_at = CURRENT_TIMESTAMP WHERE id = ?")
-            .bind(status).bind(due_at).bind(task_id.trim()).execute(&mut *tx).await?;
+        let new_due_at = due_at.map(str::to_owned).or_else(|| old_due_at.clone());
+        if old_status != status || old_due_at != new_due_at {
+            sqlx::query("UPDATE followup_task SET status = ?, due_at = COALESCE(?, due_at), updated_at = CURRENT_TIMESTAMP WHERE id = ?")
+                .bind(status).bind(due_at).bind(task_id.trim()).execute(&mut *tx).await?;
+            sqlx::query(
+                "INSERT INTO followup_task_history
+                 (id,task_id,action,previous_status,new_status,previous_due_at,new_due_at,note)
+                 VALUES (?,?,'updated',?,?,?,?,?)"
+            ).bind(Uuid::new_v4().to_string()).bind(task_id.trim())
+                .bind(&old_status).bind(status).bind(&old_due_at).bind(&new_due_at)
+                .bind("Follow-up task updated").execute(&mut *tx).await?;
+        }
         tx.commit().await?;
         Ok(())
     }
