@@ -25,9 +25,11 @@ pub fn inspect() -> serde_json::Value {
 #[cfg(target_os = "windows")]
 pub fn inspect() -> serde_json::Value {
     let process=std::process::Command::new("tasklist")
-        .args(["/FI","IMAGENAME eq WeChat.exe","/FO","CSV","/NH"])
-        .output().map(|output|String::from_utf8_lossy(&output.stdout).contains("WeChat.exe"))
-        .unwrap_or(false);
+        .args(["/FO","CSV","/NH"])
+        .output().map(|output|{
+            let list=String::from_utf8_lossy(&output.stdout);
+            list.contains("WeChat.exe") || list.contains("Weixin.exe")
+        }).unwrap_or(false);
     let automation= uiautomation::UIAutomation::new().is_ok();
     serde_json::json!({
         "platform":"windows_x64",
