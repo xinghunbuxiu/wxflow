@@ -349,4 +349,58 @@ mod tests {
         assert_eq!(report.tables[0].role, TableRole::Message);
         assert_eq!(report.tables[0].confidence, "legacy_signature");
     }
+
+    #[test]
+    fn inspects_plain_database_only_inside_account_storage() {
+        let root = std::env::temp_dir().join(format!("wxflow-schema-{}", uuid::Uuid::new_v4()));
+        let account = root.join("wxid_test");
+        let database_dir = account.join("db_storage/contact");
+        std::fs::create_dir_all(&database_dir).unwrap();
+        let database_path = database_dir.join("contact.db");
+        let connection = rusqlite::Connection::open(&database_path).unwrap();
+        connection.execute_batch(
+            "CREATE TABLE contact(UserName TEXT, NickName TEXT, Remark TEXT);"
+        ).unwrap();
+        drop(connection);
+
+        let report = inspect_database_file(
+            &account,
+            "db_storage/contact/contact.db",
+            &root.join("cache"),
+            None,
+        ).unwrap();
+        assert_eq!(report.database_role, DatabaseRole::ContactStore);
+        assert_eq!(report.tables[0].role, TableRole::Contact);
+        assert!(inspect_database_file(
+            &account,
+            "../outside.db",
+            &root.join("cache"),
+            None,
+        ).is_err());
+
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn database_inspection_rejects_symlinked_files() {
+        let root = std::env::temp_dir().join(format!("wxflow-schema-link-{}", uuid::Uuid::new_v4()));
+        let account = root.join("wxid_test");
+        let database_dir = account.join("db_storage/contact");
+        std::fs::create_dir_all(&database_dir).unwrap();
+        let outside = root.join("outside.db");
+        let connection = rusqlite::Connection::open(&outside).unwrap();
+        connection.execute_batch("CREATE TABLE contact(UserName TEXT, NickName TEXT);").unwrap();
+        drop(connection);
+        std::os::unix::fs::symlink(&outside, database_dir.join("contact.db")).unwrap();
+
+        assert!(inspect_database_file(
+            &account,
+            "db_storage/contact/contact.db",
+            &root.join("cache"),
+            None,
+        ).is_err());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
 }
