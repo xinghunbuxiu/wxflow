@@ -47,3 +47,6 @@ impl LocalDatabase {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod migration_tests;
