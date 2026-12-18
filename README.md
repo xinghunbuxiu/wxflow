@@ -81,7 +81,7 @@ The repository now contains:
 - startup/shutdown wiring and a basic runtime status screen;
 - native CI matrix for Windows x64, macOS Intel x86_64, and Ubuntu validation, including desktop bundle builds.
 
-The concrete WeChat/WeFlow source adapter is not connected yet. A native macOS WeChat reader is not yet connected. The adapter contract now supports opaque incremental message cursors, but a production provider must be implemented and tested against real WeChat installations. Native CI and hands-on runtime validation on both required desktop platforms are release gates.
+The concrete WeChat/WeFlow source adapter is not connected yet. The WeFlow CLI HTTP adapter is implemented for read-only account/contact/session/message/search access. wxflow does not bundle or start WeFlow CLI yet; start its local API separately and connect it from the desktop provider panel. A native wxflow-owned WeChat reader and Windows wxauto runtime remain future work. Native CI and hands-on runtime validation on both required desktop platforms are release gates.
 
 ## Development
 

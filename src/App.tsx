@@ -46,6 +46,11 @@ type McpConnectionInfo = {
   token: string;
 };
 
+type WeFlowSyncResult = {
+  provider: ProviderInstance;
+  report: SyncReport;
+};
+
 type ProviderPlatform = "windows-x64" | "macos-intel" | "macos-arm64" | "any";
 type ProviderInstance = {
   id: string;
@@ -71,7 +76,10 @@ export default function App() {
   const [importError, setImportError] = useState<string | null>(null);
   const [accounts, setAccounts] = useState<AccountSummary[]>([]);
   const [providers, setProviders] = useState<ProviderInstance[]>([]);
-  const [providerType, setProviderType] = useState("wxauto");
+  const [providerType, setProviderType] = useState("weflow-cli");
+  const [weflowEndpoint, setWeFlowEndpoint] = useState("http://127.0.0.1:18108");
+  const [weflowAccountId, setWeFlowAccountId] = useState("");
+  const [weflowTokens, setWeFlowTokens] = useState<Record<string, string>>({});
   const [providerName, setProviderName] = useState("");
   const [providerPlatform, setProviderPlatform] = useState<ProviderPlatform>("any");
   const [providerBusy, setProviderBusy] = useState(false);
@@ -143,11 +151,15 @@ export default function App() {
         sourceType: providerType.trim(),
         displayName: providerName.trim(),
         platform: providerPlatform,
-        configJson: "{}",
+        configJson: providerType.trim() === "weflow-cli"
+          ? JSON.stringify({ endpoint: weflowEndpoint.trim(), account_id: weflowAccountId.trim() })
+          : "{}",
       });
       setProviders(await invoke<ProviderInstance[]>("list_provider_instances"));
       setProviderName("");
-      setProviderMessage("数据源实例配置已保存。当前仅登记配置，尚未启动微信连接。");
+      setProviderMessage(providerType.trim() === "weflow-cli"
+        ? "WeFlow 实例配置已保存。填入该实例的本地 API Token 后即可执行只读同步。"
+        : "数据源实例配置已保存；该类型目前仅登记配置，尚未接入运行时。");
     } catch (reason) {
       setProviderError(reason instanceof Error ? reason.message : String(reason));
     } finally {
@@ -166,9 +178,36 @@ export default function App() {
         enabled: !provider.enabled,
       });
       setProviders(await invoke<ProviderInstance[]>("list_provider_instances"));
-      setProviderMessage("实例配置已更新；启用状态不会自动启动或停止微信进程。");
+      setProviderMessage("实例启用状态已更新。");
     } catch (reason) {
       setProviderError(reason instanceof Error ? reason.message : String(reason));
+    } finally {
+      setProviderBusy(false);
+    }
+  };
+
+
+  const syncWeFlow = async (provider: ProviderInstance) => {
+    const apiToken = (weflowTokens[provider.id] || "").trim();
+    if (!apiToken) {
+      setProviderError("请先输入该 WeFlow 实例的 API Token。");
+      return;
+    }
+    setProviderBusy(true);
+    setProviderError(null);
+    setProviderMessage(null);
+    try {
+      const result = await invoke<WeFlowSyncResult>("sync_weflow_provider", {
+        sourceInstanceId: provider.id,
+        apiToken,
+      });
+      setProviders(await invoke<ProviderInstance[]>("list_provider_instances"));
+      setAccounts(await invoke<AccountSummary[]>("list_accounts"));
+      const report = result.report;
+      setProviderMessage(`WeFlow 同步完成：${report.accountsSucceeded}/${report.accountsSeen} 个账号成功，${report.accountsFailed} 个失败；${report.contactsSeen} 位联系人、${report.conversationsSeen} 个会话、${report.messagesSeen} 条消息。`);
+    } catch (reason) {
+      setProviderError(reason instanceof Error ? reason.message : String(reason));
+      setProviders(await invoke<ProviderInstance[]>("list_provider_instances"));
     } finally {
       setProviderBusy(false);
     }
@@ -299,7 +338,7 @@ export default function App() {
           <span className="connection-state">{providers.length} 个实例</span>
         </div>
         <p className="import-description">
-          每个实例拥有独立身份和配置，可为同一种数据源登记多个微信账号入口。这里管理的是配置，不代表底层微信连接已启动。
+          WeFlow CLI 实例可连接本机只读 API 并同步消息；每个微信账号建议使用独立 WeFlow profile 和端口。其他 Provider 目前仍只登记配置。
         </p>
         <form className="provider-form" onSubmit={createProvider}>
           <label>
@@ -310,6 +349,19 @@ export default function App() {
             <span>实例名称</span>
             <input value={providerName} onChange={(event) => setProviderName(event.target.value)} required maxLength={100} placeholder="例如 微信工作号" />
           </label>
+          {providerType.trim() === "weflow-cli" && (
+            <>
+              <label>
+                <span>WeFlow API 地址</span>
+                <input value={weflowEndpoint} onChange={(event) => setWeFlowEndpoint(event.target.value)} required placeholder="http://127.0.0.1:18108" />
+              </label>
+              <label>
+                <span>微信 wxid</span>
+                <input value={weflowAccountId} onChange={(event) => setWeFlowAccountId(event.target.value)} required placeholder="wxid_..." />
+              </label>
+              <p className="muted">先在 WeFlow CLI 启动本地 API：weflow serve --api-only --host 127.0.0.1 --port 18108 --api-token …。Token 只在本次运行中使用，不写入 wxflow 数据库。</p>
+            </>
+          )}
           <label>
             <span>目标平台</span>
             <select value={providerPlatform} onChange={(event) => setProviderPlatform(event.target.value as ProviderPlatform)}>
@@ -319,7 +371,7 @@ export default function App() {
               <option value="any">跨平台 / 文件导入</option>
             </select>
           </label>
-          <button type="submit" disabled={providerBusy || !providerType.trim() || !providerName.trim()}>
+          <button type="submit" disabled={providerBusy || !providerType.trim() || !providerName.trim() || (providerType.trim() === "weflow-cli" && (!weflowEndpoint.trim() || !weflowAccountId.trim()))}>
             {providerBusy ? "处理中…" : "添加数据源实例"}
           </button>
         </form>
@@ -335,10 +387,24 @@ export default function App() {
                   <strong>{provider.displayName}</strong>
                   <span>{provider.sourceType} · {provider.platform} · {provider.id}</span>
                   {provider.lastError && <small className="error-text">{provider.lastError}</small>}
+                  {provider.sourceType === "weflow-cli" && (
+                    <input
+                      type="password"
+                      aria-label={provider.displayName + " WeFlow API Token"}
+                      placeholder="输入本地 WeFlow API Token（仅保存在当前界面内存）"
+                      value={weflowTokens[provider.id] || ""}
+                      onChange={(event) => setWeFlowTokens((current) => ({ ...current, [provider.id]: event.target.value }))}
+                    />
+                  )}
                 </div>
                 <div className="provider-meta">
                   <span className={provider.enabled ? "provider-enabled" : "provider-disabled"}>{provider.enabled ? "已启用" : "已禁用"}</span>
                   <span>{provider.lifecycleState}</span>
+                  {provider.sourceType === "weflow-cli" && (
+                    <button type="button" disabled={providerBusy || !provider.enabled || !(weflowTokens[provider.id] || "").trim()} onClick={() => syncWeFlow(provider)}>
+                      {providerBusy ? "同步中…" : "只读同步"}
+                    </button>
+                  )}
                   <button type="button" disabled={providerBusy} onClick={() => toggleProvider(provider)}>
                     {provider.enabled ? "禁用配置" : "启用配置"}
                   </button>
@@ -353,7 +419,7 @@ export default function App() {
         <div className="next-icon">01</div>
         <div>
           <h3>连接微信数据源</h3>
-          <p>JSON 导入已可用。Windows 微信实时读取仍待独立 Provider 接入。</p>
+          <p>WeFlow CLI 本地只读 API 已有适配器；需在本机先启动 WeFlow 服务。Windows wxauto 独立 Provider 仍待接入。</p>
         </div>
         <span className="coming-soon">待接入</span>
       </section>

@@ -7,6 +7,7 @@ use wxflow_core::{
     source_registry::SourceRegistry,
     sync_coordinator::{SyncCoordinator, SyncReport},
     provider_instance::{ProviderInstance, ProviderInstanceStore, ProviderPlatform},
+    weflow::WeFlowHttpAdapter,
 };
 
 use crate::RuntimeState;
@@ -48,6 +49,78 @@ pub async fn import_bundle(bundle_json: String, state: State<'_, RuntimeState>) 
         .sync_source(&registry, &source_type, &source_instance_id)
         .await
         .map_err(|error| format!("同步失败：{error}"))
+}
+
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WeFlowSyncResult {
+    pub provider: ProviderInstance,
+    pub report: SyncReport,
+}
+
+#[tauri::command]
+pub async fn sync_weflow_provider(
+    source_instance_id: String,
+    api_token: String,
+    state: State<'_, RuntimeState>,
+) -> Result<WeFlowSyncResult, String> {
+    const SOURCE_TYPE: &str = "weflow-cli";
+    let store = ProviderInstanceStore::new(state.database_pool.clone());
+    let mut instance = store.get(SOURCE_TYPE, &source_instance_id).await
+        .map_err(|error| format!("读取 WeFlow 实例失败：{error}"))?;
+    if !instance.enabled {
+        return Err("该 WeFlow 实例已禁用。".to_owned());
+    }
+    let config: serde_json::Value = serde_json::from_str(&instance.config_json)
+        .map_err(|error| format!("WeFlow 实例配置无效：{error}"))?;
+    let endpoint = config.get("endpoint").and_then(serde_json::Value::as_str)
+        .ok_or_else(|| "WeFlow 实例缺少 endpoint 配置。".to_owned())?;
+    let account_id = config.get("account_id").and_then(serde_json::Value::as_str)
+        .ok_or_else(|| "WeFlow 实例缺少 account_id 配置。".to_owned())?;
+
+    let adapter = Arc::new(WeFlowHttpAdapter::new(endpoint, api_token, &instance.id, account_id)
+        .map_err(|error| format!("WeFlow 连接配置无效：{error}"))?);
+    let was_ready = instance.lifecycle_state == "ready";
+    if instance.lifecycle_state == "starting" {
+        return Err("该 WeFlow 实例正在同步，请稍后再试。".to_owned());
+    }
+    if !was_ready {
+        instance = store.transition(SOURCE_TYPE, &instance.id, "starting", None).await
+            .map_err(|error| format!("启动 WeFlow 同步失败：{error}"))?;
+    }
+
+    if let Err(error) = adapter.health_check().await {
+        let state_name = if was_ready { "degraded" } else { "failed" };
+        let message = error.to_string();
+        let _ = store.transition(SOURCE_TYPE, &instance.id, state_name, Some(&message)).await;
+        return Err(format!("WeFlow API 健康检查失败：{message}"));
+    }
+
+    let mut registry = SourceRegistry::new();
+    let source: Arc<dyn SourceAdapter> = adapter;
+    registry.register(source).map_err(|error| error.to_string())?;
+    let report = match SyncCoordinator::new(state.sync_store.clone())
+        .sync_source(&registry, SOURCE_TYPE, &instance.id).await {
+        Ok(report) => report,
+        Err(error) => {
+            let state_name = if was_ready { "degraded" } else { "failed" };
+            let message = error.to_string();
+            let _ = store.transition(SOURCE_TYPE, &instance.id, state_name, Some(&message)).await;
+            return Err(format!("WeFlow 同步失败：{message}"));
+        }
+    };
+
+    let next_state = if report.accounts_failed > 0 { "degraded" } else { "ready" };
+    if instance.lifecycle_state != next_state {
+        let message = (report.accounts_failed > 0).then(|| format!("{} 个账号同步失败", report.accounts_failed));
+        instance = store.transition(SOURCE_TYPE, &instance.id, next_state, message.as_deref()).await
+            .map_err(|error| format!("更新 WeFlow 实例状态失败：{error}"))?;
+    } else {
+        instance = store.get(SOURCE_TYPE, &instance.id).await
+            .map_err(|error| format!("读取 WeFlow 实例状态失败：{error}"))?;
+    }
+    Ok(WeFlowSyncResult { provider: instance, report })
 }
 
 #[derive(serde::Serialize)]
