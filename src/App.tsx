@@ -64,6 +64,7 @@ type WeChatAccountDiscovery = {
 type NativeWeChatMessage = {
   tableName: string;
   conversationRef: string;
+  conversationUsername: string | null;
   localId: number | null;
   serverId: number | null;
   localType: number | null;
