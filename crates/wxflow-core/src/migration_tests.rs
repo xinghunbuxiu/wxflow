@@ -76,7 +76,9 @@ async fn source_instance_migration_preserves_existing_graph_and_foreign_keys() {
     let attachment_delete = sqlx::query("DELETE FROM message_resource_attachment WHERE id='attachment-old'")
         .execute(&pool).await;
     assert!(attachment_delete.is_err(), "message resource attachments must be retained");
-    sqlx::query("INSERT INTO customer_insight_candidate (id,contact_id,candidate_type,description,confidence) VALUES ('candidate-old','contact-old','purchase_intent','May be evaluating a purchase',0.72)")
+    sqlx::query("INSERT INTO analysis_run (id,scope_type,scope_id,analysis_type,status,model_provider,model_name) VALUES ('analysis-run-old','contact','contact-old','customer_insights','completed','local','test-model')")
+        .execute(&pool).await.unwrap();
+    sqlx::query("INSERT INTO customer_insight_candidate (id,contact_id,analysis_run_id,candidate_type,description,confidence) VALUES ('candidate-old','contact-old','analysis-run-old','purchase_intent','May be evaluating a purchase',0.72)")
         .execute(&pool).await.unwrap();
     sqlx::query("INSERT INTO customer_insight_candidate_evidence (candidate_id,message_id,message_observation_id,evidence_role,excerpt) VALUES ('candidate-old','message-old','observation-old','supporting','Need a quote')")
         .execute(&pool).await.unwrap();
@@ -162,7 +164,7 @@ async fn source_instance_migration_preserves_existing_graph_and_foreign_keys() {
         ("customer_event_history", 0),
         ("customer_event_evidence", 0),
         ("conversation_summary", 0),
-        ("analysis_run", 0),
+        ("analysis_run", 1),
         ("customer_insight_candidate", 1),
         ("customer_insight_candidate_evidence", 1),
         ("customer_insight_candidate_history", 2),
