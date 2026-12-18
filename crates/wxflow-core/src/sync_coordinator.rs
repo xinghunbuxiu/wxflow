@@ -1,4 +1,6 @@
-use std::{collections::HashSet, io::{Error as IoError, ErrorKind}, sync::Arc};
+use std::{collections::{HashMap, HashSet}, io::{Error as IoError, ErrorKind}, sync::Arc};
+
+use tokio::sync::{Mutex, OwnedMutexGuard};
 
 use crate::{
     source::{AdapterResult, SourceAdapter},
@@ -37,10 +39,28 @@ pub struct AccountSyncResult {
 #[derive(Clone)]
 pub struct SyncCoordinator {
     store: SyncStore,
+    account_locks: Arc<Mutex<HashMap<String, Arc<Mutex<()>>>>>,
 }
 
 impl SyncCoordinator {
-    pub fn new(store: SyncStore) -> Self { Self { store } }
+    pub fn new(store: SyncStore) -> Self {
+        Self {
+            store,
+            account_locks: Arc::new(Mutex::new(HashMap::new())),
+        }
+    }
+
+    /// Serializes sync runs for one local account across cloned coordinators.
+    /// Different accounts remain independently synchronizable.
+    async fn account_lock(&self, local_account_id: &str) -> OwnedMutexGuard<()> {
+        let lock = {
+            let mut locks = self.account_locks.lock().await;
+            locks.entry(local_account_id.to_owned())
+                .or_insert_with(|| Arc::new(Mutex::new(())))
+                .clone()
+        };
+        lock.lock_owned().await
+    }
 
     pub async fn sync_source(
         &self,
@@ -95,6 +115,7 @@ impl SyncCoordinator {
                 }
             };
 
+            let _account_guard = self.account_lock(&local_account_id).await;
             match sync_one_account(adapter.as_ref(), &self.store, &local_account_id, &account, capabilities.supports_incremental_sync).await {
                 Ok((contacts, conversations, messages)) => {
                     self.store.record_account_sync(&local_account_id, true, None).await?;
@@ -286,6 +307,26 @@ mod tests {
                 }],
             }],
         }
+    }
+
+    #[tokio::test]
+    async fn cloned_coordinators_serialize_sync_for_the_same_local_account() {
+        let path = std::env::temp_dir().join(format!("wxflow-sync-lock-{}.sqlite", Uuid::new_v4()));
+        let db = LocalDatabase::connect(&path).await.unwrap();
+        let coordinator = SyncCoordinator::new(SyncStore::new(db.pool()));
+        let clone = coordinator.clone();
+
+        let first_guard = coordinator.account_lock("account-one").await;
+        let waiter = tokio::spawn(async move {
+            let _guard = clone.account_lock("account-one").await;
+            true
+        });
+        tokio::task::yield_now().await;
+        assert!(!waiter.is_finished(), "same-account sync lock must block a concurrent run");
+        drop(first_guard);
+        assert!(waiter.await.unwrap());
+
+        let _ = fs::remove_file(path);
     }
 
     #[tokio::test]
