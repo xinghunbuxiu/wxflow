@@ -516,6 +516,12 @@ mod tests {
             ("healthy".to_owned(), "completed".to_owned()),
         ]);
 
+        let failure: (String, Option<String>) = sqlx::query_as(
+            "SELECT scope_type, last_error FROM sync_checkpoint WHERE account_id=(SELECT id FROM source_account WHERE source_account_id='broken') AND source_scope_id='__account__'"
+        ).fetch_one(&db.pool()).await.unwrap();
+        assert_eq!(failure.0, "contacts");
+        assert_eq!(failure.1.as_deref(), Some("simulated account read failure"));
+
         drop(coordinator);
         drop(db);
         let _ = fs::remove_file(path);
