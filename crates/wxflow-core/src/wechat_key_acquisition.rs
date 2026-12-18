@@ -18,6 +18,8 @@ pub struct WeChatProcessInfo {
     pub executable_path: Option<String>,
     pub bundle_version: Option<String>,
     pub binary_architectures: Vec<String>,
+    pub target_has_get_task_allow: Option<bool>,
+    pub target_hardened_runtime: Option<bool>,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
@@ -143,13 +145,15 @@ pub fn discover_wechat_processes() -> Result<Vec<WeChatProcessInfo>, String> {
             if !is_primary_wechat_process(name) {
                 continue;
             }
-            let (bundle_version, binary_architectures) = inspect_macos_executable(&executable_path);
+            let (bundle_version, binary_architectures, target_has_get_task_allow, target_hardened_runtime) = inspect_macos_executable(&executable_path);
             found.push(WeChatProcessInfo {
                 pid,
                 process_name: name.to_owned(),
                 executable_path: Some(executable_path),
                 bundle_version,
                 binary_architectures,
+                target_has_get_task_allow,
+                target_hardened_runtime,
             });
         }
         found.sort_by_key(|process| process.pid);
@@ -181,6 +185,8 @@ pub fn discover_wechat_processes() -> Result<Vec<WeChatProcessInfo>, String> {
                     executable_path: None,
                     bundle_version: None,
                     binary_architectures: Vec::new(),
+                    target_has_get_task_allow: None,
+                    target_hardened_runtime: None,
                 });
             }
         }
@@ -225,7 +231,7 @@ fn macos_process_path(pid: u32) -> Option<String> {
 /// Inspect bundle metadata and the Mach-O file header only. This does not
 /// attach to WeChat or read its process memory.
 #[cfg(target_os = "macos")]
-fn inspect_macos_executable(executable_path: &str) -> (Option<String>, Vec<String>) {
+fn inspect_macos_executable(executable_path: &str) -> (Option<String>, Vec<String>, Option<bool>, Option<bool>) {
     let bundle_version = macos_app_bundle_path(executable_path).and_then(|bundle| {
         let plist = bundle.join("Contents").join("Info.plist");
         let output = Command::new("/usr/libexec/PlistBuddy")
@@ -249,12 +255,72 @@ fn inspect_macos_executable(executable_path: &str) -> (Option<String>, Vec<Strin
         })
         .unwrap_or_default();
 
-    (bundle_version, architectures)
+    let entitlement_output = Command::new("/usr/bin/codesign")
+        .args(["-d", "--entitlements", ":-"])
+        .arg(executable_path)
+        .output()
+        .ok();
+    let target_has_get_task_allow = entitlement_output.as_ref()
+        .filter(|output| output.status.success())
+        .and_then(|output| {
+            let combined = format!(
+                "{}{}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
+            parse_boolean_entitlement(&combined, "com.apple.security.get-task-allow")
+        });
+
+    let signature_output = Command::new("/usr/bin/codesign")
+        .args(["-dv", "--verbose=4"])
+        .arg(executable_path)
+        .output()
+        .ok();
+    let target_hardened_runtime = signature_output.as_ref()
+        .filter(|output| output.status.success())
+        .and_then(|output| {
+            let combined = format!(
+                "{}{}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
+            parse_hardened_runtime_flag(&combined)
+        });
+
+    (bundle_version, architectures, target_has_get_task_allow, target_hardened_runtime)
 }
 
 #[cfg(not(target_os = "macos"))]
-fn inspect_macos_executable(_executable_path: &str) -> (Option<String>, Vec<String>) {
-    (None, Vec::new())
+fn inspect_macos_executable(_executable_path: &str) -> (Option<String>, Vec<String>, Option<bool>, Option<bool>) {
+    (None, Vec::new(), None, None)
+}
+
+fn parse_boolean_entitlement(signature_text: &str, key: &str) -> Option<bool> {
+    let key_marker = format!("<key>{key}</key>");
+    if let Some(index) = signature_text.find(&key_marker) {
+        let value = signature_text[index + key_marker.len()..].trim_start();
+        if value.starts_with("<true/>") || value.starts_with("<true />") {
+            return Some(true);
+        }
+        if value.starts_with("<false/>") || value.starts_with("<false />") {
+            return Some(false);
+        }
+        return None;
+    }
+    if signature_text.contains("<plist") && signature_text.contains("<dict") {
+        Some(false)
+    } else {
+        None
+    }
+}
+
+fn parse_hardened_runtime_flag(signature_text: &str) -> Option<bool> {
+    let flags = signature_text.lines().find_map(|line| {
+        let trimmed = line.trim();
+        trimmed.strip_prefix("flags=")
+    })?;
+    Some(flags.split(|ch: char| !ch.is_ascii_alphanumeric() && ch != '_')
+        .any(|flag| flag == "runtime"))
 }
 
 #[cfg(target_os = "macos")]
@@ -400,6 +466,24 @@ mod tests {
         fat.extend_from_slice(&1u32.to_be_bytes());
         fat.extend_from_slice(&0x0100_000cu32.to_be_bytes());
         assert!(parse_macho_architectures(&fat).is_empty());
+    }
+
+    #[test]
+    fn parses_get_task_allow_entitlement_without_guessing() {
+        let enabled = "<plist><dict><key>com.apple.security.get-task-allow</key><true/></dict></plist>";
+        let disabled = "<plist><dict><key>com.apple.security.get-task-allow</key><false/></dict></plist>";
+        let absent = "<plist><dict><key>com.apple.security.app-sandbox</key><true/></dict></plist>";
+        assert_eq!(parse_boolean_entitlement(enabled, "com.apple.security.get-task-allow"), Some(true));
+        assert_eq!(parse_boolean_entitlement(disabled, "com.apple.security.get-task-allow"), Some(false));
+        assert_eq!(parse_boolean_entitlement(absent, "com.apple.security.get-task-allow"), Some(false));
+        assert_eq!(parse_boolean_entitlement("codesign failed", "com.apple.security.get-task-allow"), None);
+    }
+
+    #[test]
+    fn detects_hardened_runtime_signature_flag() {
+        assert_eq!(parse_hardened_runtime_flag("Identifier=app\nflags=0x10000(runtime)"), Some(true));
+        assert_eq!(parse_hardened_runtime_flag("Identifier=app\nflags=0x0"), Some(false));
+        assert_eq!(parse_hardened_runtime_flag("codesign failed"), None);
     }
 
     #[test]
