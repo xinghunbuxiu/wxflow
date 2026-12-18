@@ -206,7 +206,7 @@ impl SourceAdapter for ImportBundleAdapter {
         let account = self.account(source_account_id)?;
         let needle = query.to_lowercase();
         let items = account.conversations.iter().flat_map(|conversation| {
-            conversation.messages.iter().filter_map(move |message| {
+            conversation.messages.iter().filter_map(|message| {
                 let content = message.content_text.as_deref().unwrap_or_default();
                 content.to_lowercase().contains(&needle).then(|| {
                     to_source_message(&conversation.source_conversation_id, message)
