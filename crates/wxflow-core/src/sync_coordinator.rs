@@ -223,6 +223,17 @@ async fn sync_one_account(
                 }
             };
 
+            if let Err(error) = validate_unique_source_ids(
+                page.items.iter().map(|item| item.source_message_id.as_str()),
+                "message",
+            ) {
+                store.record_checkpoint_error(
+                    local_account_id, "messages", &conversation.source_conversation_id,
+                    &error.to_string()
+                ).await?;
+                return Err(error);
+            }
+
             let has_more = page.has_more;
             let next_cursor = page.next_cursor.clone();
             if let Err(error) = validate_message_page_cursor(
@@ -265,6 +276,22 @@ async fn sync_one_account(
 /// Incremental providers must return a durable terminal high-watermark.
 /// Otherwise a successful final page could erase the previous checkpoint and
 /// silently turn the next run into a full rescan.
+fn validate_unique_source_ids<'a>(
+    ids: impl IntoIterator<Item = &'a str>,
+    entity: &str,
+) -> AdapterResult<()> {
+    let mut seen = HashSet::new();
+    for id in ids {
+        if id.trim().is_empty() {
+            return Err(invalid(format!("provider returned {entity} with an empty source id")));
+        }
+        if !seen.insert(id) {
+            return Err(invalid(format!("provider returned duplicate {entity} source id")));
+        }
+    }
+    Ok(())
+}
+
 /// Validate continuation cursors for collection pagination. Empty or
 /// unchanged cursors can otherwise cause providers to repeat the first page
 /// indefinitely or silently skip forward with an invalid token.
@@ -323,6 +350,7 @@ async fn collect_contacts(
         seen.insert(next.clone());
         cursor = Some(next);
     }
+    validate_unique_source_ids(items.iter().map(|item| item.source_contact_id.as_str()), "contact")?;
     Ok(items)
 }
 
@@ -347,6 +375,7 @@ async fn collect_conversations(
         seen.insert(next.clone());
         cursor = Some(next);
     }
+    validate_unique_source_ids(items.iter().map(|item| item.source_conversation_id.as_str()), "conversation")?;
     Ok(items)
 }
 
@@ -405,6 +434,14 @@ mod tests {
                 }],
             }],
         }
+    }
+
+    #[test]
+    fn provider_records_require_nonempty_unique_source_ids() {
+        assert!(validate_unique_source_ids(["contact-1", "contact-2"], "contact").is_ok());
+        assert!(validate_unique_source_ids(["contact-1", ""], "contact").is_err());
+        assert!(validate_unique_source_ids(["contact-1", "contact-1"], "contact").is_err());
+        assert!(validate_unique_source_ids(["  "], "message").is_err());
     }
 
     #[test]
