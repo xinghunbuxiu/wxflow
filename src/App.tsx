@@ -43,6 +43,36 @@ type AccountSummary = {
   archivedAt: string | null;
 };
 
+type LocalConversationSummary = {
+  id: string;
+  accountId: string;
+  title: string | null;
+  conversationType: string;
+  lastMessageAt: string | null;
+  messageCount: number;
+};
+
+type LocalTimelineAttachment = {
+  id: string;
+  resourceKind: "image" | "video" | "file" | "voice" | "unknown";
+  matchStatus: "matched" | "shared" | "ambiguous" | "missing" | "unmatched";
+  relativePath: string | null;
+  resourceIdentifier: string | null;
+  fileSizeBytes: number | null;
+  metadata: Record<string, unknown> | null;
+  observedAt: string;
+};
+
+type LocalTimelineMessage = {
+  id: string;
+  direction: string;
+  messageType: string;
+  contentText: string | null;
+  createdAt: string;
+  senderName: string | null;
+  attachments: LocalTimelineAttachment[];
+};
+
 type McpConnectionInfo = {
   endpoint: string;
   token: string;
@@ -232,6 +262,13 @@ export default function App() {
   const [importMessage, setImportMessage] = useState<string | null>(null);
   const [importError, setImportError] = useState<string | null>(null);
   const [accounts, setAccounts] = useState<AccountSummary[]>([]);
+  const [selectedLocalAccountId, setSelectedLocalAccountId] = useState("");
+  const [localConversations, setLocalConversations] = useState<LocalConversationSummary[]>([]);
+  const [selectedLocalConversationId, setSelectedLocalConversationId] = useState("");
+  const [localTimeline, setLocalTimeline] = useState<LocalTimelineMessage[]>([]);
+  const [timelineLoading, setTimelineLoading] = useState(false);
+  const [timelineError, setTimelineError] = useState<string | null>(null);
+
   const [nativeAccounts, setNativeAccounts] = useState<WeChatAccountDiscovery[]>([]);
   const [mediaAccountMetadata, setMediaAccountMetadata] = useState<Record<string, WeChatMediaAccountMetadata>>({});
   const [mediaMetadataErrors, setMediaMetadataErrors] = useState<Record<string, string>>({});
@@ -564,6 +601,49 @@ export default function App() {
     }
   };
 
+  const loadLocalConversations = async (accountId: string) => {
+    if (!accountId) {
+      setLocalConversations([]);
+      setSelectedLocalConversationId("");
+      setLocalTimeline([]);
+      return;
+    }
+    setTimelineLoading(true);
+    setTimelineError(null);
+    setSelectedLocalAccountId(accountId);
+    setSelectedLocalConversationId("");
+    setLocalTimeline([]);
+    try {
+      const rows = await invoke<LocalConversationSummary[]>("list_local_conversations", {
+        accountId,
+        limit: 300,
+      });
+      setLocalConversations(rows);
+    } catch (reason) {
+      setTimelineError(reason instanceof Error ? reason.message : String(reason));
+    } finally {
+      setTimelineLoading(false);
+    }
+  };
+
+  const loadLocalTimeline = async (conversationId: string) => {
+    if (!conversationId) return;
+    setTimelineLoading(true);
+    setTimelineError(null);
+    setSelectedLocalConversationId(conversationId);
+    try {
+      const rows = await invoke<LocalTimelineMessage[]>("read_local_conversation_timeline", {
+        conversationId,
+        limit: 200,
+      });
+      setLocalTimeline(rows);
+    } catch (reason) {
+      setTimelineError(reason instanceof Error ? reason.message : String(reason));
+    } finally {
+      setTimelineLoading(false);
+    }
+  };
+
   const copyToken = async () => {
     if (!connection) return;
     try {
@@ -682,6 +762,104 @@ export default function App() {
                  {account.lastSyncError && <p className="error-text account-error">{account.lastSyncError}</p>}
               </article>
             ))}
+          </div>
+        )}
+      </section>
+
+      <section className="status-panel timeline-panel">
+        <div className="section-heading">
+          <div><p className="eyebrow">CUSTOMER CONVERSATIONS</p><h2>客户会话时间线</h2></div>
+          <span className="connection-state">本地只读</span>
+        </div>
+        <p className="import-description">按账号查看已导入的会话。消息正文、发送方向、时间和已关联附件来自本地客户库；不会读取或修改微信原始数据。</p>
+        <div className="timeline-controls">
+          <label>
+            <span>微信账号</span>
+            <select value={selectedLocalAccountId} onChange={(event) => void loadLocalConversations(event.target.value)}>
+              <option value="">选择本地账号</option>
+              {accounts.map((account) => (
+                <option key={account.id} value={account.id}>
+                  {(account.displayName || account.sourceAccountId) + " · " + account.sourceType}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label>
+            <span>会话</span>
+            <select value={selectedLocalConversationId} onChange={(event) => void loadLocalTimeline(event.target.value)} disabled={!localConversations.length}>
+              <option value="">选择会话</option>
+              {localConversations.map((conversation) => (
+                <option key={conversation.id} value={conversation.id}>
+                  {(conversation.title || conversation.id) + " · " + conversation.messageCount + " 条"}
+                </option>
+              ))}
+            </select>
+          </label>
+          <button type="button" disabled={!selectedLocalAccountId || timelineLoading} onClick={() => void loadLocalConversations(selectedLocalAccountId)}>
+            {timelineLoading ? "读取中…" : "刷新会话"}
+          </button>
+        </div>
+        {timelineError && <p className="error-text">{timelineError}</p>}
+        {selectedLocalAccountId && !localConversations.length && !timelineLoading && !timelineError && (
+          <p className="muted">该账号暂时没有已导入的会话。</p>
+        )}
+        {selectedLocalConversationId && (
+          <div className="timeline-list">
+            {!localTimeline.length && !timelineLoading && <p className="muted">该会话没有已导入的消息。</p>}
+            {localTimeline.map((message) => {
+              const nativeAccount = nativeAccounts.find((item) =>
+                accounts.find((account) => account.id === selectedLocalAccountId)?.sourceAccountId === item.accountId
+              );
+              const mediaMetadata = nativeAccount ? mediaAccountMetadata[nativeAccount.accountPath] : undefined;
+              const decodeCandidates = mediaMetadata
+                ? mediaMetadata.uinCandidates.slice(0, 3).flatMap((uin) =>
+                    mediaMetadata.accountNameCandidates.slice(0, 2).map((name) => ({ uin: uin.value, accountName: name.value }))
+                  )
+                : [];
+              return (
+                <article className="timeline-message" key={message.id}>
+                  <div className="timeline-message-heading">
+                    <strong>{message.senderName || (message.direction === "outgoing" ? "我方账号" : "发送者未知")}</strong>
+                    <span>{message.direction === "outgoing" ? "发出" : message.direction === "incoming" ? "收到" : "方向未知"} · {message.messageType}</span>
+                    <time>{message.createdAt}</time>
+                  </div>
+                  <p className="timeline-body">{message.contentText || "（无文本内容）"}</p>
+                  {!!message.attachments.length && (
+                    <div className="timeline-attachments">
+                      {message.attachments.map((attachment) => {
+                        const previewButtons = attachment.resourceKind === "image" && nativeAccount && attachment.relativePath
+                          ? decodeCandidates.map((candidate) => {
+                              const previewKey = nativeAccount.accountPath + "::" + attachment.relativePath + "::" + candidate.uin + "::" + candidate.accountName;
+                              const decoded = decodedImagePreviews[previewKey];
+                              return (
+                                <div className="timeline-preview" key={previewKey}>
+                                  <button type="button" onClick={() => void decodeWechatImage(nativeAccount, attachment.relativePath!, candidate.uin, candidate.accountName)}>
+                                    {decoded ? "重新解码图片" : "解码并预览图片"}
+                                  </button>
+                                  {decoded && <img src={convertFileSrc(decoded.cachePath)} alt="微信图片附件预览" />}
+                                  {mediaDecodeErrors[previewKey] && <small className="error-text">{mediaDecodeErrors[previewKey]}</small>}
+                                </div>
+                              );
+                            })
+                          : [];
+                        return (
+                          <div className="timeline-attachment" key={attachment.id}>
+                            <strong>{({ image: "图片", video: "视频", file: "文件", voice: "语音", unknown: "未知资源" } as Record<string, string>)[attachment.resourceKind] || attachment.resourceKind}</strong>
+                            <span>{attachment.matchStatus === "matched" ? "已匹配" : attachment.matchStatus === "shared" ? "共享资源" : attachment.matchStatus === "ambiguous" ? "关联有歧义" : attachment.matchStatus === "missing" ? "文件缺失" : "尚未确认"}</span>
+                            {attachment.relativePath && <small>{attachment.relativePath}</small>}
+                            {attachment.resourceIdentifier && <small>标识：{attachment.resourceIdentifier}</small>}
+                            {attachment.fileSizeBytes !== null && <small>{attachment.fileSizeBytes.toLocaleString()} bytes</small>}
+                            {attachment.resourceKind === "voice" && <small>语音格式尚未确认，暂不播放；保留原始索引和关联证据。</small>}
+                            {attachment.resourceKind === "image" && !mediaMetadata && nativeAccount && <small>先在下方“本机微信数据发现”中点击“发现图片解码参数”，再返回此处预览。</small>}
+                            {previewButtons}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </article>
+              );
+            })}
           </div>
         )}
       </section>
