@@ -20,7 +20,7 @@ Discovery skips symlinks, bounds recursion depth and file count, and does not in
 
 The database reader does not acquire keys itself. The observed desktop format uses a distinct raw key per database, with the database salt embedded in the file header; a candidate must be matched to that exact file rather than reused account-wide. A parser for the observed 96-hex key-plus-salt candidate format is implemented in `wechat_keys`, but the platform-specific acquisition provider is not yet implemented. No key is written to wxflow's SQLite database or configuration files.
 
-Before SQLCipher access, `DatabaseSnapshot` copies the database and its `-wal` sidecar into a wxflow-owned private cache directory and checks source file metadata for stability. SQLite may create its `-shm` file only inside that cache. This is necessary because current message data can remain in WAL pages; reading only the main database can silently omit recent messages. Snapshot acquisition retries when the source changes during copying.
+Before SQLCipher access, `DatabaseSnapshot` copies the database and its `-wal` sidecar into a wxflow-owned private cache directory and checks source file metadata for stability. SQLite may create its `-shm` file only inside that cache. This is necessary because current message data can remain in WAL pages; reading only the main database can silently omit recent messages. Snapshot acquisition retries when the source changes during copying. The CI suite covers plain SQLite and SQLCipher snapshots, wrong-key rejection, query-only enforcement, schema inspection, multi-account discovery, and symlink rejection; a real logged-in WeChat database remains a separate hands-on acceptance test.
 
 ### 3. Next implementation stages
 
