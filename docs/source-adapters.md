@@ -45,8 +45,15 @@ reported as unavailable rather than failing at runtime.
 
 ## Synchronization rules
 
-- Upsert by the unique provider identity within the local account.
+- A local account is identified by (source_type, source_account_id); display
+  names are labels only and must never be used as identity keys.
+- Upsert contacts and conversations by provider identity within the local
+  account. The same provider IDs in two different accounts are distinct records.
 - Message uniqueness is scoped to a conversation and provider message ID.
+- Customer facts and follow-up tasks remain attached to the local contact ID;
+  never merge contacts across accounts based only on matching names or remarks.
+- Account sync state, last attempt time, and last error are tracked independently
+  for each local account. A failed account must not block the remaining accounts.
 - A message page is committed together with its next cursor in one database
   transaction. Do not advance a checkpoint before its page is durable.
 - Local account, contact, and conversation IDs are independent of provider IDs.
@@ -148,8 +155,11 @@ The first coordinator deliberately performs a full idempotent scan. It does
 not claim incremental synchronization merely because a provider returns a
 cursor; durable resume/checkpoint policy for contacts and conversations is a
 separate step. Pagination is guarded against missing/repeated cursors and
-unbounded loops. A failed provider call stops the run and returns an error;
-already committed pages remain safe to replay.
+unbounded loops. A failure while listing the provider's account collection
+fails the run; after accounts are enumerated, each account is synchronized
+independently. A failed account is marked with its own error and later accounts
+continue. Already committed pages remain safe to replay. The report includes
+per-account outcomes as well as aggregate counts.
 
 ImportBundleAdapter can therefore populate the same local database on Windows
 x64 and macOS Intel. It remains an explicit import source, not a live WeChat
