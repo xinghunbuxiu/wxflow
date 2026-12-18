@@ -158,9 +158,10 @@ The repository currently has:
 - SQLite initialization and a first migration for local metadata, source accounts, contacts, conversations, messages, sync checkpoints, customer facts/evidence, and follow-up tasks;
 - a Streamable HTTP MCP endpoint bound to loopback on an OS-assigned port;
 - a per-install bearer token stored in the application data directory;
-- MCP tools `get_service_status` and `list_accounts`.
+- local SQLite synchronization primitives for accounts, contacts, conversations, and transactional message pages;
+- read-only MCP tools for accounts, contacts, conversations, messages, and local message search.
 
-This is an initial integration baseline, not yet a verified production build. The WeChat adapter, ingestion jobs, message search, and customer analysis are not implemented.
+The source-specific WeChat adapter, automatic synchronization orchestration, customer analysis, and evidence-backed profile tools are not implemented yet. Cross-platform CI is configured for Windows x64 and macOS Intel; passing both native jobs remains a release gate.
 
 ## 9. Implementation sequence
 
