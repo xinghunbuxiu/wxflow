@@ -219,6 +219,7 @@ fn inspect_header(path: &Path) -> DatabaseFileFormat {
 fn classify_database(relative_path: &str) -> String {
     let normalized = relative_path.to_ascii_lowercase();
     for (needle, category) in [
+        ("message_resource", "resource"),
         ("message", "message"),
         ("contact", "contact"),
         ("session", "session"),
@@ -269,6 +270,12 @@ mod tests {
         assert_eq!(found[0].databases[0].format, DatabaseFileFormat::PlainSqlite);
         assert_eq!(found[0].databases[1].format, DatabaseFileFormat::EncryptedOrUnknown);
         fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn classifies_message_resource_database_before_general_message_database() {
+        assert_eq!(classify_database("db_storage/message/message_resource.db"), "resource");
+        assert_eq!(classify_database("db_storage/message/message_0.db"), "message");
     }
 
     #[test]
