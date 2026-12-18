@@ -1,4 +1,5 @@
 -- Distinguish deliberate deferrals from expired worker leases in the audit stream.
+DROP INDEX IF EXISTS idx_engagement_delivery_event_item;
 DROP TRIGGER IF EXISTS prevent_engagement_delivery_event_update;
 DROP TRIGGER IF EXISTS prevent_engagement_delivery_event_delete;
 ALTER TABLE engagement_delivery_event RENAME TO engagement_delivery_event_v19;
