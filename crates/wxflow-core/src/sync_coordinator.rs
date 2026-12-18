@@ -14,9 +14,22 @@ const MAX_PAGES_PER_COLLECTION: usize = 100_000;
 pub struct SyncReport {
     pub source_type: String,
     pub accounts_seen: u64,
+    pub accounts_succeeded: u64,
+    pub accounts_failed: u64,
     pub contacts_seen: u64,
     pub conversations_seen: u64,
     pub messages_seen: u64,
+    pub account_results: Vec<AccountSyncResult>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AccountSyncResult {
+    pub source_account_id: String,
+    pub local_account_id: Option<String>,
+    pub display_name: Option<String>,
+    pub status: String,
+    pub error: Option<String>,
 }
 
 /// Coordinates provider reads and local persistence. It never performs source
@@ -64,59 +77,109 @@ impl SyncCoordinator {
         report.accounts_seen = accounts.len() as u64;
 
         for account in accounts {
-            let local_account_id = self.store
-                .upsert_account(adapter.source_type(), &account).await?;
+            let local_account_id = match self.store
+                .upsert_account(adapter.source_type(), &account).await
+            {
+                Ok(id) => id,
+                Err(error) => {
+                    report.accounts_failed += 1;
+                    report.account_results.push(AccountSyncResult {
+                        source_account_id: account.source_account_id,
+                        local_account_id: None,
+                        display_name: account.display_name,
+                        status: "failed".to_owned(),
+                        error: Some(error.to_string()),
+                    });
+                    continue;
+                }
+            };
 
-            let contacts = collect_contacts(adapter.as_ref(), &account.source_account_id).await?;
-            self.store.upsert_contacts(&local_account_id, &contacts).await?;
-            report.contacts_seen += contacts.len() as u64;
-
-            let conversations = collect_conversations(adapter.as_ref(), &account.source_account_id).await?;
-            self.store.upsert_conversations(&local_account_id, &conversations).await?;
-            report.conversations_seen += conversations.len() as u64;
-
-            for conversation in conversations {
-                let mut cursor: Option<String> = None;
-                let mut seen_cursors = HashSet::new();
-                let mut page_count = 0_usize;
-
-                loop {
-                    page_count += 1;
-                    if page_count > MAX_PAGES_PER_COLLECTION {
-                        return Err(invalid("message pagination exceeded safety limit"));
-                    }
-                    let page = adapter.list_messages(
-                        &account.source_account_id,
-                        &conversation.source_conversation_id,
-                        cursor.as_deref(),
-                        PAGE_SIZE,
-                    ).await?;
-
-                    report.messages_seen += page.items.len() as u64;
-                    let has_more = page.has_more;
-                    let next_cursor = page.next_cursor.clone();
-                    if has_more {
-                        let next = next_cursor.as_deref()
-                            .ok_or_else(|| invalid("provider returned has_more=true without next_cursor"))?;
-                        if !seen_cursors.insert(next.to_owned()) {
-                            return Err(invalid("provider repeated a message pagination cursor"));
-                        }
-                    }
-
-                    self.store.persist_message_page(
-                        &local_account_id,
-                        &conversation.source_conversation_id,
-                        &page,
-                    ).await?;
-
-                    if !has_more { break; }
-                    cursor = next_cursor;
+            match sync_one_account(adapter.as_ref(), &self.store, &account).await {
+                Ok((contacts, conversations, messages)) => {
+                    self.store.record_account_sync(&local_account_id, true, None).await?;
+                    report.accounts_succeeded += 1;
+                    report.contacts_seen += contacts;
+                    report.conversations_seen += conversations;
+                    report.messages_seen += messages;
+                    report.account_results.push(AccountSyncResult {
+                        source_account_id: account.source_account_id,
+                        local_account_id: Some(local_account_id),
+                        display_name: account.display_name,
+                        status: "completed".to_owned(),
+                        error: None,
+                    });
+                }
+                Err(error) => {
+                    let message = error.to_string();
+                    self.store.record_account_sync(&local_account_id, false, Some(&message)).await?;
+                    report.accounts_failed += 1;
+                    report.account_results.push(AccountSyncResult {
+                        source_account_id: account.source_account_id,
+                        local_account_id: Some(local_account_id),
+                        display_name: account.display_name,
+                        status: "failed".to_owned(),
+                        error: Some(message),
+                    });
                 }
             }
         }
 
         Ok(report)
     }
+}
+
+async fn sync_one_account(
+    adapter: &dyn SourceAdapter,
+    store: &SyncStore,
+    account: &crate::source::SourceAccount,
+) -> AdapterResult<(u64, u64, u64)> {
+    let local_account_id = store.upsert_account(adapter.source_type(), account).await?;
+    let contacts = collect_contacts(adapter, &account.source_account_id).await?;
+    store.upsert_contacts(&local_account_id, &contacts).await?;
+
+    let conversations = collect_conversations(adapter, &account.source_account_id).await?;
+    store.upsert_conversations(&local_account_id, &conversations).await?;
+
+    let mut messages_seen = 0_u64;
+    for conversation in &conversations {
+        let mut cursor: Option<String> = None;
+        let mut seen_cursors = HashSet::new();
+        let mut page_count = 0_usize;
+
+        loop {
+            page_count += 1;
+            if page_count > MAX_PAGES_PER_COLLECTION {
+                return Err(invalid("message pagination exceeded safety limit"));
+            }
+            let page = adapter.list_messages(
+                &account.source_account_id,
+                &conversation.source_conversation_id,
+                cursor.as_deref(),
+                PAGE_SIZE,
+            ).await?;
+
+            let has_more = page.has_more;
+            let next_cursor = page.next_cursor.clone();
+            if has_more {
+                let next = next_cursor.as_deref()
+                    .ok_or_else(|| invalid("provider returned has_more=true without next_cursor"))?;
+                if !seen_cursors.insert(next.to_owned()) {
+                    return Err(invalid("provider repeated a message pagination cursor"));
+                }
+            }
+
+            messages_seen += store.persist_message_page(
+                &local_account_id,
+                &conversation.source_conversation_id,
+                &page,
+            ).await?;
+
+            if !has_more { break; }
+            cursor = next_cursor;
+        }
+    }
+
+    Ok((contacts.len() as u64, conversations.len() as u64, messages_seen))
 }
 
 async fn collect_contacts(
@@ -227,9 +290,12 @@ mod tests {
 
         let coordinator = SyncCoordinator::new(SyncStore::new(db.pool()));
         let first = coordinator.sync_source(&registry, "wx_export").await.unwrap();
-        let second = coordinator.sync_source(&registry, "import_bundle").await.unwrap();
+        let second = coordinator.sync_source(&registry, "wx_export").await.unwrap();
 
         assert_eq!(first.accounts_seen, 1);
+        assert_eq!(first.accounts_succeeded, 1);
+        assert_eq!(first.accounts_failed, 0);
+        assert_eq!(first.account_results[0].status, "completed");
         assert_eq!(first.contacts_seen, 1);
         assert_eq!(first.conversations_seen, 1);
         assert_eq!(first.messages_seen, 1);
