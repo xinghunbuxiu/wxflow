@@ -77,30 +77,50 @@ type NativeWeChatMessage = {
 };
 
 type NativeMessageResourceRead = {
-  resources: Array<{
-    tableName: string;
-    messageId: string;
-    chatId: string | null;
-    chatUsername: string | null;
-    messageLocalId: string | null;
-    messageSvrId: string | null;
-    resourceMd5: string | null;
-  }>;
-  details: Array<{
-    tableName: string;
-    resourceId: string | null;
-    messageId: string | null;
-    resourceType: string | null;
-    size: string | null;
-    createTime: string | null;
-    dataIndex: string | null;
-    filename: string | null;
-    displayName: string | null;
-  }>;
-  skippedOversizedRows: number;
-  skippedInvalidRows: number;
-  totalPackedInfoBytes: number;
-  chatNameMapEntries: number;
+  index: {
+    resources: Array<{
+      tableName: string;
+      messageId: string;
+      chatId: string | null;
+      chatUsername: string | null;
+      messageLocalId: string | null;
+      messageSvrId: string | null;
+      resourceMd5: string | null;
+    }>;
+    details: Array<{
+      tableName: string;
+      resourceId: string | null;
+      messageId: string | null;
+      resourceType: string | null;
+      size: string | null;
+      createTime: string | null;
+      dataIndex: string | null;
+      filename: string | null;
+      displayName: string | null;
+    }>;
+    skippedOversizedRows: number;
+    skippedInvalidRows: number;
+    totalPackedInfoBytes: number;
+    chatNameMapEntries: number;
+  };
+  attribution: {
+    resourceMatches: Array<{
+      messageId: string;
+      chatUsername: string | null;
+      identifier: string;
+      status: string;
+      referencingMessageCount: number;
+      candidates: Array<{ relativePath: string; fileName: string; sizeBytes: number; kind: string }>;
+    }>;
+    fileMatches: Array<{
+      messageId: string | null;
+      chatUsername: string | null;
+      requestedFilename: string;
+      status: string;
+      candidates: Array<{ relativePath: string; fileName: string; sizeBytes: number; kind: string }>;
+    }>;
+    scannedFileCount: number;
+  };
 };
 
 type DatabaseSchemaReport = {
@@ -475,22 +495,37 @@ export default function App() {
                     {resourcePreviews[`${account.accountPath}::${db.relativePath}`] && (
                       <div className="schema-report">
                         <strong>
-                          媒体索引：{resourcePreviews[`${account.accountPath}::${db.relativePath}`].resources.length} 条消息资源，
-                          {resourcePreviews[`${account.accountPath}::${db.relativePath}`].details.length} 条资源明细
+                          媒体索引：{resourcePreviews[`${account.accountPath}::${db.relativePath}`].index.resources.length} 条消息资源，
+                          {resourcePreviews[`${account.accountPath}::${db.relativePath}`].index.details.length} 条资源明细
                         </strong>
                         <small>
-                          会话映射 {resourcePreviews[`${account.accountPath}::${db.relativePath}`].chatNameMapEntries} 条；
-                          跳过超限 {resourcePreviews[`${account.accountPath}::${db.relativePath}`].skippedOversizedRows} 条；
-                          无效记录 {resourcePreviews[`${account.accountPath}::${db.relativePath}`].skippedInvalidRows} 条
+                          会话映射 {resourcePreviews[`${account.accountPath}::${db.relativePath}`].index.chatNameMapEntries} 条；
+                          跳过超限 {resourcePreviews[`${account.accountPath}::${db.relativePath}`].index.skippedOversizedRows} 条；
+                          无效记录 {resourcePreviews[`${account.accountPath}::${db.relativePath}`].index.skippedInvalidRows} 条
                         </small>
-                        {resourcePreviews[`${account.accountPath}::${db.relativePath}`].resources.slice(0, 20).map((resource) => (
+                        {resourcePreviews[`${account.accountPath}::${db.relativePath}`].index.resources.slice(0, 20).map((resource) => (
                           <small key={resource.messageId}>
                             消息 {resource.messageId} · {resource.chatUsername ?? `chat_id ${resource.chatId ?? "未知"}`} · MD5 {resource.resourceMd5 ?? "未解析"}
                           </small>
                         ))}
-                        {resourcePreviews[`${account.accountPath}::${db.relativePath}`].details.slice(0, 20).map((detail, index) => (
+                        {resourcePreviews[`${account.accountPath}::${db.relativePath}`].index.details.slice(0, 20).map((detail, index) => (
                           <small key={`${detail.resourceId ?? "resource"}:${detail.messageId ?? index}`}>
                             资源 {detail.resourceId ?? "未知"} · 消息 {detail.messageId ?? "未知"} · {detail.filename ?? detail.displayName ?? "文件名未解析"} · {detail.size ?? "大小未知"} bytes
+                          </small>
+                        ))}
+                        <strong>
+                          本地媒体文件匹配：扫描 {resourcePreviews[`${account.accountPath}::${db.relativePath}`].attribution.scannedFileCount} 个文件；
+                          图片/视频索引命中 {resourcePreviews[`${account.accountPath}::${db.relativePath}`].attribution.resourceMatches.filter((item) => item.candidates.length > 0).length} 条；
+                          文件名索引命中 {resourcePreviews[`${account.accountPath}::${db.relativePath}`].attribution.fileMatches.filter((item) => item.candidates.length > 0).length} 条
+                        </strong>
+                        {resourcePreviews[`${account.accountPath}::${db.relativePath}`].attribution.resourceMatches.slice(0, 20).map((match) => (
+                          <small key={match.messageId}>
+                            {match.chatUsername ?? "会话未知"} · 消息 {match.messageId} · {match.status} · {match.candidates.map((file) => file.relativePath).join("、") || "本地文件未命中"}
+                          </small>
+                        ))}
+                        {resourcePreviews[`${account.accountPath}::${db.relativePath}`].attribution.fileMatches.slice(0, 20).map((match, index) => (
+                          <small key={`${match.messageId ?? "unknown"}:${match.requestedFilename}:${index}`}>
+                            文件 {match.requestedFilename} · 消息 {match.messageId ?? "未知"} · {match.status} · {match.candidates.map((file) => file.relativePath).join("、") || "本地文件未命中"}
                           </small>
                         ))}
                       </div>
