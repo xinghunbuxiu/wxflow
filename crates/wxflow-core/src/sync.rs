@@ -584,6 +584,36 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn failed_message_page_rolls_back_all_messages_and_checkpoint() {
+        let (pool, store, account_id) = setup().await;
+        store.persist_message_page(&account_id, "conversation-1", &SourcePage {
+            items: vec![message("baseline", "conversation-1", "already committed")],
+            next_cursor: Some("stable-cursor".into()),
+            has_more: true,
+        }).await.unwrap();
+
+        let invalid_page = SourcePage {
+            items: vec![
+                message("new-valid", "conversation-1", "must roll back"),
+                message("wrong-conversation", "another-conversation", "invalid page item"),
+            ],
+            next_cursor: Some("must-not-commit".into()),
+            has_more: true,
+        };
+        assert!(store.persist_message_page(&account_id, "conversation-1", &invalid_page).await.is_err());
+
+        let rows: Vec<String> = sqlx::query_scalar(
+            "SELECT source_message_id FROM message ORDER BY source_message_id"
+        ).fetch_all(&pool).await.unwrap();
+        assert_eq!(rows, vec!["baseline".to_owned()]);
+
+        let cursor: Option<String> = sqlx::query_scalar(
+            "SELECT cursor FROM sync_checkpoint WHERE account_id=? AND scope_type='messages' AND source_scope_id='conversation-1'"
+        ).bind(&account_id).fetch_one(&pool).await.unwrap();
+        assert_eq!(cursor.as_deref(), Some("stable-cursor"));
+    }
+
+    #[tokio::test]
     async fn message_page_is_idempotent_and_updates_checkpoint() {
         let (pool, store, account_id) = setup().await;
         let page = SourcePage {
