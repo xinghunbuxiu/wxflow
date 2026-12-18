@@ -888,6 +888,114 @@ pub async fn list_accounts(state: State<'_, RuntimeState>) -> Result<Vec<Account
 }
 
 #[tauri::command]
+pub async fn list_engagement_notifications(
+    limit: Option<i64>,
+    state: State<'_, RuntimeState>,
+) -> Result<Vec<serde_json::Value>, String> {
+    let limit=limit.unwrap_or(50).clamp(1,200);
+    let rows=sqlx::query_as::<_,(String,String,String,String,Option<String>,Option<String>,String)>(
+        "SELECT id,kind,title,body,resource_type,resource_id,created_at FROM app_notification WHERE read_at IS NULL ORDER BY created_at DESC,id DESC LIMIT ?")
+        .bind(limit).fetch_all(&state.database_pool).await
+        .map_err(|error|format!("读取互动通知失败：{error}"))?;
+    Ok(rows.into_iter().map(|(id,kind,title,body,resource_type,resource_id,created_at)|serde_json::json!({
+        "notificationId":id,"kind":kind,"title":title,"body":body,"resourceType":resource_type,"resourceId":resource_id,"createdAt":created_at
+    })).collect())
+}
+
+#[tauri::command]
+pub async fn mark_engagement_notification_read(
+    notification_id: String,
+    state: State<'_, RuntimeState>,
+) -> Result<(), String> {
+    let result=sqlx::query("UPDATE app_notification SET read_at=CURRENT_TIMESTAMP WHERE id=? AND read_at IS NULL")
+        .bind(notification_id.trim()).execute(&state.database_pool).await
+        .map_err(|error|format!("更新互动通知失败：{error}"))?;
+    if result.rows_affected()==0 { return Err("通知不存在或已经处理".to_owned()); }
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn list_pending_engagement_plans(
+    limit: Option<i64>,
+    state: State<'_, RuntimeState>,
+) -> Result<Vec<serde_json::Value>, String> {
+    let limit=limit.unwrap_or(50).clamp(1,100);
+    let rows=sqlx::query_as::<_,(String,String,String,String,i64,i64,i64,Option<String>,Option<String>,String)>(
+        "SELECT p.id,p.title,p.objective,p.rationale,p.action_count,p.max_per_day,p.max_per_hour,p.quiet_hours_start,p.quiet_hours_end,p.created_at
+         FROM engagement_plan p WHERE p.status='pending_approval' ORDER BY p.created_at DESC,p.id DESC LIMIT ?")
+        .bind(limit).fetch_all(&state.database_pool).await
+        .map_err(|error|format!("读取待确认互动策略失败：{error}"))?;
+    Ok(rows.into_iter().map(|(id,title,objective,rationale,count,per_day,per_hour,quiet_start,quiet_end,created_at)|serde_json::json!({
+        "planId":id,"title":title,"objective":objective,"rationale":rationale,"recipientCount":count,
+        "maxPerDay":per_day,"maxPerHour":per_hour,"quietHoursStart":quiet_start,"quietHoursEnd":quiet_end,"createdAt":created_at
+    })).collect())
+}
+
+#[tauri::command]
+pub async fn get_engagement_plan_preview(
+    plan_id: String,
+    state: State<'_, RuntimeState>,
+) -> Result<serde_json::Value, String> {
+    let plan=sqlx::query_as::<_,(String,String,String,String,String,i64,i64,i64,Option<String>,Option<String>)>(
+        "SELECT title,objective,rationale,status,account_id,action_count,max_per_day,max_per_hour,quiet_hours_start,quiet_hours_end FROM engagement_plan WHERE id=?")
+        .bind(plan_id.trim()).fetch_optional(&state.database_pool).await
+        .map_err(|error|format!("读取互动策略失败：{error}"))?
+        .ok_or_else(||"互动策略不存在".to_owned())?;
+    let rows=sqlx::query_as::<_,(String,String,String,String,String,Option<String>,String,String)>(
+        "SELECT i.id,c.display_name,i.conversation_id,i.message_text,i.rationale,i.scheduled_at,i.status,i.contact_id
+         FROM engagement_plan_item i JOIN contact c ON c.id=i.contact_id
+         WHERE i.plan_id=? ORDER BY c.display_name COLLATE NOCASE,i.id LIMIT 20")
+        .bind(plan_id.trim()).fetch_all(&state.database_pool).await
+        .map_err(|error|format!("读取互动消息预览失败：{error}"))?;
+    let mut sample=Vec::new();
+    for (item_id,name,conversation_id,message_text,rationale,scheduled_at,status,contact_id) in rows {
+        let evidence=sqlx::query_as::<_,(String,Option<String>,String)>(
+            "SELECT m.id,m.content_text,m.source_created_at FROM engagement_plan_item_evidence e JOIN message m ON m.id=e.message_id WHERE e.item_id=? ORDER BY m.source_created_at,m.id LIMIT 5")
+            .bind(&item_id).fetch_all(&state.database_pool).await
+            .map_err(|error|format!("读取互动证据失败：{error}"))?;
+        sample.push(serde_json::json!({"itemId":item_id,"contactId":contact_id,"recipientName":name,"conversationId":conversation_id,
+            "messageText":message_text,"rationale":rationale,"scheduledAt":scheduled_at,"status":status,
+            "evidence":evidence.into_iter().map(|(id,content,created_at)|serde_json::json!({"messageId":id,"content":content,"createdAt":created_at})).collect::<Vec<_>>()}));
+    }
+    Ok(serde_json::json!({"planId":plan_id,"title":plan.0,"objective":plan.1,"rationale":plan.2,"status":plan.3,
+        "accountId":plan.4,"recipientCount":plan.5,"maxPerDay":plan.6,"maxPerHour":plan.7,
+        "quietHoursStart":plan.8,"quietHoursEnd":plan.9,"sampleSize":sample.len(),"sample":sample,
+        "approvalScope":"Approval applies to the exact immutable plan containing every recipient draft, not only this 20-recipient sample."}))
+}
+
+#[tauri::command]
+pub async fn review_engagement_plan(
+    plan_id: String,
+    decision: String,
+    note: Option<String>,
+    state: State<'_, RuntimeState>,
+) -> Result<serde_json::Value, String> {
+    if decision!="approve" && decision!="reject" { return Err("decision 必须为 approve 或 reject".to_owned()); }
+    if note.as_deref().map(|v|v.chars().count()>1000).unwrap_or(false) { return Err("备注不能超过 1000 个字符".to_owned()); }
+    let mut tx=state.database_pool.begin().await.map_err(|e|format!("开启互动策略事务失败：{e}"))?;
+    let old:Option<(String,i64)>=sqlx::query_as("SELECT status,action_count FROM engagement_plan WHERE id=?")
+        .bind(plan_id.trim()).fetch_optional(&mut *tx).await.map_err(|e|format!("读取互动策略失败：{e}"))?;
+    let (old_status,count)=old.ok_or_else(||"互动策略不存在".to_owned())?;
+    if old_status!="pending_approval" { return Err("只有待确认的互动策略可以审批".to_owned()); }
+    let new_status=if decision=="approve" {"approved"} else {"rejected"};
+    let item_status=if decision=="approve" {"queued"} else {"cancelled"};
+    sqlx::query("UPDATE engagement_plan SET status=?,approved_at=CASE WHEN ?='approved' THEN CURRENT_TIMESTAMP ELSE approved_at END,updated_at=CURRENT_TIMESTAMP WHERE id=?")
+        .bind(new_status).bind(new_status).bind(plan_id.trim()).execute(&mut *tx).await.map_err(|e|format!("更新互动策略失败：{e}"))?;
+    sqlx::query("UPDATE engagement_plan_item SET status=?,updated_at=CURRENT_TIMESTAMP WHERE plan_id=? AND status='awaiting_approval'")
+        .bind(item_status).bind(plan_id.trim()).execute(&mut *tx).await.map_err(|e|format!("更新互动任务失败：{e}"))?;
+    sqlx::query("INSERT INTO engagement_plan_history (id,plan_id,action,previous_status,new_status,note) VALUES (lower(hex(randomblob(16))),?,'reviewed',?,?,?)")
+        .bind(plan_id.trim()).bind(&old_status).bind(new_status).bind(note.as_deref()).execute(&mut *tx).await
+        .map_err(|e|format!("记录互动审批历史失败：{e}"))?;
+    sqlx::query("INSERT INTO app_notification (id,kind,title,body,resource_type,resource_id) VALUES (lower(hex(randomblob(16))),?,?,?,'engagement_plan',?)")
+        .bind(if decision=="approve" {"engagement_approved"} else {"engagement_rejected"})
+        .bind(if decision=="approve" {"互动策略已确认"} else {"互动策略已拒绝"})
+        .bind(format!("{}：{} 条任务已{}。",plan_id,count,if decision=="approve" {"进入待发送队列"} else {"取消"}))
+        .bind(plan_id.trim()).execute(&mut *tx).await.map_err(|e|format!("创建互动通知失败：{e}"))?;
+    tx.commit().await.map_err(|e|format!("提交互动审批失败：{e}"))?;
+    Ok(serde_json::json!({"planId":plan_id,"status":new_status,"queued":if decision=="approve" {count} else {0},"cancelled":if decision=="reject" {count} else {0},"sent":0}))
+}
+
+#[tauri::command]
 pub async fn archive_source_account(account_id: String, state: State<'_, RuntimeState>) -> Result<(), String> {
     wxflow_core::sync::SyncStore::new(state.database_pool.clone()).archive_account(&account_id)
         .await.map_err(|error| format!("归档账号失败：{error}"))
