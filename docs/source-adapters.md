@@ -154,3 +154,8 @@ already committed pages remain safe to replay.
 ImportBundleAdapter can therefore populate the same local database on Windows
 x64 and macOS Intel. It remains an explicit import source, not a live WeChat
 connection.
+
+
+The desktop app accepts the documented [wxflow JSON Bundle v1](import-bundle-v1.md)
+format through its local import panel. This is an interchange contract; an
+external provider/export converter must map source data into this format.
