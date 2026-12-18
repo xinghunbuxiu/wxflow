@@ -59,9 +59,36 @@ pub struct SourcePage<T> {
     pub has_more: bool,
 }
 
+/// Runtime targets an adapter has explicitly validated. This is a
+/// capability declaration, not a guess based on the host operating system.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SourcePlatform {
+    WindowsX64,
+    MacosIntel,
+    Any,
+}
+
+/// Features a provider can actually deliver. Import-only providers must not
+/// advertise incremental sync or live events.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SourceCapabilities {
+    pub supported_platforms: Vec<SourcePlatform>,
+    pub supports_accounts: bool,
+    pub supports_contacts: bool,
+    pub supports_conversations: bool,
+    pub supports_messages: bool,
+    pub supports_search: bool,
+    pub supports_import: bool,
+    pub supports_incremental_sync: bool,
+    pub supports_live_events: bool,
+}
+
 #[async_trait::async_trait]
 pub trait SourceAdapter: Send + Sync {
     fn source_type(&self) -> &'static str;
+
+    fn capabilities(&self) -> SourceCapabilities;
 
     async fn list_accounts(&self) -> AdapterResult<Vec<SourceAccount>>;
 
@@ -94,4 +121,30 @@ pub trait SourceAdapter: Send + Sync {
         cursor: Option<&str>,
         limit: u32,
     ) -> AdapterResult<SourcePage<SourceMessage>>;
+}
+
+
+#[cfg(test)]
+mod capability_tests {
+    use super::*;
+
+    #[test]
+    fn import_only_provider_does_not_claim_live_sync() {
+        let capabilities = SourceCapabilities {
+            supported_platforms: vec![SourcePlatform::MacosIntel],
+            supports_accounts: true,
+            supports_contacts: true,
+            supports_conversations: true,
+            supports_messages: true,
+            supports_search: false,
+            supports_import: true,
+            supports_incremental_sync: false,
+            supports_live_events: false,
+        };
+
+        assert!(capabilities.supports_import);
+        assert!(!capabilities.supports_incremental_sync);
+        assert!(!capabilities.supports_live_events);
+        assert_eq!(capabilities.supported_platforms, vec![SourcePlatform::MacosIntel]);
+    }
 }
