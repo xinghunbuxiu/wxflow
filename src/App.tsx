@@ -74,6 +74,19 @@ type LocalTimelineMessage = {
   attachments: LocalTimelineAttachment[];
 };
 
+type EngagementDeliveryReadiness = {
+  automaticSendReady: boolean;
+  dispatchEnabled: boolean;
+  reason: string;
+  hostPlatform: string;
+  queue: { queued: number; sending: number; sent: number; failed: number; cancelled: number };
+  transports: Array<{
+    transportType: string; instanceId: string; eligibleForAutomaticSend: boolean;
+    supportsAccountVerification: boolean; supportsRecipientVerification: boolean;
+    supportsDeliveryReceipts: boolean; supportsIdempotency: boolean;
+    supportedPlatforms: string[];
+  }>;
+};
 type EngagementNotification = {
   notificationId: string; kind: string; title: string; body: string;
   resourceType: string | null; resourceId: string | null; createdAt: string;
@@ -286,6 +299,7 @@ export default function App() {
   const [timelineLoading, setTimelineLoading] = useState(false);
   const [timelineError, setTimelineError] = useState<string | null>(null);
   const [engagementNotifications, setEngagementNotifications] = useState<EngagementNotification[]>([]);
+  const [engagementReadiness, setEngagementReadiness] = useState<EngagementDeliveryReadiness | null>(null);
   const [pendingEngagementPlans, setPendingEngagementPlans] = useState<PendingEngagementPlan[]>([]);
   const [engagementPreview, setEngagementPreview] = useState<EngagementPlanPreview | null>(null);
   const [engagementError, setEngagementError] = useState<string | null>(null);
@@ -346,9 +360,10 @@ export default function App() {
     let active = true;
     const refresh = async () => {
       try {
-        const [notifications, plans] = await Promise.all([
+        const [notifications, plans, readiness] = await Promise.all([
           invoke<EngagementNotification[]>("list_engagement_notifications", { limit: 100 }),
           invoke<PendingEngagementPlan[]>("list_pending_engagement_plans", { limit: 100 }),
+          invoke<EngagementDeliveryReadiness>("get_engagement_delivery_readiness"),
         ]);
         if (active) {
           const known = knownEngagementNotificationIds.current;
@@ -367,6 +382,7 @@ export default function App() {
           }
           setEngagementNotifications(notifications);
           setPendingEngagementPlans(plans);
+          setEngagementReadiness(readiness);
           setEngagementError(null);
         }
       } catch (reason) {
@@ -391,11 +407,12 @@ export default function App() {
     try {
       await invoke("review_engagement_plan", { planId, decision, note: null });
       setEngagementPreview(null);
-      const [notifications, plans] = await Promise.all([
+      const [notifications, plans, readiness] = await Promise.all([
         invoke<EngagementNotification[]>("list_engagement_notifications", { limit: 100 }),
         invoke<PendingEngagementPlan[]>("list_pending_engagement_plans", { limit: 100 }),
+        invoke<EngagementDeliveryReadiness>("get_engagement_delivery_readiness"),
       ]);
-      setEngagementNotifications(notifications); setPendingEngagementPlans(plans);
+      setEngagementNotifications(notifications); setPendingEngagementPlans(plans); setEngagementReadiness(readiness);
     } catch (reason) { setEngagementError(reason instanceof Error ? reason.message : String(reason)); }
     finally { setEngagementBusy(false); }
   };
@@ -766,6 +783,12 @@ export default function App() {
           <span className="connection-state">{pendingEngagementPlans.length} 项待确认 · {engagementNotifications.length} 条通知</span>
         </div>
         <p className="muted">助手可在后台生成批量互动方案；你只需审核策略范围和抽样内容。未确认的方案不会发送。确认后进入受限队列，不代表已经送达。</p>
+        {engagementReadiness && <div className="schema-report">
+          <strong>微信发送通道：{engagementReadiness.automaticSendReady ? "已登记安全能力" : "尚未接通"}</strong>
+          <small>{engagementReadiness.reason}</small>
+          <small>当前平台：{engagementReadiness.hostPlatform} · 队列：待发送 {engagementReadiness.queue.queued} / 发送中 {engagementReadiness.queue.sending} / 已确认送达 {engagementReadiness.queue.sent} / 失败 {engagementReadiness.queue.failed}</small>
+          <small>即使策略已批准，发送执行器仍保持关闭；不会把排队状态误报为发送成功。</small>
+        </div>}
         {engagementError && <p className="error-text">{engagementError}</p>}
         {engagementNotifications.length > 0 && <div className="schema-report">
           <strong>通知</strong>
