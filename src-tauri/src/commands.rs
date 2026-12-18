@@ -1065,14 +1065,14 @@ pub async fn list_pending_engagement_plans(
     state: State<'_, RuntimeState>,
 ) -> Result<Vec<serde_json::Value>, String> {
     let limit=limit.unwrap_or(50).clamp(1,100);
-    let rows=sqlx::query_as::<_,(String,String,String,String,String,i64,i64,i64,Option<String>,Option<String>,String)>(
-        "SELECT p.id,p.title,p.objective,p.rationale,p.status,p.action_count,p.max_per_day,p.max_per_hour,p.quiet_hours_start,p.quiet_hours_end,p.created_at
+    let rows=sqlx::query_as::<_,(String,String,String,String,String,i64,i64,i64,Option<String>,Option<String>,Option<String>,String)>(
+        "SELECT p.id,p.title,p.objective,p.rationale,p.status,p.action_count,p.max_per_day,p.max_per_hour,p.quiet_hours_start,p.quiet_hours_end,p.quiet_hours_timezone,p.created_at
          FROM engagement_plan p WHERE p.status IN ('pending_approval','approved','paused') ORDER BY p.created_at DESC,p.id DESC LIMIT ?")
         .bind(limit).fetch_all(&state.database_pool).await
         .map_err(|error|format!("读取互动策略失败：{error}"))?;
-    Ok(rows.into_iter().map(|(id,title,objective,rationale,status,count,per_day,per_hour,quiet_start,quiet_end,created_at)|serde_json::json!({
+    Ok(rows.into_iter().map(|(id,title,objective,rationale,status,count,per_day,per_hour,quiet_start,quiet_end,quiet_timezone,created_at)|serde_json::json!({
         "planId":id,"title":title,"objective":objective,"rationale":rationale,"status":status,"recipientCount":count,
-        "maxPerDay":per_day,"maxPerHour":per_hour,"quietHoursStart":quiet_start,"quietHoursEnd":quiet_end,"createdAt":created_at
+        "maxPerDay":per_day,"maxPerHour":per_hour,"quietHoursStart":quiet_start,"quietHoursEnd":quiet_end,"quietHoursTimezone":quiet_timezone,"createdAt":created_at
     })).collect())
 }
 
@@ -1091,8 +1091,8 @@ pub async fn get_engagement_plan_preview(
         return Err("客户筛选词不能超过 120 个字符".to_owned());
     }
     let like=query.as_ref().map(|value|format!("%{value}%"));
-    let plan=sqlx::query_as::<_,(String,String,String,String,String,i64,i64,i64,Option<String>,Option<String>)>(
-        "SELECT title,objective,rationale,status,account_id,action_count,max_per_day,max_per_hour,quiet_hours_start,quiet_hours_end FROM engagement_plan WHERE id=?")
+    let plan=sqlx::query_as::<_,(String,String,String,String,String,i64,i64,i64,Option<String>,Option<String>,Option<String>)>(
+        "SELECT title,objective,rationale,status,account_id,action_count,max_per_day,max_per_hour,quiet_hours_start,quiet_hours_end,quiet_hours_timezone FROM engagement_plan WHERE id=?")
         .bind(plan_id.trim()).fetch_optional(&state.database_pool).await
         .map_err(|error|format!("读取互动策略失败：{error}"))?
         .ok_or_else(||"互动策略不存在".to_owned())?;
@@ -1128,7 +1128,7 @@ pub async fn get_engagement_plan_preview(
     let total=summary.0;
     Ok(serde_json::json!({"planId":plan_id,"title":plan.0,"objective":plan.1,"rationale":plan.2,"status":plan.3,
         "accountId":plan.4,"recipientCount":plan.5,"maxPerDay":plan.6,"maxPerHour":plan.7,
-        "quietHoursStart":plan.8,"quietHoursEnd":plan.9,
+        "quietHoursStart":plan.8,"quietHoursEnd":plan.9,"quietHoursTimezone":plan.10,
         "summary":{"matchedRecipients":total,"awaitingApproval":summary.1.unwrap_or(0),"queued":summary.2.unwrap_or(0),
             "sent":summary.3.unwrap_or(0),"scheduled":summary.4.unwrap_or(0),"withEvidence":summary.5.unwrap_or(0)},
         "offset":offset,"limit":limit,"totalMatching":total,"hasMore":offset+(items.len() as i64)<total,
