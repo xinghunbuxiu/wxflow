@@ -1,30 +1,15 @@
-# WeFlow CLI provider
+# Legacy WeFlow research note
 
-wxflow can read a locally running WeFlow CLI HTTP API through the native Rust adapter in wxflow-core. wxflow does not copy WeFlow's database-key extraction implementation; the WeFlow CLI remains a separately installed local provider.
+This document is retained only as historical research context. **wxflow no longer uses WeFlow CLI as a runtime provider or product dependency.** The desktop application must not ask users to install, configure, start, or pay for WeFlow CLI.
 
-## Local setup
+The implementation direction is a wxflow-owned WeChat data engine:
 
-1. Install a WeFlow CLI release that supports the current WeChat desktop version and the host architecture.
-2. Configure one WeFlow profile for one WeChat account and verify it with the WeFlow database test command.
-3. Start its command API on loopback only, for example:
+1. Discover local WeChat account directories and inventory database files.
+2. Identify database formats and versions without changing source files.
+3. Implement an independently maintained, read-only database access layer.
+4. Decode contacts, sessions, messages and media into wxflow's SourceAdapter model.
+5. Maintain per-account incremental synchronization and evidence provenance.
 
-   `weflow serve --api-only --no-browser --host 127.0.0.1 --port 18108 --api-token <local-token>`
+External projects and public format documentation may be studied for interoperability research. Do not copy code or binaries with incompatible licenses. In particular, no WeFlow CLI executable, helper, HTTP API, or source code is part of wxflow's runtime.
 
-4. Configure wxflow with the matching loopback endpoint, API token, provider instance ID and wxid.
-5. Run a sync. Contacts and sessions are read as snapshots; message history is paginated and subsequent syncs use the opaque WeFlow message cursor.
-
-For multiple WeChat accounts, use one WeFlow profile/server endpoint per account. Do not point two accounts at one active WeFlow profile. Keep each API bound to 127.0.0.1 or ::1; wxflow rejects non-loopback endpoints.
-
-## Data handling
-
-- wxflow uses read-only WeFlow API routes for accounts, contacts, sessions, messages and search.
-- It does not call WeFlow export, key extraction, backup restore, or any write-capable route.
-- wxflow never sends messages, adds contacts, deletes data or changes WeChat state.
-- WeFlow message cursors remain opaque and are stored per local account and conversation.
-- Message order is normalized to oldest-first for storage; the original WeFlow row fields and cursor are retained in raw metadata.
-
-## Licensing and future distribution
-
-WeFlow CLI is a separate upstream project. Its repository declares the CLI workspace under Unlicense but identifies its macOS key-helper code as derived from WeFlow desktop under CC BY-NC-SA 4.0. That means the current self-use integration must not be represented as commercially cleared. Before commercial distribution, obtain the required permissions or replace the restricted key-helper dependency with a separately licensed implementation. wxflow does not bundle or redistribute the WeFlow executable or its key-helper source.
-
-Upstream: https://github.com/aboelf/WeFlow-cli
+Current implementation status is documented in `README.md` and `docs/wechat-native-engine.md`.
