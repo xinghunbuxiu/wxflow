@@ -285,6 +285,67 @@ pub fn link_wechat_resources_to_messages(
     })
 }
 
+#[derive(Debug, Clone, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WeChatNativeImportInput {
+    pub relative_path: String,
+    pub key_candidate: Option<String>,
+}
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WeChatNativeImportResult {
+    pub report: wxflow_core::wechat_import::NativeImportReport,
+    pub shard_errors: Vec<String>,
+}
+
+#[tauri::command]
+pub async fn import_native_wechat_messages(
+    account_root: String,
+    source_account_id: String,
+    display_name: Option<String>,
+    message_databases: Vec<WeChatNativeImportInput>,
+    per_table_limit: Option<usize>,
+    app: tauri::AppHandle,
+    state: State<'_, RuntimeState>,
+) -> Result<WeChatNativeImportResult, String> {
+    if message_databases.is_empty() || message_databases.len() > 64 {
+        return Err("请选择 1 到 64 个微信消息数据库分片".to_owned());
+    }
+    let cache_root = app.path().app_cache_dir()
+        .map_err(|error| format!("无法获取 wxflow 缓存目录: {error}"))?
+        .join("wechat-snapshots");
+    let account_path = std::path::Path::new(&account_root);
+    let mut messages = Vec::new();
+    let mut shard_errors = Vec::new();
+    for input in &message_databases {
+        match wxflow_core::wechat_messages::read_messages_from_database_file(
+            account_path,
+            &input.relative_path,
+            &cache_root,
+            input.key_candidate.as_deref(),
+            per_table_limit.unwrap_or(5_000),
+        ) {
+            Ok(mut rows) => messages.append(&mut rows),
+            Err(error) => shard_errors.push(format!("{}：{error}", input.relative_path)),
+        }
+    }
+    if messages.is_empty() {
+        return Err(if shard_errors.is_empty() {
+            "所选数据库没有读取到消息记录".to_owned()
+        } else {
+            format!("没有可导入的消息分片：{}", shard_errors.join("；"))
+        });
+    }
+    let report = wxflow_core::wechat_import::import_native_messages(
+        state.database_pool.clone(),
+        &source_account_id,
+        display_name.as_deref(),
+        messages,
+    ).await?;
+    Ok(WeChatNativeImportResult { report, shard_errors })
+}
+
 #[tauri::command]
 pub fn get_service_status(state: State<'_, RuntimeState>) -> wxflow_core::status::RuntimeStatus {
     state.status()
