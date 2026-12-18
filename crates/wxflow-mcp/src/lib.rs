@@ -240,47 +240,31 @@ impl WxflowMcp {
             "SELECT c.id,c.account_id,c.display_name,c.remark,c.contact_type,a.display_name,a.source_type FROM contact c JOIN source_account a ON a.id=c.account_id WHERE c.id=?"
         ).bind(args.contact_id.trim()).fetch_optional(&self.pool).await.map_err(db_error)?
             .ok_or_else(|| rmcp::ErrorData::invalid_params("contact_id was not found", None))?;
-        let rows = sqlx::query_as::<_, (String,String,String,String,f64,String,String,String,Option<String>)>(
-            "SELECT id,fact_key,fact_value,evidence_kind,confidence,review_state,lifecycle_state,first_observed_at,last_confirmed_at FROM customer_fact WHERE contact_id=? ORDER BY updated_at DESC"
+        let rows = sqlx::query_as::<_, (String,String,String,String,f64,String,String,String,Option<String>,Option<String>)>(
+            "SELECT id,fact_key,fact_value,evidence_kind,confidence,review_state,lifecycle_state,first_observed_at,last_confirmed_at,superseded_by_fact_id FROM customer_fact WHERE contact_id=? ORDER BY updated_at DESC"
         ).bind(&args.contact_id).fetch_all(&self.pool).await.map_err(db_error)?;
         let mut facts=Vec::new();
-        for (id,key,value,kind,confidence,review,lifecycle,first_seen,last_confirmed) in rows {
+        for (id,key,value,kind,confidence,review,lifecycle,first_seen,last_confirmed,superseded_by) in rows {
             let evidence=sqlx::query_as::<_,(String,String,Option<String>,String)>(
                 "SELECT e.message_id,e.evidence_role,e.excerpt,m.source_created_at FROM customer_fact_evidence e JOIN message m ON m.id=e.message_id WHERE e.fact_id=? ORDER BY m.source_created_at"
             ).bind(&id).fetch_all(&self.pool).await.map_err(db_error)?;
-            facts.push(serde_json::json!({"id":id,"factKey":key,"factValue":value,"evidenceKind":kind,"confidence":confidence,"reviewState":review,"lifecycleState":lifecycle,"firstObservedAt":first_seen,"lastConfirmedAt":last_confirmed,"evidence":evidence.into_iter().map(|(message_id,role,excerpt,created_at)|serde_json::json!({"messageId":message_id,"role":role,"excerpt":excerpt,"sourceCreatedAt":created_at})).collect::<Vec<_>>()}));
+            facts.push(serde_json::json!({"id":id,"factKey":key,"factValue":value,"evidenceKind":kind,"confidence":confidence,"reviewState":review,"lifecycleState":lifecycle,"firstObservedAt":first_seen,"lastConfirmedAt":last_confirmed,"supersededByFactId":superseded_by,"evidence":evidence.into_iter().map(|(message_id,role,excerpt,created_at)|serde_json::json!({"messageId":message_id,"role":role,"excerpt":excerpt,"sourceCreatedAt":created_at})).collect::<Vec<_>>()}));
         }
         serde_json::to_string(&serde_json::json!({"contact":{"id":contact.0,"accountId":contact.1,"displayName":contact.2,"remark":contact.3,"contactType":contact.4,"accountDisplayName":contact.5,"sourceType":contact.6},"facts":facts})).map_err(json_error)
     }
 
-    #[tool(description = "Record a proposed customer fact in wxflow's local database only. Evidence messages must belong to the same local account as the contact. New facts are unreviewed and preserve explicit/observed/inferred classification; WeChat is never modified.")]
+    #[tool(description = "Record a proposed customer fact in wxflow's local database only. Evidence messages must be authored by the target contact in the same account. New facts are unreviewed and an audit history entry is created. WeChat is never modified.")]
     async fn record_customer_fact(&self, Parameters(args): Parameters<RecordCustomerFactArgs>) -> Result<String, rmcp::ErrorData> {
-        let key=args.fact_key.trim(); let value=args.fact_value.trim();
-        if key.is_empty() || value.is_empty() { return Err(rmcp::ErrorData::invalid_params("fact_key and fact_value must not be empty",None)); }
-        if !matches!(args.evidence_kind.as_str(),"explicit"|"observed"|"inferred") { return Err(rmcp::ErrorData::invalid_params("evidence_kind must be explicit, observed, or inferred",None)); }
-        if !args.confidence.is_finite() || !(0.0..=1.0).contains(&args.confidence) { return Err(rmcp::ErrorData::invalid_params("confidence must be between 0 and 1",None)); }
-        if args.evidence_message_ids.is_empty() { return Err(rmcp::ErrorData::invalid_params("at least one evidence message is required",None)); }
-        let mut unique=std::collections::HashSet::new();
-        if args.evidence_message_ids.iter().any(|id|id.trim().is_empty()||!unique.insert(id.trim().to_owned())) { return Err(rmcp::ErrorData::invalid_params("evidence message IDs must be non-empty and unique",None)); }
-        let account_id:String=sqlx::query_scalar("SELECT account_id FROM contact WHERE id=?").bind(args.contact_id.trim()).fetch_optional(&self.pool).await.map_err(db_error)?
-            .ok_or_else(||rmcp::ErrorData::invalid_params("contact_id was not found",None))?;
-        let mut tx=self.pool.begin().await.map_err(db_error)?;
-        for mid in &args.evidence_message_ids {
-            let exists:Option<i64>=sqlx::query_scalar("SELECT 1 FROM message m JOIN conversation c ON c.id=m.conversation_id WHERE m.id=? AND c.account_id=? AND m.sender_contact_id=?")
-                .bind(mid.trim()).bind(&account_id).bind(args.contact_id.trim()).fetch_optional(&mut *tx).await.map_err(db_error)?;
-            if exists.is_none() { return Err(rmcp::ErrorData::invalid_params(format!("evidence message '{mid}' is outside the contact's account"),None)); }
-        }
-        let id=uuid::Uuid::new_v4().to_string();
-        sqlx::query("INSERT INTO customer_fact (id,contact_id,fact_key,fact_value,evidence_kind,confidence,review_state,lifecycle_state,first_observed_at) VALUES (?,?,?,?,?,?,'unreviewed','current',CURRENT_TIMESTAMP)")
-            .bind(&id).bind(args.contact_id.trim()).bind(key).bind(value).bind(&args.evidence_kind).bind(args.confidence).execute(&mut *tx).await.map_err(db_error)?;
-        for mid in &args.evidence_message_ids {
-            sqlx::query("INSERT INTO customer_fact_evidence (fact_id,message_id,evidence_role) VALUES (?,?,'supports')")
-                .bind(&id).bind(mid.trim()).execute(&mut *tx).await.map_err(db_error)?;
-        }
-        tx.commit().await.map_err(db_error)?;
-        serde_json::to_string(&serde_json::json!({"id":id,"contactId":args.contact_id,"factKey":key,"factValue":value,"evidenceKind":args.evidence_kind,"confidence":args.confidence,"reviewState":"unreviewed","lifecycleState":"current","evidenceMessageIds":args.evidence_message_ids})).map_err(json_error)
+        let id=CustomerStore::new(self.pool.clone())
+            .record_fact(&args.contact_id,&args.fact_key,&args.fact_value,&args.evidence_kind,args.confidence,&args.evidence_message_ids)
+            .await.map_err(|e|rmcp::ErrorData::invalid_params(e.to_string(),None))?;
+        Ok(serde_json::json!({
+            "id":id,"contactId":args.contact_id,"factKey":args.fact_key.trim(),
+            "factValue":args.fact_value.trim(),"evidenceKind":args.evidence_kind,
+            "confidence":args.confidence,"reviewState":"unreviewed","lifecycleState":"current",
+            "evidenceMessageIds":args.evidence_message_ids
+        }).to_string())
     }
-
 
     #[tool(description = "Review a customer fact. review_state: unreviewed, confirmed, corrected, rejected. lifecycle_state: current, superseded, disputed, withdrawn. Every change is appended to fact history.")]
     async fn review_customer_fact(&self, Parameters(args): Parameters<ReviewCustomerFactArgs>) -> Result<String, rmcp::ErrorData> {
