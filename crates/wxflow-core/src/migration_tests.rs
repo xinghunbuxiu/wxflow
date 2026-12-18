@@ -38,6 +38,14 @@ async fn source_instance_migration_preserves_existing_graph_and_foreign_keys() {
         .execute(&pool).await.unwrap();
     sqlx::query("COMMIT").execute(&pool).await.unwrap();
 
+    sqlx::raw_sql(include_str!("../migrations/0005_provider_instance.sql"))
+        .execute(&pool).await.unwrap();
+
+    let seeded_instances: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM source_instance WHERE source_type = 'wxauto' AND id = 'legacy-default'"
+    ).fetch_one(&pool).await.unwrap();
+    assert_eq!(seeded_instances, 1);
+
     let instance_id: String = sqlx::query_scalar(
         "SELECT source_instance_id FROM source_account WHERE id = 'account-old'"
     ).fetch_one(&pool).await.unwrap();
