@@ -60,7 +60,7 @@ async fn source_instance_migration_preserves_existing_graph_and_foreign_keys() {
 
     let fk_violations = sqlx::query("PRAGMA foreign_key_check")
         .fetch_all(&pool).await.unwrap();
-    assert!(fk_violations.is_empty(), "foreign key violations: {fk_violations:?}");
+    assert!(fk_violations.is_empty(), "foreign_key_check returned {} violation(s)", fk_violations.len());
 
     sqlx::query("INSERT INTO source_account (id, source_type, source_instance_id, source_account_id) VALUES ('account-new-instance', 'wxauto', 'instance-2', 'wxid-self')")
         .execute(&pool).await.unwrap();
