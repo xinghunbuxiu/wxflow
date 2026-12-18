@@ -511,6 +511,14 @@ mod tests {
     }
 
     #[test]
+    fn rejects_traversal_paths_for_dat_file_decode() {
+        let root = temp_root();
+        assert!(decode_image_dat_v2_file(&root, "../outside.dat", "123456", "wxid_demo").is_err());
+        assert!(decode_image_dat_v2_file(&root, "/tmp/outside.dat", "123456", "wxid_demo").is_err());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn rejects_symlink_account_roots() {
         let root = temp_root();
         let target = root.join("target");
