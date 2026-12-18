@@ -142,3 +142,12 @@ The desktop runtime now owns a process-scoped lock registry for outbound UI work
 This is intentionally not a send implementation: the lock does not focus windows, select recipients, read composer values, paste text, press Enter, or claim a receipt. The platform driver must hold the guard across its complete select/verify/compose/submit/receipt-observation sequence. Different WeChat PIDs have independent locks; operations targeting the same PID cannot interleave.
 
 The remaining hard dependency is still real-client selector calibration. Until a supported client version exposes controls that can be selected and verified without reading message bodies, the adapter must fail closed and sending remains disabled.
+
+
+## Calibrated selector profiles (fail-closed)
+
+A versioned selector-profile model is now part of the desktop runtime. A profile is scoped to one exact WeChat PID, platform and client version. It requires four independently calibrated controls: main window, conversation header, composer and outgoing-message list. Every selector must use a stable accessibility identifier, UI Automation ID or control class together with its role; visible nickname or message text is not an accepted selector key.
+
+Before a driver can use a profile, its metadata-only inspection must resolve each required selector exactly once. Missing controls and duplicate matches both fail closed; the implementation must not pick the first match or fall back to a visible label. Profiles are platform- and client-version-specific and must be recalibrated after client UI changes.
+
+This commit adds the profile schema and validation rules only. It deliberately does not invent WeChat selectors or execute UI actions. The currently inspected tree does not yet provide a verified outgoing-message identity/receipt, so the transport remains unavailable. The next step is to capture a local metadata-only tree from the target Mac/Windows WeChat build, calibrate the four selectors, and implement native element operations against those observed controls.
