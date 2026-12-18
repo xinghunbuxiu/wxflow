@@ -36,6 +36,31 @@ struct ClaimedItem {
     max_per_hour: i64,
     quiet_hours_start: Option<String>,
     quiet_hours_end: Option<String>,
+    quiet_hours_timezone: Option<String>,
+}
+
+
+/// Validate an IANA timezone identifier before it is persisted with an engagement plan.
+pub fn is_valid_iana_timezone(value:&str)->bool {
+    value.parse::<chrono_tz::Tz>().is_ok()
+}
+
+fn quiet_hours_active(start:&str,end:&str,timezone:&str)->Result<bool,String> {
+    use chrono::Timelike;
+    let parse_clock=|value:&str|->Option<u32>{
+        let (hours,minutes)=value.split_once(':')?;
+        let hours=hours.parse::<u32>().ok()?;
+        let minutes=minutes.parse::<u32>().ok()?;
+        if hours>23 || minutes>59 { return None; }
+        Some(hours*60+minutes)
+    };
+    let start=parse_clock(start).ok_or_else(||"quiet_hours_start must use HH:MM".to_owned())?;
+    let end=parse_clock(end).ok_or_else(||"quiet_hours_end must use HH:MM".to_owned())?;
+    let timezone=timezone.parse::<chrono_tz::Tz>()
+        .map_err(|_|format!("unknown IANA timezone: {timezone}"))?;
+    let local_now=chrono::Utc::now().with_timezone(&timezone);
+    let now=local_now.hour()*60+local_now.minute();
+    Ok(if start<=end { now>=start && now<end } else { now>=start || now<end })
 }
 
 /// Claim and execute at most one message. The claim is atomic across workers.
@@ -103,12 +128,12 @@ pub async fn dispatch_one(
 
     let row = sqlx::query_as::<_,(
         String,String,String,String,String,String,String,String,String,
-        i64,i64,i64,Option<String>,Option<String>
+        i64,i64,i64,Option<String>,Option<String>,Option<String>
     )>(
         "SELECT i.id,p.account_id,a.source_account_id,c.id,c.source_contact_id,
                 v.id,v.conversation_type,i.message_text,i.idempotency_key,
                 i.attempt_count,p.max_per_day,p.max_per_hour,
-                p.quiet_hours_start,p.quiet_hours_end
+                p.quiet_hours_start,p.quiet_hours_end,p.quiet_hours_timezone
          FROM engagement_plan_item i
          JOIN engagement_plan p ON p.id=i.plan_id
          JOIN source_account a ON a.id=p.account_id
@@ -135,7 +160,7 @@ pub async fn dispatch_one(
         contact_id: row.3, source_contact_id: row.4, conversation_id: row.5,
         conversation_type: row.6, message_text: row.7,
         idempotency_key: row.8, attempt_no: row.9, max_per_day: row.10,
-        max_per_hour: row.11, quiet_hours_start: row.12, quiet_hours_end: row.13,
+        max_per_hour: row.11, quiet_hours_start: row.12, quiet_hours_end: row.13, quiet_hours_timezone: row.14,
     };
 
     if item.conversation_type != "direct" {
@@ -144,11 +169,24 @@ pub async fn dispatch_one(
         return Ok(DispatchOutcome::Failed { item_id, reason: "only direct conversations can receive automated messages".to_owned() });
     }
 
-    // Quiet-hour values without an explicit timezone are unsafe to interpret.
-    if item.quiet_hours_start.is_some() || item.quiet_hours_end.is_some() {
-        release_claim(&mut tx, &item, &lease, "quiet_hours_timezone_missing", "Plan quiet hours cannot be evaluated without an explicit IANA timezone").await?;
-        tx.commit().await.map_err(|e| format!("commit timezone deferral: {e}"))?;
-        return Ok(DispatchOutcome::Deferred("计划设置了免打扰时段，但尚未配置时区；已暂缓发送。".to_owned()));
+    if let (Some(start),Some(end))=(item.quiet_hours_start.as_deref(),item.quiet_hours_end.as_deref()) {
+        let active=match item.quiet_hours_timezone.as_deref() {
+            Some(timezone)=>quiet_hours_active(start,end,timezone),
+            None=>Err("quiet hours require an explicit IANA timezone".to_owned()),
+        };
+        match active {
+            Ok(true)=>{
+                release_claim(&mut tx,&item,&lease,"quiet_hours_active","Current local time is inside the configured quiet-hour window").await?;
+                tx.commit().await.map_err(|e|format!("commit quiet-hour deferral: {e}"))?;
+                return Ok(DispatchOutcome::Deferred("当前处于该账号配置的免打扰时段，任务已保留在队列。".to_owned()));
+            }
+            Ok(false)=>{},
+            Err(reason)=>{
+                release_claim(&mut tx,&item,&lease,"quiet_hours_timezone_invalid",&reason).await?;
+                tx.commit().await.map_err(|e|format!("commit invalid timezone deferral: {e}"))?;
+                return Ok(DispatchOutcome::Deferred(format!("免打扰时区配置无效，任务已暂缓：{reason}")));
+            }
+        }
     }
 
     let limits = sqlx::query_as::<_,(i64,i64)>(
