@@ -6,7 +6,7 @@ use crate::source::{SourceAdapter, SourceCapabilities, SourcePlatform};
 /// provider must never prevent the local database or MCP service from starting.
 #[derive(Clone, Default)]
 pub struct SourceRegistry {
-    adapters: HashMap<&'static str, Arc<dyn SourceAdapter>>,
+    adapters: HashMap<String, Arc<dyn SourceAdapter>>,
 }
 
 impl SourceRegistry {
@@ -15,7 +15,7 @@ impl SourceRegistry {
     /// Register one provider under its stable source type.
     /// Duplicate registrations are rejected instead of silently replacing one.
     pub fn register(&mut self, adapter: Arc<dyn SourceAdapter>) -> Result<(), RegistryError> {
-        let source_type = adapter.source_type();
+        let source_type = adapter.source_type().to_owned();
         if self.adapters.contains_key(source_type) {
             return Err(RegistryError::AlreadyRegistered(source_type.to_owned()));
         }
@@ -29,11 +29,11 @@ impl SourceRegistry {
     }
 
     /// Returns only adapters that explicitly declare support for this build target.
-    pub fn available(&self) -> Vec<(&'static str, SourceCapabilities)> {
+    pub fn available(&self) -> Vec<(String, SourceCapabilities)> {
         self.adapters.iter().filter_map(|(source_type, adapter)| {
             let capabilities = adapter.capabilities();
             supports_current_platform(&capabilities.supported_platforms)
-                .then_some((*source_type, capabilities))
+                .then_some((source_type.clone(), capabilities))
         }).collect()
     }
 
