@@ -95,6 +95,10 @@ type EngagementDeliveryReadiness = {
     supportedPlatforms: string[];
   }>;
 };
+type PendingDeliveryHold = {
+  itemId: string; resolution: "pending" | "reconciled_not_sent"; reason: string;
+  createdAt: string; recipientName: string; messageText: string; attemptCount: number; planTitle: string;
+};
 type EngagementNotification = {
   notificationId: string; kind: string; title: string; body: string;
   resourceType: string | null; resourceId: string | null; createdAt: string;
@@ -309,6 +313,7 @@ export default function App() {
   const [timelineLoading, setTimelineLoading] = useState(false);
   const [timelineError, setTimelineError] = useState<string | null>(null);
   const [engagementNotifications, setEngagementNotifications] = useState<EngagementNotification[]>([]);
+  const [pendingDeliveryHolds, setPendingDeliveryHolds] = useState<PendingDeliveryHold[]>([]);
   const [engagementReadiness, setEngagementReadiness] = useState<EngagementDeliveryReadiness | null>(null);
   const [wechatAutomationReadiness, setWechatAutomationReadiness] = useState<WeChatAutomationReadiness | null>(null);
   const [pendingEngagementPlans, setPendingEngagementPlans] = useState<PendingEngagementPlan[]>([]);
@@ -372,11 +377,12 @@ export default function App() {
     let active = true;
     const refresh = async () => {
       try {
-        const [notifications, plans, readiness, automationReadiness] = await Promise.all([
+        const [notifications, plans, readiness, automationReadiness, deliveryHolds] = await Promise.all([
           invoke<EngagementNotification[]>("list_engagement_notifications", { limit: 100 }),
           invoke<PendingEngagementPlan[]>("list_pending_engagement_plans", { limit: 100 }),
           invoke<EngagementDeliveryReadiness>("get_engagement_delivery_readiness"),
           invoke<WeChatAutomationReadiness>("get_wechat_automation_readiness"),
+          invoke<PendingDeliveryHold[]>("list_pending_delivery_holds", { limit: 100 }),
         ]);
         if (active) {
           const known = knownEngagementNotificationIds.current;
@@ -397,6 +403,7 @@ export default function App() {
           setPendingEngagementPlans(plans);
           setEngagementReadiness(readiness);
           setWechatAutomationReadiness(automationReadiness);
+          setPendingDeliveryHolds(deliveryHolds);
           setEngagementError(null);
         }
       } catch (reason) {
@@ -447,6 +454,36 @@ export default function App() {
         invoke<EngagementDeliveryReadiness>("get_engagement_delivery_readiness"),
       ]);
       setEngagementNotifications(notifications); setPendingEngagementPlans(plans); setEngagementReadiness(readiness);
+    } catch (reason) { setEngagementError(reason instanceof Error ? reason.message : String(reason)); }
+    finally { setEngagementBusy(false); }
+  };
+
+  const reconcileDeliveryHold = async (itemId: string, resolution: "sent" | "not_sent") => {
+    const prompt = resolution === "sent"
+      ? "请先在微信客户端核实这条消息确实已发送。确认后将记录为已发送。"
+      : "请先在微信客户端核实这条消息确实没有发送。确认后仍不会自动重发。";
+    if (!window.confirm(prompt)) return;
+    setEngagementBusy(true); setEngagementError(null);
+    try {
+      await invoke("reconcile_delivery_hold", {
+        itemId, resolution, providerMessageId: null,
+        note: "用户在微信客户端人工核对",
+      });
+      setPendingDeliveryHolds(await invoke<PendingDeliveryHold[]>("list_pending_delivery_holds", { limit: 100 }));
+      const readiness = await invoke<EngagementDeliveryReadiness>("get_engagement_delivery_readiness");
+      setEngagementReadiness(readiness);
+    } catch (reason) { setEngagementError(reason instanceof Error ? reason.message : String(reason)); }
+    finally { setEngagementBusy(false); }
+  };
+
+  const retryReconciledDelivery = async (itemId: string) => {
+    if (!window.confirm("已核实原消息未发送。确认将该消息重新放回发送队列？")) return;
+    setEngagementBusy(true); setEngagementError(null);
+    try {
+      await invoke("retry_reconciled_delivery_item", { itemId, note: "用户确认核实未发送后重新排队" });
+      setPendingDeliveryHolds(await invoke<PendingDeliveryHold[]>("list_pending_delivery_holds", { limit: 100 }));
+      const readiness = await invoke<EngagementDeliveryReadiness>("get_engagement_delivery_readiness");
+      setEngagementReadiness(readiness);
     } catch (reason) { setEngagementError(reason instanceof Error ? reason.message : String(reason)); }
     finally { setEngagementBusy(false); }
   };
@@ -828,6 +865,22 @@ export default function App() {
           <small>{engagementReadiness.reason}</small>
           <small>当前平台：{engagementReadiness.hostPlatform} · 队列：待发送 {engagementReadiness.queue.queued} / 发送中 {engagementReadiness.queue.sending} / 已确认送达 {engagementReadiness.queue.sent} / 结果待核对 {engagementReadiness.queue.outcomeUnknown} / 失败 {engagementReadiness.queue.failed}</small>
           <small>即使策略已批准，发送执行器仍保持关闭；不会把排队状态误报为发送成功。</small>
+        </div>}
+        {pendingDeliveryHolds.length > 0 && <div className="schema-report">
+          <strong>需要人工核对的发送任务（{pendingDeliveryHolds.length}）</strong>
+          <small>发送结果不确定时不会自动重发。请先查看微信聊天记录，再选择核对结果。</small>
+          {pendingDeliveryHolds.map((item) => <div className="engagement-draft" key={item.itemId}>
+            <strong>{item.recipientName} · {item.planTitle}</strong>
+            <p>{item.messageText}</p>
+            <small>尝试次数：{item.attemptCount} · 原因：{item.reason}</small>
+            {item.resolution === "pending" ? <div className="engagement-actions">
+              <button type="button" disabled={engagementBusy} onClick={() => void reconcileDeliveryHold(item.itemId, "sent")}>我已核实：微信中已发送</button>
+              <button type="button" disabled={engagementBusy} onClick={() => void reconcileDeliveryHold(item.itemId, "not_sent")}>我已核实：微信中未发送</button>
+            </div> : <div className="engagement-actions">
+              <small>已核实未发送；不会自动重发。</small>
+              <button type="button" disabled={engagementBusy} onClick={() => void retryReconciledDelivery(item.itemId)}>确认重新排队</button>
+            </div>}
+          </div>)}
         </div>}
         {engagementError && <p className="error-text">{engagementError}</p>}
         {engagementNotifications.length > 0 && <div className="schema-report">
