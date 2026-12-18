@@ -3,22 +3,28 @@
 //! must never be included in diagnostic output.
 
 #[cfg(target_os = "macos")]
-pub fn inspect_tree() -> Result<serde_json::Value,String> {
-    use axuielement::AXUIElement;
-    if !axuielement::prelude::is_process_trusted() {
-        return Err("macOS Accessibility permission is not granted to wxflow".to_owned());
-    }
+pub fn wechat_process_ids() -> Result<Vec<u32>,String> {
     let mut process_ids=Vec::new();
     for process_name in ["WeChat","Weixin"] {
         let output=std::process::Command::new("pgrep").args(["-x",process_name]).output()
             .map_err(|e|format!("无法查询 WeChat 进程：{e}"))?;
         if output.status.success() {
             for pid in String::from_utf8_lossy(&output.stdout).lines()
-                .filter_map(|line|line.trim().parse::<i32>().ok()) {
+                .filter_map(|line|line.trim().parse::<u32>().ok()) {
                 if !process_ids.contains(&pid) { process_ids.push(pid); }
             }
         }
     }
+    Ok(process_ids)
+}
+
+#[cfg(target_os = "macos")]
+pub fn inspect_tree() -> Result<serde_json::Value,String> {
+    use axuielement::AXUIElement;
+    if !axuielement::prelude::is_process_trusted() {
+        return Err("macOS Accessibility permission is not granted to wxflow".to_owned());
+    }
+    let process_ids=wechat_process_ids()?;
     if process_ids.is_empty() {
         return Err("未检测到 WeChat / Weixin 桌面进程，请先打开官方微信".to_owned());
     }
@@ -26,7 +32,8 @@ pub fn inspect_tree() -> Result<serde_json::Value,String> {
     let mut applications=Vec::new();
     let mut errors=Vec::new();
     for pid in &process_ids {
-        match AXUIElement::from_pid(*pid) {
+        let Ok(native_pid)=i32::try_from(*pid) else { errors.push(format!("process {pid}: invalid process id")); continue; };
+        match AXUIElement::from_pid(native_pid) {
             Some(app)=>{
                 if let Err(error)=app.set_timeout(1.0) {
                     errors.push(format!("process {pid}: {error}"));
@@ -87,17 +94,23 @@ fn macos_node(
 }
 
 #[cfg(target_os = "windows")]
-pub fn inspect_tree() -> Result<serde_json::Value,String> {
-    use uiautomation::{UIAutomation,UIElement,UITreeWalker};
+pub fn wechat_process_ids() -> Result<Vec<u32>,String> {
     let output=std::process::Command::new("tasklist").args(["/FO","CSV","/NH"]).output()
         .map_err(|e|format!("无法查询 Windows 进程列表：{e}"))?;
+    if !output.status.success() { return Err("读取 Windows 进程列表失败".to_owned()); }
     let process_list=String::from_utf8_lossy(&output.stdout);
-    let process_ids:Vec<u32>=process_list.lines().filter_map(|line|{
+    Ok(process_list.lines().filter_map(|line|{
         let columns:Vec<&str>=line.split(',').collect();
         let image=columns.first()?.trim().trim_matches('"');
         if !image.eq_ignore_ascii_case("WeChat.exe") && !image.eq_ignore_ascii_case("Weixin.exe") { return None; }
         columns.get(1)?.trim().trim_matches('"').parse().ok()
-    }).collect();
+    }).collect())
+}
+
+#[cfg(target_os = "windows")]
+pub fn inspect_tree() -> Result<serde_json::Value,String> {
+    use uiautomation::{UIAutomation,UIElement,UITreeWalker};
+    let process_ids=wechat_process_ids()?;
     if process_ids.is_empty() {
         return Err("未检测到 WeChat.exe / Weixin.exe，请先打开官方微信".to_owned());
     }
@@ -158,6 +171,11 @@ fn windows_node(
         node["children"]=serde_json::Value::Array(children);
     }
     node
+}
+
+#[cfg(not(any(target_os = "macos",target_os = "windows")))]
+pub fn wechat_process_ids() -> Result<Vec<u32>,String> {
+    Ok(Vec::new())
 }
 
 #[cfg(not(any(target_os = "macos",target_os = "windows")))]
