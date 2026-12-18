@@ -142,10 +142,12 @@ impl CustomerStore {
         }
         let new_value = corrected_value.map(str::trim).filter(|value| !value.is_empty());
         let mut tx = self.pool.begin().await?;
-        let old: Option<(String, String, String)> = sqlx::query_as(
-            "SELECT fact_value, review_state, lifecycle_state FROM customer_fact WHERE id = ?"
+        let old: Option<(String, String, String, String)> = sqlx::query_as(
+            "SELECT contact_id, fact_value, review_state, lifecycle_state FROM customer_fact WHERE id = ?"
         ).bind(fact_id).fetch_optional(&mut *tx).await?;
-        let (old_value, old_review, old_lifecycle) = old.ok_or_else(|| invalid("fact was not found"))?;
+        let (contact_id, old_value, old_review, old_lifecycle) =
+            old.ok_or_else(|| invalid("fact was not found"))?;
+        ensure_individual_customer(&mut tx, &contact_id).await?;
         let value_after = new_value.unwrap_or(&old_value);
         let action = match lifecycle_state {
             "superseded" => "superseded",
@@ -245,9 +247,15 @@ impl CustomerStore {
 
     pub async fn update_event_status(&self, event_id: &str, status: &str) -> CustomerResult<()> {
         if !matches!(status, "open" | "resolved" | "cancelled") { return Err(invalid("invalid customer event status")); }
-        let result=sqlx::query("UPDATE customer_event SET status=?,updated_at=CURRENT_TIMESTAMP WHERE id=?")
-            .bind(status).bind(event_id).execute(&self.pool).await?;
-        if result.rows_affected()==0 { return Err(invalid("customer event was not found")); }
+        let mut tx = self.pool.begin().await?;
+        let contact_id: Option<String> = sqlx::query_scalar(
+            "SELECT contact_id FROM customer_event WHERE id = ?"
+        ).bind(event_id.trim()).fetch_optional(&mut *tx).await?;
+        let contact_id = contact_id.ok_or_else(|| invalid("customer event was not found"))?;
+        ensure_individual_customer(&mut tx, &contact_id).await?;
+        sqlx::query("UPDATE customer_event SET status=?,updated_at=CURRENT_TIMESTAMP WHERE id=?")
+            .bind(status).bind(event_id.trim()).execute(&mut *tx).await?;
+        tx.commit().await?;
         Ok(())
     }
 
@@ -290,9 +298,15 @@ impl CustomerStore {
         if !matches!(status, "suggested" | "planned" | "snoozed" | "completed" | "dismissed") {
             return Err(invalid("invalid follow-up task status"));
         }
-        let result = sqlx::query("UPDATE followup_task SET status = ?, due_at = COALESCE(?, due_at), updated_at = CURRENT_TIMESTAMP WHERE id = ?")
-            .bind(status).bind(due_at).bind(task_id).execute(&self.pool).await?;
-        if result.rows_affected() == 0 { return Err(invalid("follow-up task was not found")); }
+        let mut tx = self.pool.begin().await?;
+        let contact_id: Option<String> = sqlx::query_scalar(
+            "SELECT contact_id FROM followup_task WHERE id = ?"
+        ).bind(task_id.trim()).fetch_optional(&mut *tx).await?;
+        let contact_id = contact_id.ok_or_else(|| invalid("follow-up task was not found"))?;
+        ensure_individual_customer(&mut tx, &contact_id).await?;
+        sqlx::query("UPDATE followup_task SET status = ?, due_at = COALESCE(?, due_at), updated_at = CURRENT_TIMESTAMP WHERE id = ?")
+            .bind(status).bind(due_at).bind(task_id.trim()).execute(&mut *tx).await?;
+        tx.commit().await?;
         Ok(())
     }
 
