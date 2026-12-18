@@ -9,7 +9,8 @@ use crate::{
 const PAGE_SIZE: u32 = 200;
 const MAX_PAGES_PER_COLLECTION: usize = 100_000;
 
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct SyncReport {
     pub source_type: String,
     pub accounts_seen: u64,
