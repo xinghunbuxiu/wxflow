@@ -73,3 +73,8 @@ Any future sending capability must use a separately validated transport adapter 
 
 
 Customer event and follow-up task changes are append-only: use `list_customer_event_history(event_id)` and `list_followup_task_history(task_id)` to inspect creation and subsequent status/scheduling changes.
+
+
+## Desktop customer timeline
+
+The desktop workspace exposes `list_local_conversations(account_id, limit?)` and `read_local_conversation_timeline(conversation_id, limit?)` through Tauri. The timeline is account-scoped and includes normalized message body, direction, sender, source timestamp, and immutable attachment metadata. Image attachments can be decoded into the app cache using the existing DAT decoder after the user discovers candidate UIN/account-name parameters; the source account media tree remains read-only. Voice resources remain visibly unresolved until a verified decoder is implemented.
