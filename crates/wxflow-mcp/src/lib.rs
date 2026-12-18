@@ -114,6 +114,10 @@ struct ConversationIdArgs { conversation_id: String }
 #[derive(Debug, schemars::JsonSchema, serde::Deserialize)]
 struct FactIdArgs { fact_id: String }
 #[derive(Debug, schemars::JsonSchema, serde::Deserialize)]
+struct EventIdArgs { event_id: String }
+#[derive(Debug, schemars::JsonSchema, serde::Deserialize)]
+struct TaskIdArgs { task_id: String }
+#[derive(Debug, schemars::JsonSchema, serde::Deserialize)]
 struct UpdateCustomerEventArgs { event_id: String, status: String }
 
 #[tool_router(server_handler)]
@@ -398,6 +402,33 @@ impl WxflowMcp {
         serde_json::to_string(&items).map_err(json_error)
     }
 
+    #[tool(description = "List the append-only status history for a customer event, including its creation and every status transition.")]
+    async fn list_customer_event_history(&self, Parameters(args): Parameters<EventIdArgs>) -> Result<String, rmcp::ErrorData> {
+        ensure_individual_event(&self.pool, &args.event_id).await?;
+        let rows=sqlx::query_as::<_,(String,String,Option<String>,String,Option<String>,String)>(
+            "SELECT id,action,previous_status,new_status,note,changed_at
+             FROM customer_event_history WHERE event_id=? ORDER BY changed_at,id"
+        ).bind(&args.event_id).fetch_all(&self.pool).await.map_err(db_error)?;
+        let items:Vec<serde_json::Value>=rows.into_iter().map(|(id,action,previous,new,note,changed)|serde_json::json!({
+            "id":id,"action":action,"previousStatus":previous,"newStatus":new,"note":note,"changedAt":changed
+        })).collect();
+        serde_json::to_string(&items).map_err(json_error)
+    }
+
+    #[tool(description = "List the append-only history of a follow-up task, including status and due-date changes.")]
+    async fn list_followup_task_history(&self, Parameters(args): Parameters<TaskIdArgs>) -> Result<String, rmcp::ErrorData> {
+        ensure_individual_task(&self.pool, &args.task_id).await?;
+        let rows=sqlx::query_as::<_,(String,String,Option<String>,String,Option<String>,Option<String>,Option<String>,String)>(
+            "SELECT id,action,previous_status,new_status,previous_due_at,new_due_at,note,changed_at
+             FROM followup_task_history WHERE task_id=? ORDER BY changed_at,id"
+        ).bind(&args.task_id).fetch_all(&self.pool).await.map_err(db_error)?;
+        let items:Vec<serde_json::Value>=rows.into_iter().map(|(id,action,previous_status,new_status,previous_due,new_due,note,changed)|serde_json::json!({
+            "id":id,"action":action,"previousStatus":previous_status,"newStatus":new_status,
+            "previousDueAt":previous_due,"newDueAt":new_due,"note":note,"changedAt":changed
+        })).collect();
+        serde_json::to_string(&items).map_err(json_error)
+    }
+
     #[tool(description = "Change a customer event status to open, resolved or cancelled. The event and its evidence remain stored.")]
     async fn update_customer_event(&self, Parameters(args): Parameters<UpdateCustomerEventArgs>) -> Result<String, rmcp::ErrorData> {
         CustomerStore::new(self.pool.clone()).update_event_status(&args.event_id,&args.status).await
@@ -405,6 +436,22 @@ impl WxflowMcp {
         Ok(serde_json::json!({"eventId":args.event_id,"status":args.status,"updated":true}).to_string())
     }
 
+}
+
+async fn ensure_individual_event(pool: &SqlitePool, event_id: &str) -> Result<(), rmcp::ErrorData> {
+    let contact_type: Option<String> = sqlx::query_scalar(
+        "SELECT c.contact_type FROM customer_event e JOIN contact c ON c.id=e.contact_id WHERE e.id=?"
+    ).bind(event_id.trim()).fetch_optional(pool).await.map_err(db_error)?;
+    let contact_type = contact_type.ok_or_else(|| rmcp::ErrorData::invalid_params("event_id was not found", None))?;
+    ensure_individual_contact_type(&contact_type)
+}
+
+async fn ensure_individual_task(pool: &SqlitePool, task_id: &str) -> Result<(), rmcp::ErrorData> {
+    let contact_type: Option<String> = sqlx::query_scalar(
+        "SELECT c.contact_type FROM followup_task t JOIN contact c ON c.id=t.contact_id WHERE t.id=?"
+    ).bind(task_id.trim()).fetch_optional(pool).await.map_err(db_error)?;
+    let contact_type = contact_type.ok_or_else(|| rmcp::ErrorData::invalid_params("task_id was not found", None))?;
+    ensure_individual_contact_type(&contact_type)
 }
 
 async fn ensure_individual_contact(pool: &SqlitePool, contact_id: &str) -> Result<(), rmcp::ErrorData> {
