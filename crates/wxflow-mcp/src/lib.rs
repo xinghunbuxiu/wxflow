@@ -85,6 +85,16 @@ struct RecordCustomerFactArgs {
 
 
 #[derive(Debug, schemars::JsonSchema, serde::Deserialize)]
+struct AddCustomerFactEvidenceArgs {
+    /// Stable local wxflow fact ID.
+    fact_id: String,
+    /// Local wxflow message ID authored by the fact's contact.
+    message_id: String,
+    /// supports or contradicts.
+    evidence_role: String,
+}
+
+#[derive(Debug, schemars::JsonSchema, serde::Deserialize)]
 struct ReviewCustomerFactArgs { fact_id: String, review_state: String, lifecycle_state: String, corrected_value: Option<String>, note: Option<String> }
 #[derive(Debug, schemars::JsonSchema, serde::Deserialize)]
 struct SupersedeCustomerFactArgs { old_fact_id: String, new_fact_id: String, note: Option<String> }
@@ -265,6 +275,13 @@ impl WxflowMcp {
             "confidence":args.confidence,"reviewState":"unreviewed","lifecycleState":"current",
             "evidenceMessageIds":args.evidence_message_ids
         }).to_string())
+    }
+
+    #[tool(description = "Attach a source message to an existing customer fact as supporting or contradicting evidence. Contradicting evidence marks a current fact disputed and records an audit entry. The message must be authored by the same contact in the same account.")]
+    async fn add_customer_fact_evidence(&self, Parameters(args): Parameters<AddCustomerFactEvidenceArgs>) -> Result<String, rmcp::ErrorData> {
+        CustomerStore::new(self.pool.clone()).add_fact_evidence(&args.fact_id, &args.message_id, &args.evidence_role).await
+            .map_err(|e| rmcp::ErrorData::invalid_params(e.to_string(), None))?;
+        Ok(serde_json::json!({"factId":args.fact_id,"messageId":args.message_id,"evidenceRole":args.evidence_role,"attached":true}).to_string())
     }
 
     #[tool(description = "Review a customer fact. review_state: unreviewed, confirmed, corrected, rejected. lifecycle_state: current, superseded, disputed, withdrawn. Every change is appended to fact history.")]
