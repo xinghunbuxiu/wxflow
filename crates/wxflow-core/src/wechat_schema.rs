@@ -60,11 +60,11 @@ fn normalized_columns(schema: &TableSchema) -> Vec<String> {
 }
 
 fn has_all(columns: &[String], required: &[&str]) -> bool {
-    required.iter().all(|name| columns.iter().any(|column| column == *name))
+    required.iter().all(|name| columns.iter().any(|column| column.as_str() == *name))
 }
 
 fn has_any(columns: &[String], candidates: &[&str]) -> bool {
-    candidates.iter().any(|name| columns.iter().any(|column| column == name))
+    candidates.iter().any(|name| columns.iter().any(|column| column.as_str() == *name))
 }
 
 fn classify_table(schema: &TableSchema) -> TableClassification {
@@ -126,7 +126,7 @@ fn classify_table(schema: &TableSchema) -> TableClassification {
         };
 
     for required_column in required {
-        if columns.iter().any(|column| column == *required_column) {
+        if columns.iter().any(|column| column.as_str() == *required_column) {
             matched.push((*required_column).to_owned());
         } else {
             missing.push((*required_column).to_owned());
