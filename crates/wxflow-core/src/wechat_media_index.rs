@@ -169,12 +169,12 @@ fn md5_candidates(identifier: &str, files: &[MediaFileCandidate]) -> Vec<MediaFi
     }).cloned().collect()
 }
 
-fn status_for_candidates(candidates: &[MediaFileCandidate], shared: bool) -> MediaMatchStatus {
+fn status_for_candidates(candidates: &[MediaFileCandidate], shared: bool, allow_variants: bool) -> MediaMatchStatus {
     if candidates.is_empty() {
         MediaMatchStatus::Missing
     } else if shared {
         MediaMatchStatus::Shared
-    } else if candidates.len() == 1 {
+    } else if candidates.len() == 1 || allow_variants {
         MediaMatchStatus::Matched
     } else {
         MediaMatchStatus::Ambiguous
@@ -219,7 +219,7 @@ pub fn attribute_media_files(
             message_id: record.message_id.clone(),
             chat_username: record.chat_username.clone(),
             identifier: identifier.clone(),
-            status: status_for_candidates(&candidates, referencing_message_count > 1),
+            status: status_for_candidates(&candidates, referencing_message_count > 1, true),
             candidates,
             referencing_message_count,
         })
@@ -237,7 +237,7 @@ pub fn attribute_media_files(
             chat_username: detail.message_id.as_deref()
                 .and_then(|id| chat_by_message.get(id).cloned().flatten()),
             requested_filename: filename.clone(),
-            status: status_for_candidates(&candidates, false),
+            status: status_for_candidates(&candidates, false, false),
             candidates,
         })
     }).collect();
