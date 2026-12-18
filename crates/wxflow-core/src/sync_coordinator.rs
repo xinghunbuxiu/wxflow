@@ -45,9 +45,9 @@ impl SyncCoordinator {
     pub async fn sync_source(
         &self,
         registry: &SourceRegistry,
-        source_type: &str,
+        source_instance_id: &str,
     ) -> AdapterResult<SyncReport> {
-        let adapter = registry.get_for_current_platform(source_type)
+        let adapter = registry.get_for_current_platform(source_instance_id)
             .map_err(registry_error)?;
         self.sync_adapter(adapter).await
     }
@@ -290,7 +290,7 @@ mod tests {
         registry.register(adapter).unwrap();
 
         let coordinator = SyncCoordinator::new(SyncStore::new(db.pool()));
-        let first = coordinator.sync_source(&registry, "wx_export").await.unwrap();
+        let first = coordinator.sync_source(&registry, "test-import-instance").await.unwrap();
         let second = coordinator.sync_source(&registry, "wx_export").await.unwrap();
 
         assert_eq!(first.accounts_seen, 1);
@@ -412,6 +412,23 @@ mod tests {
         drop(coordinator);
         drop(db);
         let _ = fs::remove_file(path);
+    }
+
+
+    #[test]
+    fn registry_can_hold_multiple_instances_of_the_same_provider_type() {
+        let mut first = test_bundle();
+        first.source_instance_id = "import-one".into();
+        let mut second = test_bundle();
+        second.source_instance_id = "import-two".into();
+
+        let mut registry = SourceRegistry::new();
+        registry.register(Arc::new(ImportBundleAdapter::new(first).unwrap())).unwrap();
+        registry.register(Arc::new(ImportBundleAdapter::new(second).unwrap())).unwrap();
+
+        assert_eq!(registry.available().len(), 2);
+        assert_eq!(registry.get("import-one").unwrap().source_type(), "wx_export");
+        assert_eq!(registry.get("import-two").unwrap().source_type(), "wx_export");
     }
 
     #[test]
