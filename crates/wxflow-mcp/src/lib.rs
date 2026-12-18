@@ -222,3 +222,18 @@ pub async fn start(
 
     Ok((address, shutdown_tx))
 }
+
+
+fn db_error(error: sqlx::Error) -> rmcp::ErrorData {
+    rmcp::ErrorData::internal_error(
+        format!("local database query failed: {error}"),
+        None,
+    )
+}
+
+fn json_error(error: serde_json::Error) -> rmcp::ErrorData {
+    rmcp::ErrorData::internal_error(
+        format!("failed to serialize local result: {error}"),
+        None,
+    )
+}
