@@ -40,6 +40,10 @@ async fn source_instance_migration_preserves_existing_graph_and_foreign_keys() {
 
     sqlx::raw_sql(include_str!("../migrations/0005_provider_instance.sql"))
         .execute(&pool).await.unwrap();
+    sqlx::raw_sql(include_str!("../migrations/0006_macos_arm64.sql"))
+        .execute(&pool).await.unwrap();
+    sqlx::raw_sql(include_str!("../migrations/0007_customer_memory.sql"))
+        .execute(&pool).await.unwrap();
 
     let seeded_instances: i64 = sqlx::query_scalar(
         "SELECT COUNT(*) FROM source_instance WHERE source_type = 'wxauto' AND id = 'legacy-default'"
@@ -60,6 +64,11 @@ async fn source_instance_migration_preserves_existing_graph_and_foreign_keys() {
         ("customer_fact", 1),
         ("customer_fact_evidence", 1),
         ("followup_task", 1),
+        ("customer_fact_history", 0),
+        ("customer_event", 0),
+        ("customer_event_evidence", 0),
+        ("conversation_summary", 0),
+        ("analysis_run", 0),
     ] {
         let count: i64 = sqlx::query_scalar(&format!("SELECT COUNT(*) FROM {table}"))
             .fetch_one(&pool).await.unwrap();

@@ -16,6 +16,7 @@ use rmcp::{
     },
 };
 use sqlx::SqlitePool;
+use wxflow_core::customer::CustomerStore;
 use subtle::ConstantTimeEq;
 use tokio::{net::TcpListener, sync::oneshot};
 
@@ -81,6 +82,22 @@ struct RecordCustomerFactArgs {
     /// Confidence from 0.0 to 1.0.
     confidence: f64,
 }
+
+
+#[derive(Debug, schemars::JsonSchema, serde::Deserialize)]
+struct ReviewCustomerFactArgs { fact_id: String, review_state: String, lifecycle_state: String, note: Option<String> }
+#[derive(Debug, schemars::JsonSchema, serde::Deserialize)]
+struct CreateCustomerEventArgs { contact_id: String, event_type: String, description: String, occurred_at: String, evidence_message_ids: Vec<String> }
+#[derive(Debug, schemars::JsonSchema, serde::Deserialize)]
+struct CreateFollowupTaskArgs { contact_id: String, related_conversation_id: Option<String>, related_event_id: Option<String>, title: String, rationale: String, suggested_action: String, due_at: Option<String> }
+#[derive(Debug, schemars::JsonSchema, serde::Deserialize)]
+struct UpdateFollowupTaskArgs { task_id: String, status: String, due_at: Option<String> }
+#[derive(Debug, schemars::JsonSchema, serde::Deserialize)]
+struct SaveConversationSummaryArgs { conversation_id: String, summary_text: String, time_range_start: Option<String>, time_range_end: Option<String>, model_provider: Option<String>, model_name: Option<String> }
+#[derive(Debug, schemars::JsonSchema, serde::Deserialize)]
+struct ContactIdArgs { contact_id: String }
+#[derive(Debug, schemars::JsonSchema, serde::Deserialize)]
+struct ConversationIdArgs { conversation_id: String }
 
 #[tool_router(server_handler)]
 impl WxflowMcp {
@@ -242,8 +259,8 @@ impl WxflowMcp {
             .ok_or_else(||rmcp::ErrorData::invalid_params("contact_id was not found",None))?;
         let mut tx=self.pool.begin().await.map_err(db_error)?;
         for mid in &args.evidence_message_ids {
-            let exists:Option<i64>=sqlx::query_scalar("SELECT 1 FROM message m JOIN conversation c ON c.id=m.conversation_id WHERE m.id=? AND c.account_id=?")
-                .bind(mid.trim()).bind(&account_id).fetch_optional(&mut *tx).await.map_err(db_error)?;
+            let exists:Option<i64>=sqlx::query_scalar("SELECT 1 FROM message m JOIN conversation c ON c.id=m.conversation_id WHERE m.id=? AND c.account_id=? AND m.sender_contact_id=?")
+                .bind(mid.trim()).bind(&account_id).bind(args.contact_id.trim()).fetch_optional(&mut *tx).await.map_err(db_error)?;
             if exists.is_none() { return Err(rmcp::ErrorData::invalid_params(format!("evidence message '{mid}' is outside the contact's account"),None)); }
         }
         let id=uuid::Uuid::new_v4().to_string();
@@ -255,6 +272,85 @@ impl WxflowMcp {
         }
         tx.commit().await.map_err(db_error)?;
         serde_json::to_string(&serde_json::json!({"id":id,"contactId":args.contact_id,"factKey":key,"factValue":value,"evidenceKind":args.evidence_kind,"confidence":args.confidence,"reviewState":"unreviewed","lifecycleState":"current","evidenceMessageIds":args.evidence_message_ids})).map_err(json_error)
+    }
+
+
+    #[tool(description = "Review a customer fact. review_state: unreviewed, confirmed, corrected, rejected. lifecycle_state: current, superseded, disputed, withdrawn. Every change is appended to fact history.")]
+    async fn review_customer_fact(&self, Parameters(args): Parameters<ReviewCustomerFactArgs>) -> Result<String, rmcp::ErrorData> {
+        CustomerStore::new(self.pool.clone()).review_fact(&args.fact_id,&args.review_state,&args.lifecycle_state,args.note.as_deref()).await
+            .map_err(|e|rmcp::ErrorData::invalid_params(e.to_string(),None))?;
+        Ok(serde_json::json!({"factId":args.fact_id,"reviewState":args.review_state,"lifecycleState":args.lifecycle_state,"updated":true}).to_string())
+    }
+    #[tool(description = "Record a dated customer event backed by messages sent by that contact in the same account.")]
+    async fn create_customer_event(&self, Parameters(args): Parameters<CreateCustomerEventArgs>) -> Result<String, rmcp::ErrorData> {
+        let id=CustomerStore::new(self.pool.clone()).create_event(&args.contact_id,&args.event_type,&args.description,&args.occurred_at,&args.evidence_message_ids).await
+            .map_err(|e|rmcp::ErrorData::invalid_params(e.to_string(),None))?;
+        Ok(serde_json::json!({"id":id,"contactId":args.contact_id,"eventType":args.event_type,"occurredAt":args.occurred_at,"status":"open"}).to_string())
+    }
+    #[tool(description = "Create a local follow-up task. Conversation and event references are validated against the same contact/account. Tasks never send messages.")]
+    async fn create_followup_task(&self, Parameters(args): Parameters<CreateFollowupTaskArgs>) -> Result<String, rmcp::ErrorData> {
+        let id=CustomerStore::new(self.pool.clone()).create_followup_task(&args.contact_id,args.related_conversation_id.as_deref(),args.related_event_id.as_deref(),&args.title,&args.rationale,&args.suggested_action,args.due_at.as_deref()).await
+            .map_err(|e|rmcp::ErrorData::invalid_params(e.to_string(),None))?;
+        Ok(serde_json::json!({"id":id,"contactId":args.contact_id,"title":args.title,"status":"suggested","dueAt":args.due_at}).to_string())
+    }
+    #[tool(description = "Update a local follow-up task. Allowed status: suggested, planned, snoozed, completed, dismissed.")]
+    async fn update_followup_task(&self, Parameters(args): Parameters<UpdateFollowupTaskArgs>) -> Result<String, rmcp::ErrorData> {
+        CustomerStore::new(self.pool.clone()).update_followup_task(&args.task_id,&args.status,args.due_at.as_deref()).await
+            .map_err(|e|rmcp::ErrorData::invalid_params(e.to_string(),None))?;
+        Ok(serde_json::json!({"taskId":args.task_id,"status":args.status,"dueAt":args.due_at,"updated":true}).to_string())
+    }
+    #[tool(description = "Save a versioned conversation summary generated by the connected local AI client. Stores model metadata and source message count; previous versions remain available.")]
+    async fn save_conversation_summary(&self, Parameters(args): Parameters<SaveConversationSummaryArgs>) -> Result<String, rmcp::ErrorData> {
+        let id=CustomerStore::new(self.pool.clone()).save_conversation_summary(&args.conversation_id,&args.summary_text,args.time_range_start.as_deref(),args.time_range_end.as_deref(),args.model_provider.as_deref(),args.model_name.as_deref()).await
+            .map_err(|e|rmcp::ErrorData::invalid_params(e.to_string(),None))?;
+        Ok(serde_json::json!({"id":id,"conversationId":args.conversation_id,"versioned":true}).to_string())
+    }
+    #[tool(description = "List a contact's dated customer events with their source message references.")]
+    async fn list_customer_events(&self, Parameters(args): Parameters<ContactIdArgs>) -> Result<String, rmcp::ErrorData> {
+        let rows=sqlx::query_as::<_,(String,String,String,String,String)>("SELECT id,event_type,description,occurred_at,status FROM customer_event WHERE contact_id=? ORDER BY occurred_at DESC")
+            .bind(&args.contact_id).fetch_all(&self.pool).await.map_err(db_error)?;
+        let mut out=Vec::new();
+        for (id,kind,description,occurred,status) in rows {
+            let evidence=sqlx::query_as::<_,(String,String)>("SELECT e.message_id,m.source_created_at FROM customer_event_evidence e JOIN message m ON m.id=e.message_id WHERE e.event_id=? ORDER BY m.source_created_at")
+                .bind(&id).fetch_all(&self.pool).await.map_err(db_error)?;
+            out.push(serde_json::json!({"id":id,"eventType":kind,"description":description,"occurredAt":occurred,"status":status,"evidence":evidence.into_iter().map(|(message_id,created_at)|serde_json::json!({"messageId":message_id,"sourceCreatedAt":created_at})).collect::<Vec<_>>()}));
+        }
+        serde_json::to_string(&out).map_err(json_error)
+    }
+    #[tool(description = "List follow-up tasks for a contact, including status, due date, rationale and suggested action.")]
+    async fn list_followup_tasks(&self, Parameters(args): Parameters<ContactIdArgs>) -> Result<String, rmcp::ErrorData> {
+        let rows=sqlx::query_as::<_,(String,Option<String>,Option<String>,String,String,String,Option<String>,String)>("SELECT id,related_conversation_id,related_event_id,title,rationale,suggested_action,due_at,status FROM followup_task WHERE contact_id=? ORDER BY due_at")
+            .bind(&args.contact_id).fetch_all(&self.pool).await.map_err(db_error)?;
+        let items:Vec<serde_json::Value>=rows.into_iter().map(|(id,conversation,event,title,rationale,action,due,status)|serde_json::json!({"id":id,"relatedConversationId":conversation,"relatedEventId":event,"title":title,"rationale":rationale,"suggestedAction":action,"dueAt":due,"status":status})).collect();
+        serde_json::to_string(&items).map_err(json_error)
+    }
+    #[tool(description = "List saved conversation summary versions, newest first.")]
+    async fn list_conversation_summaries(&self, Parameters(args): Parameters<ConversationIdArgs>) -> Result<String, rmcp::ErrorData> {
+        let rows=sqlx::query_as::<_,(String,String,Option<String>,Option<String>,i64,Option<String>,Option<String>,String)>("SELECT s.id,s.summary_text,s.time_range_start,s.time_range_end,s.source_message_count,r.model_provider,r.model_name,s.created_at FROM conversation_summary s LEFT JOIN analysis_run r ON r.id=s.analysis_run_id WHERE s.conversation_id=? ORDER BY s.created_at DESC")
+            .bind(&args.conversation_id).fetch_all(&self.pool).await.map_err(db_error)?;
+        let items:Vec<serde_json::Value>=rows.into_iter().map(|(id,summary,start,end,count,provider,model,created)|serde_json::json!({"id":id,"summaryText":summary,"timeRangeStart":start,"timeRangeEnd":end,"sourceMessageCount":count,"modelProvider":provider,"modelName":model,"createdAt":created})).collect();
+        serde_json::to_string(&items).map_err(json_error)
+    }
+    #[tool(description = "Return a local customer workspace view with identity, facts, events, follow-up tasks and recent related conversations.")]
+    async fn get_customer_context(&self, Parameters(args): Parameters<ContactIdArgs>) -> Result<String, rmcp::ErrorData> {
+        let contact=sqlx::query_as::<_,(String,String,String,Option<String>,String)>("SELECT id,account_id,display_name,remark,contact_type FROM contact WHERE id=?")
+            .bind(&args.contact_id).fetch_optional(&self.pool).await.map_err(db_error)?
+            .ok_or_else(||rmcp::ErrorData::invalid_params("contact_id was not found",None))?;
+        let facts=sqlx::query_as::<_,(String,String,String,String,f64,String,String)>("SELECT id,fact_key,fact_value,evidence_kind,confidence,review_state,lifecycle_state FROM customer_fact WHERE contact_id=? ORDER BY updated_at DESC")
+            .bind(&args.contact_id).fetch_all(&self.pool).await.map_err(db_error)?;
+        let events=sqlx::query_as::<_,(String,String,String,String,String)>("SELECT id,event_type,description,occurred_at,status FROM customer_event WHERE contact_id=? ORDER BY occurred_at DESC LIMIT 100")
+            .bind(&args.contact_id).fetch_all(&self.pool).await.map_err(db_error)?;
+        let tasks=sqlx::query_as::<_,(String,String,String,Option<String>,String)>("SELECT id,title,rationale,due_at,status FROM followup_task WHERE contact_id=? ORDER BY due_at LIMIT 100")
+            .bind(&args.contact_id).fetch_all(&self.pool).await.map_err(db_error)?;
+        let conversations=sqlx::query_as::<_,(String,String,Option<String>,Option<String>)>("SELECT c.id,c.conversation_type,c.title,c.last_message_at FROM conversation c JOIN message m ON m.conversation_id=c.id WHERE c.account_id=? AND (m.sender_contact_id=? OR c.source_conversation_id=(SELECT source_contact_id FROM contact WHERE id=?)) GROUP BY c.id ORDER BY c.last_message_at DESC LIMIT 50")
+            .bind(&contact.1).bind(&args.contact_id).bind(&args.contact_id).fetch_all(&self.pool).await.map_err(db_error)?;
+        serde_json::to_string(&serde_json::json!({
+            "contact":{"id":contact.0,"accountId":contact.1,"displayName":contact.2,"remark":contact.3,"contactType":contact.4},
+            "facts":facts.into_iter().map(|(id,key,value,kind,confidence,review,lifecycle)|serde_json::json!({"id":id,"factKey":key,"factValue":value,"evidenceKind":kind,"confidence":confidence,"reviewState":review,"lifecycleState":lifecycle})).collect::<Vec<_>>(),
+            "events":events.into_iter().map(|(id,kind,description,occurred,status)|serde_json::json!({"id":id,"eventType":kind,"description":description,"occurredAt":occurred,"status":status})).collect::<Vec<_>>(),
+            "followupTasks":tasks.into_iter().map(|(id,title,rationale,due,status)|serde_json::json!({"id":id,"title":title,"rationale":rationale,"dueAt":due,"status":status})).collect::<Vec<_>>(),
+            "conversations":conversations.into_iter().map(|(id,kind,title,last)|serde_json::json!({"id":id,"conversationType":kind,"title":title,"lastMessageAt":last})).collect::<Vec<_>>()
+        })).map_err(json_error)
     }
 
 }

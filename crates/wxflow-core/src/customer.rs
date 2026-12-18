@@ -1,0 +1,266 @@
+use std::io::{Error as IoError, ErrorKind};
+
+use sqlx::SqlitePool;
+use uuid::Uuid;
+
+pub type CustomerResult<T> = Result<T, Box<dyn std::error::Error + Send + Sync>>;
+
+#[derive(Debug, Clone)]
+pub struct CustomerStore {
+    pool: SqlitePool,
+}
+
+impl CustomerStore {
+    pub fn new(pool: SqlitePool) -> Self { Self { pool } }
+
+    pub async fn record_fact(
+        &self, contact_id: &str, fact_key: &str, fact_value: &str,
+        evidence_kind: &str, confidence: f64, evidence_message_ids: &[String],
+    ) -> CustomerResult<String> {
+        let key = fact_key.trim();
+        let value = fact_value.trim();
+        if key.is_empty() || value.is_empty() { return Err(invalid("fact key and value are required")); }
+        if !matches!(evidence_kind, "explicit" | "observed" | "inferred") { return Err(invalid("invalid evidence kind")); }
+        if !confidence.is_finite() || !(0.0..=1.0).contains(&confidence) { return Err(invalid("confidence must be between 0 and 1")); }
+        validate_unique_ids(evidence_message_ids)?;
+
+        let mut tx = self.pool.begin().await?;
+        let account_id: String = sqlx::query_scalar("SELECT account_id FROM contact WHERE id = ?")
+            .bind(contact_id).fetch_optional(&mut *tx).await?
+            .ok_or_else(|| invalid("contact was not found"))?;
+        for message_id in evidence_message_ids {
+            let valid: Option<i64> = sqlx::query_scalar(
+                "SELECT 1 FROM message m JOIN conversation c ON c.id = m.conversation_id
+                 WHERE m.id = ? AND c.account_id = ? AND m.sender_contact_id = ?"
+            ).bind(message_id.trim()).bind(&account_id).bind(contact_id)
+                .fetch_optional(&mut *tx).await?;
+            if valid.is_none() { return Err(invalid("evidence must be a message sent by this contact in the same account")); }
+        }
+
+        let id = Uuid::new_v4().to_string();
+        sqlx::query(
+            "INSERT INTO customer_fact (id, contact_id, fact_key, fact_value, evidence_kind, confidence,
+             review_state, lifecycle_state, first_observed_at)
+             VALUES (?, ?, ?, ?, ?, ?, 'unreviewed', 'current', CURRENT_TIMESTAMP)"
+        ).bind(&id).bind(contact_id).bind(key).bind(value).bind(evidence_kind).bind(confidence)
+            .execute(&mut *tx).await?;
+        for message_id in evidence_message_ids {
+            sqlx::query("INSERT INTO customer_fact_evidence (fact_id, message_id, evidence_role) VALUES (?, ?, 'supports')")
+                .bind(&id).bind(message_id.trim()).execute(&mut *tx).await?;
+        }
+        sqlx::query(
+            "INSERT INTO customer_fact_history
+             (id, fact_id, action, new_fact_value, new_review_state, new_lifecycle_state, note)
+             VALUES (?, ?, 'created', ?, 'unreviewed', 'current', 'Created from evidence')"
+        ).bind(Uuid::new_v4().to_string()).bind(&id).bind(value).execute(&mut *tx).await?;
+        tx.commit().await?;
+        Ok(id)
+    }
+
+    pub async fn review_fact(
+        &self, fact_id: &str, review_state: &str, lifecycle_state: &str, note: Option<&str>,
+    ) -> CustomerResult<()> {
+        if !matches!(review_state, "unreviewed" | "confirmed" | "corrected" | "rejected") {
+            return Err(invalid("invalid review state"));
+        }
+        if !matches!(lifecycle_state, "current" | "superseded" | "disputed" | "withdrawn") {
+            return Err(invalid("invalid lifecycle state"));
+        }
+        let mut tx = self.pool.begin().await?;
+        let old: Option<(String, String, String)> = sqlx::query_as(
+            "SELECT fact_value, review_state, lifecycle_state FROM customer_fact WHERE id = ?"
+        ).bind(fact_id).fetch_optional(&mut *tx).await?;
+        let (value, old_review, old_lifecycle) = old.ok_or_else(|| invalid("fact was not found"))?;
+        let action = match lifecycle_state {
+            "superseded" => "superseded",
+            "disputed" => "disputed",
+            "withdrawn" => "withdrawn",
+            _ if review_state == "corrected" => "corrected",
+            _ => "reviewed",
+        };
+        sqlx::query(
+            "INSERT INTO customer_fact_history
+             (id, fact_id, action, previous_fact_value, new_fact_value,
+              previous_review_state, new_review_state, previous_lifecycle_state,
+              new_lifecycle_state, note)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
+        ).bind(Uuid::new_v4().to_string()).bind(fact_id).bind(action)
+            .bind(&value).bind(&value).bind(&old_review).bind(review_state)
+            .bind(&old_lifecycle).bind(lifecycle_state).bind(note)
+            .execute(&mut *tx).await?;
+        sqlx::query(
+            "UPDATE customer_fact SET review_state = ?, lifecycle_state = ?,
+             last_confirmed_at = CASE WHEN ? = 'confirmed' THEN CURRENT_TIMESTAMP ELSE last_confirmed_at END,
+             updated_at = CURRENT_TIMESTAMP WHERE id = ?"
+        ).bind(review_state).bind(lifecycle_state).bind(review_state).bind(fact_id)
+            .execute(&mut *tx).await?;
+        tx.commit().await?;
+        Ok(())
+    }
+
+    pub async fn create_event(
+        &self, contact_id: &str, event_type: &str, description: &str,
+        occurred_at: &str, evidence_message_ids: &[String],
+    ) -> CustomerResult<String> {
+        if event_type.trim().is_empty() || description.trim().is_empty() || occurred_at.trim().is_empty() {
+            return Err(invalid("event type, description and occurred_at are required"));
+        }
+        validate_unique_ids(evidence_message_ids)?;
+        let mut tx = self.pool.begin().await?;
+        let account_id: String = sqlx::query_scalar("SELECT account_id FROM contact WHERE id = ?")
+            .bind(contact_id).fetch_optional(&mut *tx).await?
+            .ok_or_else(|| invalid("contact was not found"))?;
+        for message_id in evidence_message_ids {
+            let valid: Option<i64> = sqlx::query_scalar(
+                "SELECT 1 FROM message m JOIN conversation c ON c.id = m.conversation_id
+                 WHERE m.id = ? AND c.account_id = ? AND m.sender_contact_id = ?"
+            ).bind(message_id.trim()).bind(&account_id).bind(contact_id)
+                .fetch_optional(&mut *tx).await?;
+            if valid.is_none() { return Err(invalid("event evidence must be a message sent by this contact in the same account")); }
+        }
+        let id = Uuid::new_v4().to_string();
+        sqlx::query("INSERT INTO customer_event (id, contact_id, event_type, description, occurred_at) VALUES (?, ?, ?, ?, ?)")
+            .bind(&id).bind(contact_id).bind(event_type.trim()).bind(description.trim()).bind(occurred_at.trim())
+            .execute(&mut *tx).await?;
+        for message_id in evidence_message_ids {
+            sqlx::query("INSERT INTO customer_event_evidence (event_id, message_id) VALUES (?, ?)")
+                .bind(&id).bind(message_id.trim()).execute(&mut *tx).await?;
+        }
+        tx.commit().await?;
+        Ok(id)
+    }
+
+    pub async fn create_followup_task(
+        &self, contact_id: &str, conversation_id: Option<&str>, event_id: Option<&str>,
+        title: &str, rationale: &str, suggested_action: &str, due_at: Option<&str>,
+    ) -> CustomerResult<String> {
+        if title.trim().is_empty() || rationale.trim().is_empty() || suggested_action.trim().is_empty() {
+            return Err(invalid("task title, rationale and suggested action are required"));
+        }
+        let account_id: String = sqlx::query_scalar("SELECT account_id FROM contact WHERE id = ?")
+            .bind(contact_id).fetch_optional(&self.pool).await?
+            .ok_or_else(|| invalid("contact was not found"))?;
+        if let Some(conversation_id) = conversation_id {
+            let valid: Option<i64> = sqlx::query_scalar("SELECT 1 FROM conversation WHERE id = ? AND account_id = ?")
+                .bind(conversation_id).bind(&account_id).fetch_optional(&self.pool).await?;
+            if valid.is_none() { return Err(invalid("related conversation does not belong to the contact's account")); }
+        }
+        if let Some(event_id) = event_id {
+            let valid: Option<i64> = sqlx::query_scalar("SELECT 1 FROM customer_event WHERE id = ? AND contact_id = ?")
+                .bind(event_id).bind(contact_id).fetch_optional(&self.pool).await?;
+            if valid.is_none() { return Err(invalid("related event does not belong to this contact")); }
+        }
+        let id = Uuid::new_v4().to_string();
+        sqlx::query(
+            "INSERT INTO followup_task
+             (id, contact_id, related_conversation_id, related_event_id, title, rationale, suggested_action, due_at, status)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'suggested')"
+        ).bind(&id).bind(contact_id).bind(conversation_id).bind(event_id)
+            .bind(title.trim()).bind(rationale.trim()).bind(suggested_action.trim()).bind(due_at)
+            .execute(&self.pool).await?;
+        Ok(id)
+    }
+
+    pub async fn update_followup_task(&self, task_id: &str, status: &str, due_at: Option<&str>) -> CustomerResult<()> {
+        if !matches!(status, "suggested" | "planned" | "snoozed" | "completed" | "dismissed") {
+            return Err(invalid("invalid follow-up task status"));
+        }
+        let result = sqlx::query("UPDATE followup_task SET status = ?, due_at = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?")
+            .bind(status).bind(due_at).bind(task_id).execute(&self.pool).await?;
+        if result.rows_affected() == 0 { return Err(invalid("follow-up task was not found")); }
+        Ok(())
+    }
+
+    pub async fn save_conversation_summary(
+        &self, conversation_id: &str, summary_text: &str,
+        range_start: Option<&str>, range_end: Option<&str>,
+        model_provider: Option<&str>, model_name: Option<&str>,
+    ) -> CustomerResult<String> {
+        if summary_text.trim().is_empty() { return Err(invalid("summary text cannot be empty")); }
+        let mut tx = self.pool.begin().await?;
+        let exists: Option<i64> = sqlx::query_scalar("SELECT 1 FROM conversation WHERE id = ?")
+            .bind(conversation_id).fetch_optional(&mut *tx).await?;
+        if exists.is_none() { return Err(invalid("conversation was not found")); }
+        let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM message WHERE conversation_id = ?")
+            .bind(conversation_id).fetch_one(&mut *tx).await?;
+        let run_id = Uuid::new_v4().to_string();
+        sqlx::query(
+            "INSERT INTO analysis_run (id, scope_type, scope_id, analysis_type, status, model_provider, model_name, completed_at)
+             VALUES (?, 'conversation', ?, 'summary', 'completed', ?, ?, CURRENT_TIMESTAMP)"
+        ).bind(&run_id).bind(conversation_id).bind(model_provider).bind(model_name)
+            .execute(&mut *tx).await?;
+        let summary_id = Uuid::new_v4().to_string();
+        sqlx::query(
+            "INSERT INTO conversation_summary
+             (id, conversation_id, summary_text, time_range_start, time_range_end, source_message_count, analysis_run_id)
+             VALUES (?, ?, ?, ?, ?, ?, ?)"
+        ).bind(&summary_id).bind(conversation_id).bind(summary_text.trim())
+            .bind(range_start).bind(range_end).bind(count).bind(run_id)
+            .execute(&mut *tx).await?;
+        tx.commit().await?;
+        Ok(summary_id)
+    }
+}
+
+fn validate_unique_ids(ids: &[String]) -> CustomerResult<()> {
+    if ids.is_empty() { return Err(invalid("at least one evidence message is required")); }
+    let mut unique = std::collections::HashSet::new();
+    if ids.iter().any(|id| id.trim().is_empty() || !unique.insert(id.trim().to_owned())) {
+        return Err(invalid("evidence message IDs must be non-empty and unique"));
+    }
+    Ok(())
+}
+
+fn invalid(message: impl Into<String>) -> Box<dyn std::error::Error + Send + Sync> {
+    Box::new(IoError::new(ErrorKind::InvalidInput, message.into()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::LocalDatabase;
+    use std::{fs, path::PathBuf};
+
+    async fn fixture() -> (LocalDatabase, CustomerStore, PathBuf) {
+        let path = std::env::temp_dir().join(format!("wxflow-customer-{}.sqlite", Uuid::new_v4()));
+        let db = LocalDatabase::connect(&path).await.unwrap();
+        let store = CustomerStore::new(db.pool());
+        sqlx::query("INSERT INTO source_account (id, source_type, source_instance_id, source_account_id) VALUES ('a1','test','i1','self')")
+            .execute(&db.pool()).await.unwrap();
+        sqlx::query("INSERT INTO contact (id,account_id,source_contact_id,display_name) VALUES ('c1','a1','alice','Alice'),('c2','a1','bob','Bob')")
+            .execute(&db.pool()).await.unwrap();
+        sqlx::query("INSERT INTO conversation (id,account_id,source_conversation_id,conversation_type,title) VALUES ('v1','a1','alice','direct','Alice')")
+            .execute(&db.pool()).await.unwrap();
+        sqlx::query("INSERT INTO message (id,conversation_id,source_message_id,sender_contact_id,message_type,content_text,source_created_at,direction) VALUES ('m1','v1','m1','c1','text','Need a quotation','2026-12-18T10:00:00+08:00','incoming')")
+            .execute(&db.pool()).await.unwrap();
+        (db, store, path)
+    }
+
+    #[tokio::test]
+    async fn fact_evidence_review_history_and_account_guardrails() {
+        let (db, store, path) = fixture().await;
+        let fact = store.record_fact("c1","need","quotation","explicit",0.98,&["m1".into()]).await.unwrap();
+        store.review_fact(&fact,"confirmed","current",Some("Verified by operator")).await.unwrap();
+        let history: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM customer_fact_history WHERE fact_id = ?")
+            .bind(&fact).fetch_one(&db.pool()).await.unwrap();
+        assert_eq!(history, 2);
+        assert!(store.record_fact("c2","need","quotation","explicit",0.9,&["m1".into()]).await.is_err());
+        let state: (String,String) = sqlx::query_as("SELECT review_state,lifecycle_state FROM customer_fact WHERE id=?")
+            .bind(&fact).fetch_one(&db.pool()).await.unwrap();
+        assert_eq!(state,("confirmed".into(),"current".into()));
+        drop(store); drop(db); let _ = fs::remove_file(path);
+    }
+
+    #[tokio::test]
+    async fn events_tasks_and_versioned_summaries_are_persisted() {
+        let (db, store, path) = fixture().await;
+        let event = store.create_event("c1","quotation_requested","Customer requested a quotation","2026-12-18T10:00:00+08:00",&["m1".into()]).await.unwrap();
+        let task = store.create_followup_task("c1",Some("v1"),Some(&event),"Prepare quote","Customer requested a quote","Prepare and review the quote",None).await.unwrap();
+        store.update_followup_task(&task,"planned",Some("2026-12-19T10:00:00+08:00")).await.unwrap();
+        let summary = store.save_conversation_summary("v1","Customer asked for a quotation",None,None,Some("local-ai"),Some("configured-model")).await.unwrap();
+        let counts: (i64,i64,i64) = sqlx::query_as("SELECT (SELECT COUNT(*) FROM customer_event),(SELECT COUNT(*) FROM followup_task WHERE status='planned'),(SELECT COUNT(*) FROM conversation_summary WHERE id=?)")
+            .bind(&summary).fetch_one(&db.pool()).await.unwrap();
+        assert_eq!(counts,(1,1,1));
+        drop(store); drop(db); let _ = fs::remove_file(path);
+    }
+}
