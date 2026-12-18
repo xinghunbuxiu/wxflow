@@ -95,11 +95,12 @@ their histories.
 ## Persistence and API requirements
 
 The runtime instance registry and durable database identity are separate
-concerns. The next schema migration must add `source_instance_id` to
-`source_account`, replace the current uniqueness constraint, and preserve
-existing rows by assigning them a stable legacy instance ID. Foreign-key
-references from contacts, conversations, messages, facts, and checkpoints
-must remain valid during migration.
+concerns. Migration `0004_source_instance_identity.sql` adds `source_instance_id` to
+`source_account`, replaces the old uniqueness constraint with the three-part
+identity, and preserves existing rows under the stable `legacy-default`
+instance. It rebuilds only the parent account table while foreign-key checks
+are disabled for the migration, retaining all local account IDs so existing
+contact, conversation, message, fact, and checkpoint references remain valid.
 
 The MCP and desktop account inventory must expose both instance ID and account
 ID. Normal queries continue to filter by local wxflow account ID. A future
