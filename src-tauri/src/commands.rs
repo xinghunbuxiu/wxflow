@@ -67,6 +67,51 @@ pub struct WeChatMediaInspection {
     pub attribution: wxflow_core::wechat_media_index::MediaAttributionReport,
 }
 
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DecodedWeChatImage {
+    pub cache_path: String,
+    pub format: wxflow_core::wechat_media::DecodedImageFormat,
+    pub size_bytes: usize,
+}
+
+#[tauri::command]
+pub fn decode_wechat_image_dat(
+    account_root: String,
+    relative_path: String,
+    uin: String,
+    account_name: String,
+    app: tauri::AppHandle,
+) -> Result<DecodedWeChatImage, String> {
+    let decoded = wxflow_core::wechat_media::decode_image_dat_v2_file(
+        std::path::Path::new(&account_root), &relative_path, &uin, &account_name,
+    )?;
+    let extension = match decoded.format {
+        wxflow_core::wechat_media::DecodedImageFormat::Png => "png",
+        wxflow_core::wechat_media::DecodedImageFormat::Jpeg => "jpg",
+        wxflow_core::wechat_media::DecodedImageFormat::Gif => "gif",
+        wxflow_core::wechat_media::DecodedImageFormat::Webp => "webp",
+        wxflow_core::wechat_media::DecodedImageFormat::Bmp => "bmp",
+    };
+    let cache_dir = app.path().app_cache_dir()
+        .map_err(|error| format!("无法获取 wxflow 缓存目录: {error}"))?
+        .join("decoded-media");
+    std::fs::create_dir_all(&cache_dir)
+        .map_err(|error| format!("创建媒体缓存目录失败: {error}"))?;
+    let output_path = cache_dir.join(format!("{}.{}", uuid::Uuid::new_v4(), extension));
+    let size_bytes = decoded.bytes.len();
+    let write_result = std::fs::OpenOptions::new().write(true).create_new(true).open(&output_path)
+        .and_then(|mut file| {
+            use std::io::Write;
+            file.write_all(&decoded.bytes)?;
+            file.sync_all()
+        });
+    if let Err(error) = write_result {
+        return Err(format!("写入解码图片缓存失败: {error}"));
+    }
+    Ok(DecodedWeChatImage { cache_path: output_path.to_string_lossy().into_owned(), format: decoded.format, size_bytes })
+}
+
 #[tauri::command]
 pub fn read_wechat_database_resources(
     account_root: String,
