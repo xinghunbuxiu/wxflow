@@ -109,7 +109,7 @@ type NativeMessageResourceRead = {
       chatUsername: string | null;
       identifier: string;
       status: string;
-      referencingMessageCount: number;
+      referencingConversationCount: number;
       candidates: Array<{ relativePath: string; fileName: string; sizeBytes: number; kind: string }>;
     }>;
     fileMatches: Array<{
