@@ -183,28 +183,24 @@ fn safe_basename(value: Option<String>) -> Option<String> {
 
 fn load_chat_name_map(connection: &Connection, schemas: &[TableSchema]) -> HashMap<String, String> {
     let mut map = HashMap::new();
-    let Some(schema) = schemas.iter().find(|schema| {
+    // Merge all recognized dictionaries; client builds may split or rename them.
+    for schema in schemas.iter().filter(|schema| {
         matches!(schema.name.to_ascii_lowercase().as_str(), "chatname2id" | "name2id" | "sendername2id")
-    }) else {
-        return map;
-    };
-    let Some(username_col) = column(schema, &["user_name", "username", "user_name_string", "name"]) else {
-        return map;
-    };
-    let sql = format!(
-        "SELECT rowid, {} FROM {} LIMIT 100000",
-        quote_identifier(username_col),
-        quote_identifier(&schema.name),
-    );
-    let Ok(mut statement) = connection.prepare(&sql) else { return map };
-    let Ok(rows) = statement.query_map([], |row| {
-        let id: i64 = row.get(0)?;
-        let username = value_as_string(row.get_ref(1)?).unwrap_or_default();
-        Ok((id.to_string(), username))
-    }) else { return map };
-    for (id, username) in rows.flatten() {
-        if !username.is_empty() {
-            map.insert(id, username);
+    }) {
+        let Some(username_col) = column(schema, &["user_name", "username", "user_name_string", "name"]) else { continue };
+        let sql = format!(
+            "SELECT rowid, {} FROM {} LIMIT 100000",
+            quote_identifier(username_col),
+            quote_identifier(&schema.name),
+        );
+        let Ok(mut statement) = connection.prepare(&sql) else { continue };
+        let Ok(rows) = statement.query_map([], |row| {
+            let id: i64 = row.get(0)?;
+            let username = value_as_string(row.get_ref(1)?).unwrap_or_default();
+            Ok((id.to_string(), username))
+        }) else { continue };
+        for (id, username) in rows.flatten() {
+            if !username.is_empty() { map.insert(id, username); }
         }
     }
     map
