@@ -124,8 +124,8 @@ pub fn read_contact_rows(
             let mut oversized = false;
             for value in values {
                 match value {
-                    Ok(Ok(value)) => parsed.push(value),
-                    Ok(Err(())) => { oversized = true; parsed.push(None); }
+                    Ok(value) => parsed.push(value),
+                    Err(()) => { oversized = true; parsed.push(None); }
                     Err(error) => return Err(format!("读取联系人字段失败: {error}")),
                 }
             }
