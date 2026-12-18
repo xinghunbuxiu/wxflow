@@ -188,9 +188,13 @@ fn is_message_table(schema: &TableSchema) -> bool {
     let columns: Vec<String> = schema.columns.iter()
         .map(|column| column.name.to_ascii_lowercase())
         .collect();
-    ["local_id", "create_time", "message_content", "local_type"]
+    ["local_id", "message_content"]
         .iter()
         .all(|required| columns.iter().any(|column| column == required))
+        && ["create_time", "createtime"].iter()
+            .any(|candidate| columns.iter().any(|column| column == candidate))
+        && ["local_type", "type"].iter()
+            .any(|candidate| columns.iter().any(|column| column == candidate))
 }
 
 fn quote_identifier(identifier: &str) -> String {
@@ -221,15 +225,17 @@ pub fn read_message_rows(
             .map(|column| column.name.clone())
             .collect();
         let local_id = column_index(&columns, &["local_id"]);
-        let server_id = column_index(&columns, &["server_id"]);
-        let local_type = column_index(&columns, &["local_type"]);
-        let sort_seq = column_index(&columns, &["sort_seq"]);
-        let create_time = column_index(&columns, &["create_time"]);
-        let real_sender_id = column_index(&columns, &["real_sender_id"]);
-        let content = column_index(&columns, &["message_content"]);
-        let compression = column_index(&columns, &["WCDB_CT_message_content"]);
+        let server_id = column_index(&columns, &["server_id", "serverid", "msg_svr_id", "svr_id"]);
+        let local_type = column_index(&columns, &["local_type", "type"]);
+        let sort_seq = column_index(&columns, &["sort_seq", "sortseq"]);
+        let create_time = column_index(&columns, &["create_time", "createtime"]);
+        let real_sender_id = column_index(&columns, &["real_sender_id", "sender_id", "real_sender"]);
+        let content = column_index(&columns, &["message_content", "message"]);
+        let compression = column_index(&columns, &["WCDB_CT_message_content", "wcdb_ct_message"]);
 
-        let order_column = if sort_seq.is_some() { "sort_seq" } else { "create_time" };
+        let order_column = sort_seq.map(|index| columns[index].as_str())
+            .or_else(|| create_time.map(|index| columns[index].as_str()))
+            .ok_or_else(|| format!("消息表 {} 缺少可排序时间字段", schema.name))?;
         let tie_breaker = local_id.map(|index| columns[index].as_str()).unwrap_or("rowid");
         let sql = format!(
             "SELECT * FROM {} ORDER BY {} ASC, {} ASC LIMIT ?1",
