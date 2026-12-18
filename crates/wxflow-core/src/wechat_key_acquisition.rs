@@ -279,10 +279,10 @@ mod tests {
 
     #[test]
     fn architecture_parser_handles_thin_and_universal_binaries() {
-        assert_eq!(architecture_labels("Mach-O 64-bit executable arm64"), vec!["arm64"]);
+        assert_eq!(architecture_labels("Mach-O 64-bit executable arm64"), vec!["arm64".to_owned()]);
         assert_eq!(
             architecture_labels("Mach-O universal binary x86_64 arm64"),
-            vec!["arm64", "x86_64"]
+            vec!["arm64".to_owned(), "x86_64".to_owned()]
         );
         assert!(architecture_labels("data").is_empty());
     }
