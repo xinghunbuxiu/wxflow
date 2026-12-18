@@ -202,8 +202,28 @@ async fn outbound_delivery_migrations_create_safe_dispatch_state() {
         assert_eq!(exists,1,"missing outbound delivery table {table}");
     }
 
-    let deferred_event_allowed=sqlx::query(
-        "INSERT INTO engagement_delivery_event (id,item_id,attempt_no,event_type) VALUES ('event-deferred','item-missing',0,'deferred')"
-    ).execute(&pool).await;
-    assert!(deferred_event_allowed.is_err(),"delivery audit must still enforce item foreign keys");
+    sqlx::query("INSERT INTO source_account (id,source_type,source_account_id) VALUES ('dispatch-account','wechat','wxid-self')")
+        .execute(&pool).await.unwrap();
+    sqlx::query("INSERT INTO contact (id,account_id,source_contact_id,display_name,contact_type) VALUES ('dispatch-contact','dispatch-account','wxid-customer','Customer','individual')")
+        .execute(&pool).await.unwrap();
+    sqlx::query("INSERT INTO conversation (id,account_id,source_conversation_id,conversation_type,title) VALUES ('dispatch-conversation','dispatch-account','wxid-customer','direct','Customer')")
+        .execute(&pool).await.unwrap();
+    sqlx::query("INSERT INTO engagement_plan (id,account_id,title,objective,rationale,status,action_count,max_per_day,max_per_hour) VALUES ('dispatch-plan','dispatch-account','Plan','Objective','Rationale','approved',1,10,2)")
+        .execute(&pool).await.unwrap();
+    sqlx::query("INSERT INTO engagement_plan_item (id,plan_id,contact_id,conversation_id,message_text,rationale,status,idempotency_key) VALUES ('dispatch-item','dispatch-plan','dispatch-contact','dispatch-conversation','Hello','Approved draft','queued','dispatch-key')")
+        .execute(&pool).await.unwrap();
+
+    sqlx::query("INSERT INTO engagement_delivery_event (id,item_id,attempt_no,event_type) VALUES ('event-deferred','dispatch-item',0,'deferred')")
+        .execute(&pool).await.unwrap();
+    sqlx::query("INSERT INTO engagement_delivery_hold (item_id,resolution,reason) VALUES ('dispatch-item','pending','uncertain result')")
+        .execute(&pool).await.unwrap();
+    sqlx::query("INSERT INTO engagement_account_dispatch_lock (account_id,item_id,lease_token,lease_expires_at) VALUES ('dispatch-account','dispatch-item','lease-1',datetime('now','+1 minute'))")
+        .execute(&pool).await.unwrap();
+
+    let audit_update=sqlx::query("UPDATE engagement_delivery_event SET detail_summary='rewritten' WHERE id='event-deferred'")
+        .execute(&pool).await;
+    assert!(audit_update.is_err(),"delivery audit events must be immutable");
+    let hold_delete=sqlx::query("DELETE FROM engagement_delivery_hold WHERE item_id='dispatch-item'")
+        .execute(&pool).await;
+    assert!(hold_delete.is_err(),"delivery holds must be retained");
 }
