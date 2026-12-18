@@ -62,7 +62,7 @@ pub fn run() {
             commands::create_provider_instance,
             commands::set_provider_instance_enabled,
             commands::get_host_platform,
-            commands::sync_weflow_provider
+            commands::discover_wechat_accounts
         ])
         .setup(|app| {
             let app_data_dir = app.path().app_data_dir()?;
