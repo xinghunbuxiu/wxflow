@@ -36,6 +36,13 @@ The initial `SourceAdapter` contract covers:
 All paginated operations return `items`, an opaque `next_cursor`, and
 `has_more`. wxflow controls page limits and checkpoint persistence.
 
+Every adapter must return an explicit `SourceCapabilities` declaration:
+validated target platforms, available read operations, import support,
+incremental-sync support, and live-event support. An import-only adapter must
+set incremental sync and live events to false. The application must check this
+declaration before offering an operation; unsupported capabilities must be
+reported as unavailable rather than failing at runtime.
+
 ## Synchronization rules
 
 - Upsert by the unique provider identity within the local account.
