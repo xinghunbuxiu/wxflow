@@ -187,6 +187,7 @@ struct CreateEngagementPlanArgs {
     max_per_hour: i64,
     quiet_hours_start: Option<String>,
     quiet_hours_end: Option<String>,
+    quiet_hours_timezone: Option<String>,
     items: Vec<EngagementPlanItemInput>,
 }
 #[derive(Debug, schemars::JsonSchema, serde::Deserialize)]
@@ -813,16 +814,25 @@ impl WxflowMcp {
         if args.quiet_hours_start.is_some()!=args.quiet_hours_end.is_some() {
             return Err(rmcp::ErrorData::invalid_params("quiet_hours_start and quiet_hours_end must be supplied together",None));
         }
+        if args.quiet_hours_start.is_some() {
+            let timezone=args.quiet_hours_timezone.as_deref().unwrap_or("").trim();
+            if !wxflow_core::outbound_dispatch::is_valid_iana_timezone(timezone) {
+                return Err(rmcp::ErrorData::invalid_params("quiet_hours_timezone must be a valid IANA timezone such as Asia/Shanghai or Asia/Tokyo",None));
+            }
+        } else if args.quiet_hours_timezone.is_some() {
+            return Err(rmcp::ErrorData::invalid_params("quiet_hours_timezone can only be set together with quiet_hours_start and quiet_hours_end",None));
+        }
         let mut seen_conversations=std::collections::HashSet::new();
         let mut tx=self.pool.begin().await.map_err(db_error)?;
         let account_exists:Option<i64>=sqlx::query_scalar("SELECT 1 FROM source_account WHERE id=? AND archived_at IS NULL")
             .bind(account_id).fetch_optional(&mut *tx).await.map_err(db_error)?;
         if account_exists.is_none() { return Err(rmcp::ErrorData::invalid_params("account was not found or is archived",None)); }
         let plan_id:String=sqlx::query_scalar("SELECT lower(hex(randomblob(16)))").fetch_one(&mut *tx).await.map_err(db_error)?;
-        sqlx::query("INSERT INTO engagement_plan (id,account_id,title,objective,rationale,status,action_count,max_per_day,max_per_hour,quiet_hours_start,quiet_hours_end) VALUES (?,?,?,?,?,'pending_approval',?,?,?,?,?)")
+        sqlx::query("INSERT INTO engagement_plan (id,account_id,title,objective,rationale,status,action_count,max_per_day,max_per_hour,quiet_hours_start,quiet_hours_end,quiet_hours_timezone) VALUES (?,?,?,?,?,'pending_approval',?,?,?,?,?,?)")
             .bind(&plan_id).bind(account_id).bind(title).bind(objective).bind(rationale)
             .bind(args.items.len() as i64).bind(args.max_per_day).bind(args.max_per_hour)
             .bind(args.quiet_hours_start.as_deref()).bind(args.quiet_hours_end.as_deref())
+            .bind(args.quiet_hours_timezone.as_deref())
             .execute(&mut *tx).await.map_err(db_error)?;
         for item in &args.items {
             let contact_id=item.contact_id.trim();
