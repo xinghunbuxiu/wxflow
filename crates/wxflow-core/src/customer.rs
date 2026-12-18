@@ -401,6 +401,28 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn contradicting_fact_evidence_marks_fact_disputed_and_is_audited() {
+        let (db, store, path) = fixture().await;
+        sqlx::query("INSERT INTO message (id,conversation_id,source_message_id,sender_contact_id,message_type,content_text,source_created_at,direction) VALUES ('m2','v1','m2','c1','text','Actually, the delivery date changed','2026-12-18T11:00:00+08:00','incoming')")
+            .execute(&db.pool()).await.unwrap();
+        let fact = store.record_fact("c1","delivery_date","Friday","explicit",0.9,&["m1".into()]).await.unwrap();
+        store.add_fact_evidence(&fact,"m2","contradicts").await.unwrap();
+        let state: String = sqlx::query_scalar("SELECT lifecycle_state FROM customer_fact WHERE id=?")
+            .bind(&fact).fetch_one(&db.pool()).await.unwrap();
+        assert_eq!(state,"disputed");
+        let evidence: (String,Option<String>) = sqlx::query_as(
+            "SELECT evidence_role,excerpt FROM customer_fact_evidence WHERE fact_id=? AND message_id='m2'"
+        ).bind(&fact).fetch_one(&db.pool()).await.unwrap();
+        assert_eq!(evidence.0,"contradicts");
+        assert_eq!(evidence.1.as_deref(),Some("Actually, the delivery date changed"));
+        let history: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM customer_fact_history WHERE fact_id=? AND action='disputed'"
+        ).bind(&fact).fetch_one(&db.pool()).await.unwrap();
+        assert_eq!(history,1);
+        drop(store); drop(db); let _ = fs::remove_file(path);
+    }
+
+    #[tokio::test]
     async fn events_tasks_and_versioned_summaries_are_persisted() {
         let (db, store, path) = fixture().await;
         let event = store.create_event("c1","quotation_requested","Customer requested a quotation","2026-12-18T10:00:00+08:00",&["m1".into()]).await.unwrap();
