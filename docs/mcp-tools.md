@@ -114,3 +114,8 @@ Important boundary: these changes add durable plans, batch approval, in-app noti
 The core now defines an explicit `OutboundMessageTransport` contract and registry. A transport is eligible for automatic sending only when it declares current-platform support, verifies the active account and exact recipient immediately before submission, supports idempotency, and returns a provider-verifiable receipt. The registry has no default transport; an unregistered or incomplete adapter fails closed.
 
 The delivery schema now has recoverable worker lease fields and an append-only `engagement_delivery_event` audit log. Delivery events distinguish a verified receipt from a definite failure and an unknown outcome. Unknown outcomes require reconciliation and must not be blindly retried. These are execution foundations only: no WeChat platform transport is registered yet, so approved queue items are not sent.
+
+
+Desktop engagement controls now expose plan pause, resume and cancel operations. A plan can be paused while retaining its queued items, resumed only from paused state, or cancelled while all not-yet-started items are moved to cancelled. Every operation is transactional, recorded in plan history, and emits a local notification.
+
+The desktop preview supports pagination (20 items per page) and recipient-name/remark filtering. Each page includes aggregate counts for the full filtered result set: pending approval, queued, sent, scheduled and evidence coverage. Approval remains plan-wide and applies to the immutable full plan, not merely the visible page. The preview can therefore be reviewed by strategy and aggregate risk first, with individual recipients searchable when needed.
