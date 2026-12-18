@@ -1,4 +1,5 @@
 -- Add explicit operator-authorized retry to the immutable delivery audit vocabulary.
+DROP INDEX IF EXISTS idx_engagement_delivery_event_item;
 DROP TRIGGER IF EXISTS prevent_engagement_delivery_event_update;
 DROP TRIGGER IF EXISTS prevent_engagement_delivery_event_delete;
 ALTER TABLE engagement_delivery_event RENAME TO engagement_delivery_event_v21;
