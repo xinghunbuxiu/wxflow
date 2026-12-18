@@ -10,6 +10,7 @@ upload the bundle or modify the source application.
 {
   "schema_version": 1,
   "source_type": "wxauto",
+  "source_instance_id": "wxauto-local-install-1",
   "exported_at": "2026-12-18T12:00:00+08:00",
   "accounts": [
     {
@@ -54,8 +55,13 @@ upload the bundle or modify the source application.
 
 - `schema_version` must be `1`.
 - `source_type` identifies the original provider (for example `wxauto` or
-  `wechat_export`). It participates in account identity and must remain stable
-  across repeated imports from the same provider.
+  `wechat_export`).
+- `source_instance_id` identifies one configured source instance and must
+  remain stable across repeated imports/reconnects from that instance. It is
+  optional for older v1 bundles; omitted values map to `legacy-default`.
+- The durable account identity is `(source_type, source_instance_id,
+  source_account_id)`. Separate instances may contain the same upstream
+  account ID without merging their local histories.
 - `exported_at` and each message's `source_created_at` are required strings.
   Preserve the source timestamp and timezone exactly; wxflow does not guess
   timezone conversions.
