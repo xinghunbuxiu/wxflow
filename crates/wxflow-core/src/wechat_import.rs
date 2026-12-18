@@ -5,7 +5,7 @@
 //! raw metadata. Unknown direction and unresolved conversation identity remain
 //! explicit instead of being guessed.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 
 use serde::Serialize;
 use serde_json::json;
@@ -27,6 +27,7 @@ pub struct NativeImportReport {
     pub conversations_imported: usize,
     pub messages_without_stable_id: usize,
     pub messages_without_timestamp: usize,
+    pub duplicate_messages_skipped: usize,
 }
 
 /// Import messages extracted from selected native WeChat message shards.
@@ -59,6 +60,8 @@ pub async fn import_native_messages(
     let mut grouped = BTreeMap::<String, Vec<SourceMessage>>::new();
     let mut without_id = 0usize;
     let mut without_timestamp = 0usize;
+    let mut duplicate_messages_skipped = 0usize;
+    let mut seen_message_ids = HashSet::<(String, String)>::new();
 
     for message in &messages {
         if let Some(username) = message.sender_username.as_deref()
@@ -115,6 +118,10 @@ pub async fn import_native_messages(
         let Some(timestamp_text) = timestamp_text else {
             continue;
         };
+        if !seen_message_ids.insert((conversation_id.clone(), stable_id.clone())) {
+            duplicate_messages_skipped += 1;
+            continue;
+        }
         let source_message = SourceMessage {
             source_message_id: stable_id,
             source_conversation_id: conversation_id.clone(),
@@ -167,5 +174,6 @@ pub async fn import_native_messages(
         conversations_imported,
         messages_without_stable_id: without_id,
         messages_without_timestamp: without_timestamp,
+        duplicate_messages_skipped,
     })
 }
