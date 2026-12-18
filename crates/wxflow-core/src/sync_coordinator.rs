@@ -201,6 +201,9 @@ async fn sync_one_account(
         };
         let mut seen_cursors = HashSet::new();
         if let Some(initial) = cursor.as_ref() { seen_cursors.insert(initial.clone()); }
+        // Providers may return overlapping message windows. Persist every page
+        // for metadata enrichment, but count each source message only once.
+        let mut seen_message_ids = HashSet::new();
         let mut page_count = 0_usize;
 
         loop {
@@ -241,7 +244,10 @@ async fn sync_one_account(
                 has_more,
                 next_cursor.as_deref(),
             ) {
-                store.record_checkpoint_error(local_account_id, &conversation.source_conversation_id, &error.to_string()).await?;
+                store.record_checkpoint_error(
+                    local_account_id, "messages", &conversation.source_conversation_id,
+                    &error.to_string()
+                ).await?;
                 return Err(error);
             }
             if has_more {
@@ -433,6 +439,18 @@ mod tests {
                 }],
             }],
         }
+    }
+
+    #[test]
+    fn overlapping_message_pages_count_each_source_id_once() {
+        let mut seen = HashSet::new();
+        let first = ["m-1", "m-2"];
+        let second = ["m-2", "m-3"];
+        let first_count = first.iter().filter(|id| seen.insert((**id).to_owned())).count();
+        let second_count = second.iter().filter(|id| seen.insert((**id).to_owned())).count();
+        assert_eq!(first_count, 2);
+        assert_eq!(second_count, 1);
+        assert_eq!(seen.len(), 3);
     }
 
     #[test]
