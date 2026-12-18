@@ -64,6 +64,69 @@ impl CustomerStore {
         Ok(id)
     }
 
+    pub async fn add_fact_evidence(
+        &self, fact_id: &str, message_id: &str, evidence_role: &str,
+    ) -> CustomerResult<()> {
+        if !matches!(evidence_role, "supports" | "contradicts") {
+            return Err(invalid("evidence role must be supports or contradicts; use supersede_fact to replace a fact"));
+        }
+        let mut tx = self.pool.begin().await?;
+        let fact: Option<(String, String)> = sqlx::query_as(
+            "SELECT contact_id, lifecycle_state FROM customer_fact WHERE id = ?"
+        ).bind(fact_id.trim()).fetch_optional(&mut *tx).await?;
+        let (contact_id, lifecycle_state) = fact.ok_or_else(|| invalid("fact was not found"))?;
+        if lifecycle_state != "current" && lifecycle_state != "disputed" {
+            return Err(invalid("evidence can only be added to a current or disputed fact"));
+        }
+        let account_id: String = sqlx::query_scalar("SELECT account_id FROM contact WHERE id = ?")
+            .bind(&contact_id).fetch_optional(&mut *tx).await?
+            .ok_or_else(|| invalid("contact was not found"))?;
+        ensure_individual_customer(&mut tx, &contact_id).await?;
+        let valid: Option<i64> = sqlx::query_scalar(
+            "SELECT 1 FROM message m JOIN conversation c ON c.id=m.conversation_id
+             WHERE m.id=? AND c.account_id=? AND m.sender_contact_id=?"
+        ).bind(message_id.trim()).bind(&account_id).bind(&contact_id)
+            .fetch_optional(&mut *tx).await?;
+        if valid.is_none() {
+            return Err(invalid("evidence must be a message sent by this contact in the same account"));
+        }
+        let existing: Option<String> = sqlx::query_scalar(
+            "SELECT evidence_role FROM customer_fact_evidence WHERE fact_id=? AND message_id=?"
+        ).bind(fact_id.trim()).bind(message_id.trim()).fetch_optional(&mut *tx).await?;
+        if let Some(existing_role) = existing {
+            if existing_role == evidence_role {
+                tx.commit().await?;
+                return Ok(());
+            }
+            return Err(invalid("this message is already linked to the fact with a different evidence role"));
+        }
+        let source_text: String = sqlx::query_scalar(
+            "SELECT COALESCE(content_text, '') FROM message WHERE id = ?"
+        ).bind(message_id.trim()).fetch_one(&mut *tx).await?;
+        let excerpt: String = source_text.chars().take(240).collect();
+        sqlx::query(
+            "INSERT INTO customer_fact_evidence (fact_id, message_id, evidence_role, excerpt) VALUES (?, ?, ?, ?)"
+        ).bind(fact_id.trim()).bind(message_id.trim()).bind(evidence_role).bind(excerpt)
+            .execute(&mut *tx).await?;
+
+        if evidence_role == "contradicts" && lifecycle_state != "disputed" {
+            let value: String = sqlx::query_scalar("SELECT fact_value FROM customer_fact WHERE id=?")
+                .bind(fact_id.trim()).fetch_one(&mut *tx).await?;
+            sqlx::query(
+                "INSERT INTO customer_fact_history
+                 (id, fact_id, action, previous_fact_value, new_fact_value,
+                  previous_lifecycle_state, new_lifecycle_state, note)
+                 VALUES (?, ?, 'disputed', ?, ?, 'current', 'disputed', ?)"
+            ).bind(Uuid::new_v4().to_string()).bind(fact_id.trim())
+                .bind(&value).bind(&value).bind("Contradicting source message attached")
+                .execute(&mut *tx).await?;
+            sqlx::query("UPDATE customer_fact SET lifecycle_state='disputed',updated_at=CURRENT_TIMESTAMP WHERE id=?")
+                .bind(fact_id.trim()).execute(&mut *tx).await?;
+        }
+        tx.commit().await?;
+        Ok(())
+    }
+
     pub async fn review_fact(
         &self, fact_id: &str, review_state: &str, lifecycle_state: &str,
         corrected_value: Option<&str>, note: Option<&str>,
