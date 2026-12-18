@@ -292,6 +292,7 @@ mod tests {
             skipped_invalid_rows: 0,
             total_packed_info_bytes: 0,
             chat_name_map_entries: 2,
+            voice_resources: Vec::new(),
         };
         let report = attribute_media_files(&root, &index).unwrap();
         assert_eq!(report.scanned_file_count, 2);
@@ -325,6 +326,7 @@ mod tests {
             skipped_invalid_rows: 0,
             total_packed_info_bytes: 0,
             chat_name_map_entries: 0,
+            voice_resources: Vec::new(),
         };
         let report = attribute_media_files(&root, &index).unwrap();
         assert_eq!(report.file_matches[0].status, MediaMatchStatus::Matched);
@@ -347,6 +349,7 @@ mod tests {
             skipped_invalid_rows: 0,
             total_packed_info_bytes: 0,
             chat_name_map_entries: 0,
+            voice_resources: Vec::new(),
         };
         let report = attribute_media_files(&root, &index).unwrap();
         assert_eq!(report.scanned_file_count, 0);
