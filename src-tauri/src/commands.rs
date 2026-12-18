@@ -92,6 +92,97 @@ pub fn read_wechat_database_resources(
     Ok(WeChatMediaInspection { index, attribution })
 }
 
+
+#[derive(Debug, Clone, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WeChatMessageDatabaseInput {
+    pub relative_path: String,
+    pub key_candidate: Option<String>,
+}
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WeChatMessageLinkInspection {
+    pub resource_database: String,
+    pub message_databases: Vec<String>,
+    pub resource_count: usize,
+    pub message_count: usize,
+    pub matched_count: usize,
+    pub ambiguous_count: usize,
+    pub unmatched_count: usize,
+    pub links: Vec<wxflow_core::wechat_message_link::ResourceMessageLink>,
+}
+
+/// Reads the resource index and each message shard independently. Every
+/// database receives its own key candidate; no key is reused implicitly.
+#[tauri::command]
+pub fn link_wechat_resources_to_messages(
+    account_root: String,
+    resource_relative_path: String,
+    resource_key_candidate: Option<String>,
+    message_databases: Vec<WeChatMessageDatabaseInput>,
+    per_table_message_limit: Option<usize>,
+    row_limit: Option<usize>,
+    app: tauri::AppHandle,
+) -> Result<WeChatMessageLinkInspection, String> {
+    if message_databases.is_empty() {
+        return Err("至少选择一个消息数据库分片".to_owned());
+    }
+    if message_databases.len() > 64 {
+        return Err("一次最多关联 64 个消息数据库分片".to_owned());
+    }
+    let cache_root = app.path().app_cache_dir()
+        .map_err(|error| format!("无法获取 wxflow 缓存目录: {error}"))?
+        .join("wechat-snapshots");
+    let account_path = std::path::Path::new(&account_root);
+
+    let resource_db = wxflow_core::wechat_schema::open_database_file(
+        account_path,
+        &resource_relative_path,
+        &cache_root,
+        resource_key_candidate.as_deref(),
+    )?;
+    let resource_schemas = wxflow_core::wechat_db::inspect_schema(resource_db.connection())?;
+    let resource_index = wxflow_core::wechat_resources::read_message_resource_rows(
+        resource_db.connection(),
+        &resource_schemas,
+        row_limit.unwrap_or(500),
+    )?;
+
+    let mut messages = Vec::new();
+    let mut message_paths = Vec::with_capacity(message_databases.len());
+    for database in &message_databases {
+        let rows = wxflow_core::wechat_messages::read_messages_from_database_file(
+            account_path,
+            &database.relative_path,
+            &cache_root,
+            database.key_candidate.as_deref(),
+            per_table_message_limit.unwrap_or(500),
+        ).map_err(|error| format!("读取消息分片 {} 失败：{error}", database.relative_path))?;
+        messages.extend(rows);
+        message_paths.push(database.relative_path.clone());
+    }
+
+    let links = wxflow_core::wechat_message_link::link_resource_messages(
+        &resource_index.resources,
+        &messages,
+    );
+    let matched_count = links.iter().filter(|link| link.status == wxflow_core::wechat_message_link::ResourceMessageLinkStatus::Matched).count();
+    let ambiguous_count = links.iter().filter(|link| link.status == wxflow_core::wechat_message_link::ResourceMessageLinkStatus::Ambiguous).count();
+    let unmatched_count = links.iter().filter(|link| link.status == wxflow_core::wechat_message_link::ResourceMessageLinkStatus::Unmatched).count();
+
+    Ok(WeChatMessageLinkInspection {
+        resource_database: resource_relative_path,
+        message_databases: message_paths,
+        resource_count: resource_index.resources.len(),
+        message_count: messages.len(),
+        matched_count,
+        ambiguous_count,
+        unmatched_count,
+        links,
+    })
+}
+
 #[tauri::command]
 pub fn get_service_status(state: State<'_, RuntimeState>) -> wxflow_core::status::RuntimeStatus {
     state.status()
