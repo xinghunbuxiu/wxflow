@@ -58,6 +58,8 @@ pub fn run() {
             commands::get_mcp_connection_info,
             commands::import_bundle,
             commands::list_accounts,
+            commands::archive_source_account,
+            commands::restore_source_account,
             commands::list_provider_instances,
             commands::create_provider_instance,
             commands::set_provider_instance_enabled,
