@@ -1,19 +1,21 @@
 //! Read-only SQLite / SQLCipher access for wxflow's native WeChat reader.
 //!
-//! Keys are supplied by the platform-specific key acquisition layer and are
-//! never persisted here. This module validates the key by reading the schema
-//! and permanently enables SQLite query_only mode before returning a handle.
+//! Source files are first copied with their WAL sidecar into a wxflow-owned
+//! snapshot directory. SQLite may create/update its -shm file only inside that
+//! cache. The original WeChat directory is never opened by this module.
 
 use rusqlite::{Connection, OpenFlags};
 use std::{
     fmt,
-    fs::File,
+    fs::{self, File},
     io::Read,
-    path::Path,
+    path::{Path, PathBuf},
+    time::{SystemTime, UNIX_EPOCH},
 };
 use zeroize::{Zeroize, ZeroizeOnDrop};
 
 const SQLITE_HEADER: &[u8; 16] = b"SQLite format 3\0";
+const SNAPSHOT_ATTEMPTS: usize = 4;
 
 #[derive(Zeroize, ZeroizeOnDrop)]
 pub struct DatabaseKey([u8; 32]);
@@ -60,6 +62,115 @@ pub struct TableSchema {
     pub columns: Vec<TableColumn>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct FileStamp {
+    length: u64,
+    modified: Option<SystemTime>,
+}
+
+fn file_stamp(path: &Path) -> Result<Option<FileStamp>, String> {
+    match fs::metadata(path) {
+        Ok(metadata) => Ok(Some(FileStamp {
+            length: metadata.len(),
+            modified: metadata.modified().ok(),
+        })),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(format!("读取数据库文件状态失败: {error}")),
+    }
+}
+
+fn wal_path(database_path: &Path) -> PathBuf {
+    let mut value = database_path.as_os_str().to_os_string();
+    value.push("-wal");
+    PathBuf::from(value)
+}
+
+/// A stable best-effort copy of a database and its WAL. The temporary
+/// directory is private to wxflow and is deleted when the snapshot is dropped.
+pub struct DatabaseSnapshot {
+    path: PathBuf,
+    directory: PathBuf,
+}
+
+impl DatabaseSnapshot {
+    pub fn capture(source_path: &Path, cache_root: &Path) -> Result<Self, String> {
+        let source_meta = fs::symlink_metadata(source_path)
+            .map_err(|error| format!("读取微信数据库文件失败: {error}"))?;
+        if source_meta.file_type().is_symlink() || !source_meta.is_file() {
+            return Err("拒绝快照非普通数据库文件或符号链接".to_owned());
+        }
+        let source = source_path.canonicalize()
+            .map_err(|error| format!("解析微信数据库路径失败: {error}"))?;
+        let cache_root = {
+            fs::create_dir_all(cache_root)
+                .map_err(|error| format!("创建 wxflow 数据快照目录失败: {error}"))?;
+            cache_root.canonicalize()
+                .map_err(|error| format!("解析 wxflow 数据快照目录失败: {error}"))?
+        };
+        if source.starts_with(&cache_root) {
+            return Err("数据库快照源不能位于 wxflow 快照目录内".to_owned());
+        }
+
+        let source_wal = wal_path(&source);
+        let file_name = source.file_name()
+            .ok_or_else(|| "数据库文件缺少文件名".to_owned())?;
+        for _ in 0..SNAPSHOT_ATTEMPTS {
+            let database_before = file_stamp(&source)?
+                .ok_or_else(|| "微信数据库文件已不存在".to_owned())?;
+            let wal_before = file_stamp(&source_wal)?;
+            let directory = cache_root.join(format!("snapshot-{}", uuid::Uuid::new_v4()));
+            fs::create_dir(&directory)
+                .map_err(|error| format!("创建数据库快照目录失败: {error}"))?;
+            let snapshot_path = directory.join(file_name);
+            let copy_result = (|| -> Result<(), String> {
+                fs::copy(&source, &snapshot_path)
+                    .map_err(|error| format!("复制微信数据库失败: {error}"))?;
+                if wal_before.is_some() {
+                    fs::copy(&source_wal, wal_path(&snapshot_path))
+                        .map_err(|error| format!("复制微信数据库 WAL 失败: {error}"))?;
+                }
+                Ok(())
+            })();
+            if let Err(error) = copy_result {
+                let _ = fs::remove_dir_all(&directory);
+                return Err(error);
+            }
+
+            let database_after = file_stamp(&source)?;
+            let wal_after = file_stamp(&source_wal)?;
+            if database_after.as_ref() == Some(&database_before)
+                && wal_after == wal_before
+            {
+                return Ok(Self { path: snapshot_path, directory });
+            }
+            let _ = fs::remove_dir_all(&directory);
+        }
+
+        Err("微信数据库仍在变化，连续快照未能取得稳定副本；请稍后重试".to_owned())
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+}
+
+impl Drop for DatabaseSnapshot {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.directory);
+    }
+}
+
+pub struct OpenedDatabase {
+    connection: Connection,
+    _snapshot: DatabaseSnapshot,
+}
+
+impl OpenedDatabase {
+    pub fn connection(&self) -> &Connection {
+        &self.connection
+    }
+}
+
 pub fn detect_format(path: &Path) -> Result<DatabaseFormat, String> {
     let mut header = [0u8; 16];
     let mut file = File::open(path).map_err(|error| format!("无法打开数据库文件: {error}"))?;
@@ -71,17 +182,16 @@ pub fn detect_format(path: &Path) -> Result<DatabaseFormat, String> {
     })
 }
 
-/// Open a WeChat database without write permissions. SQLCipher 4 is used for
-/// encrypted files; an absent or incorrect key fails during schema validation.
-pub fn open_readonly_database(
-    path: &Path,
+/// Open only a wxflow-owned snapshot, never the live WeChat database path.
+pub fn open_snapshot_readonly(
+    snapshot: DatabaseSnapshot,
     key: Option<&DatabaseKey>,
-) -> Result<Connection, String> {
-    let format = detect_format(path)?;
+) -> Result<OpenedDatabase, String> {
+    let format = detect_format(snapshot.path())?;
     let connection = Connection::open_with_flags(
-        path,
+        snapshot.path(),
         OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
-    ).map_err(|error| format!("只读打开数据库失败: {error}"))?;
+    ).map_err(|error| format!("只读打开数据库快照失败: {error}"))?;
 
     if format == DatabaseFormat::EncryptedOrUnknown {
         let key = key.ok_or_else(|| "该数据库需要独立密钥，当前尚未提供密钥".to_owned())?;
@@ -95,10 +205,10 @@ pub fn open_readonly_database(
 
     connection.execute_batch("PRAGMA query_only = ON; PRAGMA trusted_schema = OFF;")
         .map_err(|error| format!("启用数据库只读保护失败: {error}"))?;
-
     connection.query_row("SELECT count(*) FROM sqlite_master", [], |row| row.get::<_, i64>(0))
         .map_err(|error| format!("数据库格式或密钥校验失败: {error}"))?;
-    Ok(connection)
+
+    Ok(OpenedDatabase { connection, _snapshot: snapshot })
 }
 
 /// Inspect table and column names without reading message contents.
@@ -137,59 +247,89 @@ mod tests {
     use super::*;
     use std::fs;
 
-    fn temp_db() -> std::path::PathBuf {
-        std::env::temp_dir().join(format!("wxflow-sqlcipher-{}.db", uuid::Uuid::new_v4()))
+    fn temp_root() -> PathBuf {
+        let path = std::env::temp_dir().join(format!("wxflow-sqlcipher-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&path).unwrap();
+        path
     }
 
     #[test]
-    fn plaintext_database_opens_query_only_and_schema_is_inspectable() {
-        let path = temp_db();
+    fn plaintext_snapshot_opens_query_only_and_inspects_schema() {
+        let root = temp_root();
+        let source = root.join("source.db");
+        let cache = root.join("cache");
         {
-            let connection = Connection::open(&path).unwrap();
-            connection.execute_batch("CREATE TABLE Contact(id INTEGER PRIMARY KEY, username TEXT NOT NULL);").unwrap();
+            let connection = Connection::open(&source).unwrap();
+            connection.execute_batch(
+                "PRAGMA journal_mode=WAL; CREATE TABLE Contact(id INTEGER PRIMARY KEY, username TEXT NOT NULL); INSERT INTO Contact(username) VALUES ('alice');"
+            ).unwrap();
         }
-        let connection = open_readonly_database(&path, None).unwrap();
-        let schema = inspect_schema(&connection).unwrap();
+        let snapshot = DatabaseSnapshot::capture(&source, &cache).unwrap();
+        assert_ne!(snapshot.path(), source.as_path());
+        let opened = open_snapshot_readonly(snapshot, None).unwrap();
+        let schema = inspect_schema(opened.connection()).unwrap();
         assert_eq!(schema.len(), 1);
         assert_eq!(schema[0].name, "Contact");
         assert_eq!(schema[0].columns[1].name, "username");
-        assert!(connection.execute("INSERT INTO Contact(username) VALUES ('x')", []).is_err());
-        drop(connection);
-        fs::remove_file(path).unwrap();
+        let count: i64 = opened.connection().query_row("SELECT count(*) FROM Contact", [], |row| row.get(0)).unwrap();
+        assert_eq!(count, 1);
+        assert!(opened.connection().execute("INSERT INTO Contact(username) VALUES ('x')", []).is_err());
+        drop(opened);
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
-    fn encrypted_database_requires_a_valid_per_database_key() {
-        let path = temp_db();
-        let bytes = [0x42u8; 32];
-        let key = DatabaseKey::from_bytes(bytes);
+    fn encrypted_snapshot_requires_a_valid_per_database_key() {
+        let root = temp_root();
+        let source = root.join("message_0.db");
+        let cache = root.join("cache");
+        let key = DatabaseKey::from_bytes([0x42u8; 32]);
         {
-            let connection = Connection::open(&path).unwrap();
+            let connection = Connection::open(&source).unwrap();
             connection.execute_batch(&format!(
                 "PRAGMA key = \"x'{}'\"; PRAGMA cipher_compatibility = 4; CREATE TABLE Message(id INTEGER PRIMARY KEY, content TEXT);",
                 key.hex()
             )).unwrap();
         }
-        assert!(open_readonly_database(&path, None).is_err());
-        let connection = open_readonly_database(&path, Some(&key)).unwrap();
-        assert_eq!(inspect_schema(&connection).unwrap()[0].name, "Message");
-        drop(connection);
-        fs::remove_file(path).unwrap();
+        let snapshot = DatabaseSnapshot::capture(&source, &cache).unwrap();
+        assert!(open_snapshot_readonly(snapshot, None).is_err());
+        let snapshot = DatabaseSnapshot::capture(&source, &cache).unwrap();
+        let opened = open_snapshot_readonly(snapshot, Some(&key)).unwrap();
+        assert_eq!(inspect_schema(opened.connection()).unwrap()[0].name, "Message");
+        drop(opened);
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
     fn wrong_encryption_key_is_rejected() {
-        let path = temp_db();
+        let root = temp_root();
+        let source = root.join("message_0.db");
+        let cache = root.join("cache");
         let key = DatabaseKey::from_bytes([0x11u8; 32]);
         let wrong = DatabaseKey::from_bytes([0x22u8; 32]);
         {
-            let connection = Connection::open(&path).unwrap();
+            let connection = Connection::open(&source).unwrap();
             connection.execute_batch(&format!(
                 "PRAGMA key = \"x'{}'\"; PRAGMA cipher_compatibility = 4; CREATE TABLE Secret(value TEXT);",
                 key.hex()
             )).unwrap();
         }
-        assert!(open_readonly_database(&path, Some(&wrong)).is_err());
-        fs::remove_file(path).unwrap();
+        let snapshot = DatabaseSnapshot::capture(&source, &cache).unwrap();
+        assert!(open_snapshot_readonly(snapshot, Some(&wrong)).is_err());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn snapshot_rejects_symlink_sources() {
+        let root = temp_root();
+        let source = root.join("real.db");
+        fs::write(&source, SQLITE_HEADER).unwrap();
+        #[cfg(unix)]
+        {
+            let link = root.join("link.db");
+            std::os::unix::fs::symlink(&source, &link).unwrap();
+            assert!(DatabaseSnapshot::capture(&link, &root.join("cache")).is_err());
+        }
+        fs::remove_dir_all(root).unwrap();
     }
 }
