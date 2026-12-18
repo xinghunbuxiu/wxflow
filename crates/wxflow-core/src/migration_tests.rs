@@ -165,7 +165,7 @@ async fn source_instance_migration_preserves_existing_graph_and_foreign_keys() {
         ("analysis_run", 0),
         ("customer_insight_candidate", 1),
         ("customer_insight_candidate_evidence", 1),
-        ("customer_insight_candidate_history", 1),
+        ("customer_insight_candidate_history", 2),
     ] {
         let count: i64 = sqlx::query_scalar(&format!("SELECT COUNT(*) FROM {table}"))
             .fetch_one(&pool).await.unwrap();
