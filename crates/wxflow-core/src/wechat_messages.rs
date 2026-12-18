@@ -431,7 +431,7 @@ mod tests {
              );"
         )).unwrap();
         connection.execute(
-            &format!("INSERT INTO {table} VALUES(1,100,1,777,'wxid_alice:\\nhello group',0)"),
+            &format!("INSERT INTO {table} VALUES(1,100,1,777,'wxid_alice:' || char(10) || 'hello group',0)"),
             [],
         ).unwrap();
         let schemas = crate::wechat_db::inspect_schema(&connection).unwrap();
