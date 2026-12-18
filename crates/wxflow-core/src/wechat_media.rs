@@ -350,11 +350,25 @@ pub fn decode_image_dat_v2_file(
     }
     let root = account_root.canonicalize()
         .map_err(|error| format!("解析微信账号目录失败: {error}"))?;
-    let source = root.join(relative);
-    let source_meta = fs::symlink_metadata(&source)
-        .map_err(|error| format!("检查 DAT 文件失败: {error}"))?;
-    if source_meta.file_type().is_symlink() || !source_meta.is_file() || source_meta.len() > MAX_DAT_BYTES {
-        return Err("DAT 文件类型无效、为符号链接或超过 64 MiB".to_owned());
+    let mut source = root.clone();
+    let components: Vec<_> = relative.components().collect();
+    let mut source_meta = None;
+    for (index, component) in components.iter().enumerate() {
+        source.push(component.as_os_str());
+        let metadata = fs::symlink_metadata(&source)
+            .map_err(|error| format!("检查 DAT 路径组件失败: {error}"))?;
+        if metadata.file_type().is_symlink() {
+            return Err("DAT 路径包含符号链接，拒绝读取".to_owned());
+        }
+        let is_last = index + 1 == components.len();
+        if (!is_last && !metadata.is_dir()) || (is_last && !metadata.is_file()) {
+            return Err("DAT 路径组件类型无效".to_owned());
+        }
+        if is_last { source_meta = Some(metadata); }
+    }
+    let source_meta = source_meta.ok_or_else(|| "DAT 文件路径为空".to_owned())?;
+    if source_meta.len() > MAX_DAT_BYTES {
+        return Err("DAT 文件超过 64 MiB 安全上限".to_owned());
     }
     let canonical_source = source.canonicalize()
         .map_err(|error| format!("解析 DAT 文件路径失败: {error}"))?;
