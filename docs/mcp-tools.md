@@ -78,3 +78,8 @@ Customer event and follow-up task changes are append-only: use `list_customer_ev
 ## Desktop customer timeline
 
 The desktop workspace exposes `list_local_conversations(account_id, limit?)` and `read_local_conversation_timeline(conversation_id, limit?)` through Tauri. The timeline is account-scoped and includes normalized message body, direction, sender, source timestamp, and immutable attachment metadata. Image attachments can be decoded into the app cache using the existing DAT decoder after the user discovers candidate UIN/account-name parameters; the source account media tree remains read-only. Voice resources remain visibly unresolved until a verified decoder is implemented. A user-triggered `open_local_wechat_attachment(account_root, relative_path)` canonicalizes the target under the selected account root, rejects traversal and symlink escapes, and delegates only a verified regular file to the operating system's default opener. It does not accept arbitrary absolute paths.
+
+
+### Customer context evidence payload
+
+`get_customer_context(contact_id)` includes the evidence attached to every returned customer fact and event. Each evidence item carries the local message ID, the pinned provider observation ID when available, evidence role (for facts), excerpt, source message content and source timestamp. A missing observation ID remains null; wxflow does not fabricate provenance for historical rows that could not be pinned exactly.
