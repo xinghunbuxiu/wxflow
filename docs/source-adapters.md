@@ -19,6 +19,10 @@ into the types in `wxflow_core::source`.
 - Adapter errors should identify the operation and provider, but must not log
   message bodies, access tokens, cookies, or database keys.
 
+## Platform compatibility requirements
+
+The wxflow desktop product must run on Windows x64 and macOS Intel x86_64. A source adapter is eligible for the default distribution only when its transport and runtime dependencies work on both targets. If a provider client is platform-limited, keep it as an optional adapter and expose an explicit unsupported-platform capability result; do not make the core app depend on it. Avoid private OS-specific database paths in the core contract. Any platform-specific process, file, or IPC access belongs in the adapter implementation and must have native tests on both systems.
+
 ## Required operations
 
 The initial `SourceAdapter` contract covers:
@@ -66,5 +70,4 @@ client's delivery and reconnect semantics have been verified.
 - Source access remains local; no conversation content is sent to a cloud
   service by wxflow itself.
 - Do not implement message sending in this initial adapter.
-- Verify the source client's platform and licensing before selecting or
-  distributing a concrete adapter.
+- Verify the source client's platform compatibility and licensing before selecting or distributing a concrete adapter. The product's required targets are Windows x64 and macOS Intel x86_64.
