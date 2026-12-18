@@ -65,7 +65,8 @@ pub fn run() {
             commands::discover_wechat_accounts,
             commands::inspect_wechat_database,
             commands::read_wechat_database_messages,
-            commands::read_wechat_database_resources
+            commands::read_wechat_database_resources,
+            commands::link_wechat_resources_to_messages
         ])
         .setup(|app| {
             let app_data_dir = app.path().app_data_dir()?;
