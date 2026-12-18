@@ -6,7 +6,7 @@ use crate::source::{SourceAdapter, SourceCapabilities, SourcePlatform};
 /// provider must never prevent the local database or MCP service from starting.
 #[derive(Clone, Default)]
 pub struct SourceRegistry {
-    adapters: HashMap<String, Arc<dyn SourceAdapter>>,
+    adapters: HashMap<(String, String), Arc<dyn SourceAdapter>>,
 }
 
 impl SourceRegistry {
@@ -15,33 +15,35 @@ impl SourceRegistry {
     /// Register one configured provider instance under its stable instance ID.
     /// Duplicate registrations are rejected instead of silently replacing one.
     pub fn register(&mut self, adapter: Arc<dyn SourceAdapter>) -> Result<(), RegistryError> {
-        let instance_id = adapter.source_instance_id().to_owned();
-        if self.adapters.contains_key(&instance_id) {
-            return Err(RegistryError::AlreadyRegistered(instance_id.to_owned()));
+        let key = (adapter.source_type().to_owned(), adapter.source_instance_id().to_owned());
+        if self.adapters.contains_key(&key) {
+            return Err(RegistryError::AlreadyRegistered(format!("{}/{}", key.0, key.1)));
         }
-        self.adapters.insert(instance_id, adapter);
+        self.adapters.insert(key, adapter);
         Ok(())
     }
 
-    pub fn get(&self, source_instance_id: &str) -> Result<Arc<dyn SourceAdapter>, RegistryError> {
-        self.adapters.get(source_instance_id).cloned()
-            .ok_or_else(|| RegistryError::NotRegistered(source_instance_id.to_owned()))
+    pub fn get(&self, source_type: &str, source_instance_id: &str) -> Result<Arc<dyn SourceAdapter>, RegistryError> {
+        let key = (source_type.to_owned(), source_instance_id.to_owned());
+        self.adapters.get(&key).cloned()
+            .ok_or_else(|| RegistryError::NotRegistered(format!("{source_type}/{source_instance_id}")))
     }
 
     /// Returns only adapters that explicitly declare support for this build target.
     pub fn available(&self) -> Vec<(String, String, SourceCapabilities)> {
-        self.adapters.iter().filter_map(|(instance_id, adapter)| {
+        self.adapters.iter().filter_map(|((source_type, instance_id), adapter)| {
             let capabilities = adapter.capabilities();
             supports_current_platform(&capabilities.supported_platforms)
-                .then_some((instance_id.clone(), adapter.source_type().to_owned(), capabilities))
+                .then_some((source_type.clone(), instance_id.clone(), capabilities))
         }).collect()
     }
 
     pub fn get_for_current_platform(
         &self,
+        source_type: &str,
         source_instance_id: &str,
     ) -> Result<Arc<dyn SourceAdapter>, RegistryError> {
-        let adapter = self.get(source_instance_id)?;
+        let adapter = self.get(source_type, source_instance_id)?;
         let capabilities = adapter.capabilities();
         if !supports_current_platform(&capabilities.supported_platforms) {
             return Err(RegistryError::UnsupportedPlatform {
