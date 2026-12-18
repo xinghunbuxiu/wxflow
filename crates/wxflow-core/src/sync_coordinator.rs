@@ -148,12 +148,15 @@ async fn sync_one_account(
     account: &crate::source::SourceAccount,
     supports_incremental_sync: bool,
 ) -> AdapterResult<(u64, u64, u64)> {
+    store.record_sync_stage(local_account_id, "contacts").await?;
     let contacts = collect_contacts(adapter, &account.source_account_id).await?;
     store.upsert_contacts(local_account_id, &contacts).await?;
 
+    store.record_sync_stage(local_account_id, "conversations").await?;
     let conversations = collect_conversations(adapter, &account.source_account_id).await?;
     store.upsert_conversations(local_account_id, &conversations).await?;
 
+    store.record_sync_stage(local_account_id, "messages").await?;
     let mut messages_seen = 0_u64;
     for conversation in &conversations {
         let mut cursor: Option<String> = if supports_incremental_sync {
@@ -170,20 +173,29 @@ async fn sync_one_account(
             if page_count > MAX_PAGES_PER_COLLECTION {
                 return Err(invalid("message pagination exceeded safety limit"));
             }
-            let page = adapter.list_messages(
+            let page = match adapter.list_messages(
                 &account.source_account_id,
                 &conversation.source_conversation_id,
                 cursor.as_deref(),
                 PAGE_SIZE,
-            ).await?;
+            ).await {
+                Ok(page) => page,
+                Err(error) => {
+                    store.record_checkpoint_error(local_account_id, &conversation.source_conversation_id, &error.to_string()).await?;
+                    return Err(error);
+                }
+            };
 
             let has_more = page.has_more;
             let next_cursor = page.next_cursor.clone();
-            validate_message_page_cursor(
+            if let Err(error) = validate_message_page_cursor(
                 supports_incremental_sync,
                 has_more,
                 next_cursor.as_deref(),
-            )?;
+            ) {
+                store.record_checkpoint_error(local_account_id, &conversation.source_conversation_id, &error.to_string()).await?;
+                return Err(error);
+            }
             if has_more {
                 let next = next_cursor.as_deref().expect("validated continuation cursor");
                 if !seen_cursors.insert(next.to_owned()) {
@@ -191,11 +203,17 @@ async fn sync_one_account(
                 }
             }
 
-            messages_seen += store.persist_message_page(
+            messages_seen += match store.persist_message_page(
                 local_account_id,
                 &conversation.source_conversation_id,
                 &page,
-            ).await?;
+            ).await {
+                Ok(count) => count,
+                Err(error) => {
+                    store.record_checkpoint_error(local_account_id, &conversation.source_conversation_id, &error.to_string()).await?;
+                    return Err(Box::new(error));
+                }
+            };
 
             if !has_more { break; }
             cursor = next_cursor;
