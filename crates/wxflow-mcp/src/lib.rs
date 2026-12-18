@@ -16,18 +16,19 @@ use rmcp::{
     },
 };
 use sqlx::SqlitePool;
-use wxflow_core::customer::CustomerStore;
+use wxflow_core::{customer::CustomerStore, sync::SyncStore};
 use subtle::ConstantTimeEq;
 use tokio::{net::TcpListener, sync::oneshot};
 
 #[derive(Clone)]
 struct WxflowMcp {
     pool: SqlitePool,
+    sync_store: SyncStore,
 }
 
 impl WxflowMcp {
-    fn new(pool: SqlitePool) -> Self {
-        Self { pool }
+    fn new(pool: SqlitePool, sync_store: SyncStore) -> Self {
+        Self { pool, sync_store }
     }
 }
 
@@ -303,14 +304,14 @@ impl WxflowMcp {
 
     #[tool(description = "Archive a local source account without deleting its messages, contacts, customer facts, events, tasks or evidence. Archived accounts cannot be synchronized until restored.")]
     async fn archive_account(&self, Parameters(args): Parameters<AccountIdArgs>) -> Result<String, rmcp::ErrorData> {
-        wxflow_core::sync::SyncStore::new(self.pool.clone()).archive_account(&args.account_id).await
+        self.sync_store.archive_account(&args.account_id).await
             .map_err(|e| rmcp::ErrorData::invalid_params(e.to_string(), None))?;
         Ok(serde_json::json!({"accountId":args.account_id,"archived":true,"dataDeleted":false}).to_string())
     }
 
     #[tool(description = "Restore an archived local source account. Its retained conversations, messages and customer history become available for synchronization again.")]
     async fn restore_account(&self, Parameters(args): Parameters<AccountIdArgs>) -> Result<String, rmcp::ErrorData> {
-        wxflow_core::sync::SyncStore::new(self.pool.clone()).restore_account(&args.account_id).await
+        self.sync_store.restore_account(&args.account_id).await
             .map_err(|e| rmcp::ErrorData::invalid_params(e.to_string(), None))?;
         Ok(serde_json::json!({"accountId":args.account_id,"archived":false,"historyPreserved":true}).to_string())
     }
@@ -1295,6 +1296,7 @@ async fn require_token(
 /// The caller owns the returned shutdown sender and should signal it on app exit.
 pub async fn start(
     pool: SqlitePool,
+    sync_store: SyncStore,
     token: String,
 ) -> Result<(SocketAddr, oneshot::Sender<()>), Box<dyn std::error::Error + Send + Sync>> {
     let config = StreamableHttpServerConfig::default()
@@ -1302,7 +1304,7 @@ pub async fn start(
         .with_json_response(true);
 
     let service = StreamableHttpService::new(
-        move || Ok(WxflowMcp::new(pool.clone())),
+        move || Ok(WxflowMcp::new(pool.clone(), sync_store.clone())),
         LocalSessionManager::default().into(),
         config,
     );
