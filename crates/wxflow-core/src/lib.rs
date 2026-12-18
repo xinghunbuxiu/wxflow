@@ -16,6 +16,7 @@ pub mod wechat_messages;
 pub mod wechat_message_link;
 pub mod wechat_media;
 pub mod wechat_media_index;
+pub mod wechat_import;
 pub mod wechat_resources;
 
 use std::path::Path;
