@@ -73,6 +73,7 @@ type NativeWeChatMessage = {
   realSenderId: number | null;
   senderUsername: string | null;
   content: string | null;
+  payloadKind: string;
   contentStatus: string;
   compressionType: number | null;
 };
