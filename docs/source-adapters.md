@@ -113,3 +113,24 @@ The core exposes a SourceRegistry for optional providers:
 The registry is transport-neutral. A Windows-only Python bridge may be one
 optional provider implementation, but it must not become a runtime dependency
 of the Tauri host or the macOS Intel build.
+
+
+## Portable import provider
+
+The core includes a read-only ImportBundleAdapter for wxflow's versioned JSON
+interchange format. It is platform-neutral and can serve as the first ingestion
+path on both Windows x64 and macOS Intel.
+
+- Schema version 1 stores accounts, contacts, conversations, and messages in
+  one portable document.
+- Original provider IDs, direction, timestamps, and raw metadata are retained.
+- Validation rejects duplicate IDs within their identity scope and messages
+  without source timestamps before any records are persisted.
+- Pagination uses an opaque adapter-owned cursor. It does not claim incremental
+  synchronization or live events.
+- Importing the same bundle repeatedly relies on SyncStore's provider-identity
+  upserts and idempotent message persistence.
+
+The adapter is an ingestion source, not a live connection to WeChat. A future
+Windows wxauto bridge can provide live reads independently without changing
+this portable fallback.
