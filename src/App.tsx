@@ -73,6 +73,22 @@ type LocalTimelineMessage = {
   attachments: LocalTimelineAttachment[];
 };
 
+type EngagementNotification = {
+  notificationId: string; kind: string; title: string; body: string;
+  resourceType: string | null; resourceId: string | null; createdAt: string;
+};
+type PendingEngagementPlan = {
+  planId: string; title: string; objective: string; rationale: string; recipientCount: number;
+  maxPerDay: number; maxPerHour: number; quietHoursStart: string | null; quietHoursEnd: string | null; createdAt: string;
+};
+type EngagementPlanPreview = {
+  planId: string; title: string; objective: string; rationale: string; status: string;
+  recipientCount: number; maxPerDay: number; maxPerHour: number; quietHoursStart: string | null;
+  quietHoursEnd: string | null; sampleSize: number; approvalScope: string;
+  sample: Array<{ itemId: string; contactId: string; recipientName: string; conversationId: string;
+    messageText: string; rationale: string; scheduledAt: string | null; status: string;
+    evidence: Array<{ messageId: string; content: string | null; createdAt: string }> }>;
+};
 type McpConnectionInfo = {
   endpoint: string;
   token: string;
@@ -268,6 +284,11 @@ export default function App() {
   const [localTimeline, setLocalTimeline] = useState<LocalTimelineMessage[]>([]);
   const [timelineLoading, setTimelineLoading] = useState(false);
   const [timelineError, setTimelineError] = useState<string | null>(null);
+  const [engagementNotifications, setEngagementNotifications] = useState<EngagementNotification[]>([]);
+  const [pendingEngagementPlans, setPendingEngagementPlans] = useState<PendingEngagementPlan[]>([]);
+  const [engagementPreview, setEngagementPreview] = useState<EngagementPlanPreview | null>(null);
+  const [engagementError, setEngagementError] = useState<string | null>(null);
+  const [engagementBusy, setEngagementBusy] = useState(false);
 
   const [nativeAccounts, setNativeAccounts] = useState<WeChatAccountDiscovery[]>([]);
   const [mediaAccountMetadata, setMediaAccountMetadata] = useState<Record<string, WeChatMediaAccountMetadata>>({});
@@ -318,6 +339,57 @@ export default function App() {
         setError(reason instanceof Error ? reason.message : String(reason));
       });
   }, []);
+
+  useEffect(() => {
+    let active = true;
+    const refresh = async () => {
+      try {
+        const [notifications, plans] = await Promise.all([
+          invoke<EngagementNotification[]>("list_engagement_notifications", { limit: 100 }),
+          invoke<PendingEngagementPlan[]>("list_pending_engagement_plans", { limit: 100 }),
+        ]);
+        if (active) {
+          setEngagementNotifications(notifications);
+          setPendingEngagementPlans(plans);
+          setEngagementError(null);
+        }
+      } catch (reason) {
+        if (active) setEngagementError(reason instanceof Error ? reason.message : String(reason));
+      }
+    };
+    void refresh();
+    const timer = window.setInterval(() => void refresh(), 15000);
+    return () => { active = false; window.clearInterval(timer); };
+  }, []);
+
+  const openEngagementPreview = async (planId: string) => {
+    setEngagementBusy(true); setEngagementError(null);
+    try { setEngagementPreview(await invoke<EngagementPlanPreview>("get_engagement_plan_preview", { planId })); }
+    catch (reason) { setEngagementError(reason instanceof Error ? reason.message : String(reason)); }
+    finally { setEngagementBusy(false); }
+  };
+
+  const reviewEngagementPlan = async (planId: string, decision: "approve" | "reject") => {
+    if (engagementPreview?.planId !== planId) { setEngagementError("请先打开该策略的预览，再进行批量确认。"); return; }
+    setEngagementBusy(true); setEngagementError(null);
+    try {
+      await invoke("review_engagement_plan", { planId, decision, note: null });
+      setEngagementPreview(null);
+      const [notifications, plans] = await Promise.all([
+        invoke<EngagementNotification[]>("list_engagement_notifications", { limit: 100 }),
+        invoke<PendingEngagementPlan[]>("list_pending_engagement_plans", { limit: 100 }),
+      ]);
+      setEngagementNotifications(notifications); setPendingEngagementPlans(plans);
+    } catch (reason) { setEngagementError(reason instanceof Error ? reason.message : String(reason)); }
+    finally { setEngagementBusy(false); }
+  };
+
+  const markEngagementNotificationRead = async (notificationId: string) => {
+    try {
+      await invoke("mark_engagement_notification_read", { notificationId });
+      setEngagementNotifications((current) => current.filter((item) => item.notificationId !== notificationId));
+    } catch (reason) { setEngagementError(reason instanceof Error ? reason.message : String(reason)); }
+  };
 
   const toggleAccountArchive = async (account: AccountSummary) => {
     try {
@@ -670,6 +742,42 @@ export default function App() {
         <p className="intro">
           在本机整理会话、理解客户需求，并持续积累有证据来源的客户记忆。
         </p>
+      </section>
+
+      <section className="status-panel engagement-panel">
+        <div className="section-heading">
+          <div><p className="eyebrow">ENGAGEMENT</p><h2>客户互动与待确认策略</h2></div>
+          <span className="connection-state">{pendingEngagementPlans.length} 项待确认 · {engagementNotifications.length} 条通知</span>
+        </div>
+        <p className="muted">助手可在后台生成批量互动方案；你只需审核策略范围和抽样内容。未确认的方案不会发送。确认后进入受限队列，不代表已经送达。</p>
+        {engagementError && <p className="error-text">{engagementError}</p>}
+        {engagementNotifications.length > 0 && <div className="schema-report">
+          <strong>通知</strong>
+          {engagementNotifications.map((item) => <div key={item.notificationId} className="engagement-notification">
+            <div><strong>{item.title}</strong><small>{item.body} · {item.createdAt}</small></div>
+            <button type="button" onClick={() => void markEngagementNotificationRead(item.notificationId)}>已读</button>
+          </div>)}
+        </div>}
+        {pendingEngagementPlans.length > 0 ? pendingEngagementPlans.map((plan) => <div className="schema-report" key={plan.planId}>
+          <strong>{plan.title} · {plan.recipientCount.toLocaleString()} 位客户</strong>
+          <small>目标：{plan.objective}</small><small>策略依据：{plan.rationale}</small>
+          <small>限速：每天 {plan.maxPerDay} 条、每小时 {plan.maxPerHour} 条；免打扰：{plan.quietHoursStart && plan.quietHoursEnd ? plan.quietHoursStart + "-" + plan.quietHoursEnd : "未设置"}</small>
+          <button type="button" disabled={engagementBusy} onClick={() => void openEngagementPreview(plan.planId)}>查看方案抽样与证据</button>
+        </div>) : <p className="muted">目前没有待确认的互动策略。</p>}
+        {engagementPreview && <div className="schema-report engagement-preview">
+          <strong>方案预览：{engagementPreview.title}</strong>
+          <small>本批共 {engagementPreview.recipientCount.toLocaleString()} 位客户；当前展示 {engagementPreview.sampleSize} 条抽样消息。</small>
+          <small>{engagementPreview.approvalScope}</small>
+          {engagementPreview.sample.map((item) => <div className="engagement-draft" key={item.itemId}>
+            <strong>{item.recipientName}</strong><small>{item.rationale}</small><p>{item.messageText}</p>
+            {item.evidence.map((evidence) => <small key={evidence.messageId}>依据：{evidence.content ?? "非文本消息"} · {evidence.createdAt}</small>)}
+          </div>)}
+          <div className="engagement-actions">
+            <button type="button" disabled={engagementBusy} onClick={() => void reviewEngagementPlan(engagementPreview.planId, "approve")}>确认整批策略并排队</button>
+            <button type="button" disabled={engagementBusy} onClick={() => void reviewEngagementPlan(engagementPreview.planId, "reject")}>拒绝整批策略</button>
+          </div>
+          <small>确认的是整批不可变方案，不是只确认抽样的 20 条。发送执行器与微信发送适配器尚未接通，当前不会实际发送。</small>
+        </div>}
       </section>
 
       <section className="status-panel">
