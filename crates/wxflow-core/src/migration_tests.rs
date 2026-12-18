@@ -62,6 +62,17 @@ async fn source_instance_migration_preserves_existing_graph_and_foreign_keys() {
 
     sqlx::raw_sql(include_str!("../migrations/0014_contact_source_observation.sql"))
         .execute(&pool).await.unwrap();
+
+    sqlx::raw_sql(include_str!("../migrations/0015_message_resource_attachment.sql"))
+        .execute(&pool).await.unwrap();
+    sqlx::query("INSERT INTO message_resource_attachment (id, message_id, source_type, source_resource_id, resource_kind, match_status, relative_path, resource_identifier, file_size_bytes, metadata_json) VALUES ('attachment-old', 'message-old', 'wechat-native', 'resource:10:abc', 'image', 'matched', 'msg/attach/a/Img/abc.dat', 'abc', 123, '{\"resourceMessageId\":\"10\"}')")
+        .execute(&pool).await.unwrap();
+    let attachment_update = sqlx::query("UPDATE message_resource_attachment SET match_status='missing' WHERE id='attachment-old'")
+        .execute(&pool).await;
+    assert!(attachment_update.is_err(), "message resource attachments must be immutable");
+    let attachment_delete = sqlx::query("DELETE FROM message_resource_attachment WHERE id='attachment-old'")
+        .execute(&pool).await;
+    assert!(attachment_delete.is_err(), "message resource attachments must be retained");
     sqlx::query("INSERT INTO contact_source_observation (id, contact_id, source_type, metadata_json) VALUES ('contact-observation-old', 'contact-old', 'wechat-native', '{\"username\":\"wxid-customer\",\"alias\":\"customer_alias\"}')")
         .execute(&pool).await.unwrap();
     let contact_observation_update = sqlx::query("UPDATE contact_source_observation SET metadata_json='{}' WHERE id='contact-observation-old'")
@@ -122,6 +133,7 @@ async fn source_instance_migration_preserves_existing_graph_and_foreign_keys() {
         ("source_account", 1_i64),
         ("contact", 1),
         ("contact_source_observation", 1),
+        ("message_resource_attachment", 1),
         ("conversation", 1),
         ("message", 1),
         ("sync_checkpoint", 1),
