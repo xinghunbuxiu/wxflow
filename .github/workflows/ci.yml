@@ -4,6 +4,10 @@ on:
     branches: [main]
   pull_request:
     branches: [main]
+concurrency:
+  group: wxflow-ci-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   build:
     name: Build (${{ matrix.platform }})
@@ -48,8 +52,12 @@ jobs:
           fi
       - name: Rust cache
         uses: Swatinem/rust-cache@v2
+      - name: Check Rust formatting
+        run: cargo fmt --all -- --check
       - name: Check Rust workspace
         run: cargo check --workspace --all-targets
+      - name: Test Rust workspace
+        run: cargo test --workspace
       - name: Set up Node
         uses: actions/setup-node@v4
         with:
