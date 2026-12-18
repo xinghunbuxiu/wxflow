@@ -50,13 +50,16 @@ fn column<'a>(schema: &'a TableSchema, aliases: &[&str]) -> Option<&'a str> {
 }
 
 fn value_as_string(value: ValueRef<'_>) -> Option<String> {
+    const MAX_INDEX_FIELD_BYTES: usize = 4096;
     match value {
         ValueRef::Null => None,
         ValueRef::Integer(v) => Some(v.to_string()),
         ValueRef::Real(v) if v.is_finite() => Some(v.to_string()),
-        ValueRef::Text(v) => Some(String::from_utf8_lossy(v).into_owned()),
-        ValueRef::Blob(v) => Some(v.iter().map(|b| format!("{b:02x}")).collect()),
-        ValueRef::Real(_) => None,
+        ValueRef::Text(v) if v.len() <= MAX_INDEX_FIELD_BYTES =>
+            Some(String::from_utf8_lossy(v).into_owned()),
+        ValueRef::Blob(v) if v.len() <= MAX_INDEX_FIELD_BYTES =>
+            Some(v.iter().map(|b| format!("{b:02x}")).collect()),
+        ValueRef::Text(_) | ValueRef::Blob(_) | ValueRef::Real(_) => None,
     }
 }
 
@@ -93,20 +96,23 @@ pub fn read_message_resource_rows(
             let rows = statement.query_map([row_limit as i64], |row| {
                 let message_id = value_as_string(row.get_ref(0)?).unwrap_or_default();
                 let packed = match row.get_ref(1)? {
-                    ValueRef::Blob(v) => v.to_vec(),
-                    ValueRef::Text(v) => v.to_vec(),
-                    ValueRef::Null => Vec::new(),
-                    ValueRef::Integer(v) => v.to_le_bytes().to_vec(),
-                    ValueRef::Real(v) => v.to_le_bytes().to_vec(),
+                    ValueRef::Blob(v) if v.len() <= MAX_PACKED_INFO_BYTES => Some(v.to_vec()),
+                    ValueRef::Text(v) if v.len() <= MAX_PACKED_INFO_BYTES => Some(v.to_vec()),
+                    ValueRef::Null => Some(Vec::new()),
+                    ValueRef::Integer(v) => Some(v.to_le_bytes().to_vec()),
+                    ValueRef::Real(v) => Some(v.to_le_bytes().to_vec()),
+                    ValueRef::Blob(_) | ValueRef::Text(_) => None,
                 };
                 Ok((message_id, packed))
             }).map_err(|e| format!("查询消息资源索引失败: {e}"))?;
 
             for row in rows {
                 let (message_id, packed_info) = row.map_err(|e| format!("读取消息资源索引失败: {e}"))?;
-                if packed_info.len() > MAX_PACKED_INFO_BYTES
-                    || result.total_packed_info_bytes.saturating_add(packed_info.len()) > MAX_TOTAL_PACKED_INFO_BYTES
-                {
+                let Some(packed_info) = packed_info else {
+                    result.skipped_oversized_rows += 1;
+                    continue;
+                };
+                if result.total_packed_info_bytes.saturating_add(packed_info.len()) > MAX_TOTAL_PACKED_INFO_BYTES {
                     result.skipped_oversized_rows += 1;
                     continue;
                 }
