@@ -13,6 +13,7 @@ pub mod wechat_keys;
 pub mod wechat_key_acquisition;
 pub mod wechat_schema;
 pub mod wechat_messages;
+pub mod wechat_contacts;
 pub mod wechat_message_link;
 pub mod wechat_media;
 pub mod wechat_media_index;
