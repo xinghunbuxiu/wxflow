@@ -46,6 +46,21 @@ type McpConnectionInfo = {
   token: string;
 };
 
+type ProviderPlatform = "windows-x64" | "macos-intel" | "any";
+type ProviderInstance = {
+  id: string;
+  sourceType: string;
+  displayName: string;
+  platform: ProviderPlatform;
+  lifecycleState: string;
+  enabled: boolean;
+  configJson: string;
+  lastError: string | null;
+  createdAt: string;
+  updatedAt: string;
+  lastStartedAt: string | null;
+};
+
 export default function App() {
   const [status, setStatus] = useState<ServiceStatus | null>(null);
   const [connection, setConnection] = useState<McpConnectionInfo | null>(null);
@@ -55,17 +70,26 @@ export default function App() {
   const [importMessage, setImportMessage] = useState<string | null>(null);
   const [importError, setImportError] = useState<string | null>(null);
   const [accounts, setAccounts] = useState<AccountSummary[]>([]);
+  const [providers, setProviders] = useState<ProviderInstance[]>([]);
+  const [providerType, setProviderType] = useState("wxauto");
+  const [providerName, setProviderName] = useState("");
+  const [providerPlatform, setProviderPlatform] = useState<ProviderPlatform>("windows-x64");
+  const [providerBusy, setProviderBusy] = useState(false);
+  const [providerError, setProviderError] = useState<string | null>(null);
+  const [providerMessage, setProviderMessage] = useState<string | null>(null);
 
   useEffect(() => {
     Promise.all([
       invoke<ServiceStatus>("get_service_status"),
       invoke<McpConnectionInfo>("get_mcp_connection_info"),
       invoke<AccountSummary[]>("list_accounts"),
+      invoke<ProviderInstance[]>("list_provider_instances"),
     ])
-      .then(([nextStatus, nextConnection, nextAccounts]) => {
+      .then(([nextStatus, nextConnection, nextAccounts, nextProviders]) => {
         setStatus(nextStatus);
         setConnection(nextConnection);
         setAccounts(nextAccounts);
+        setProviders(nextProviders);
       })
       .catch((reason: unknown) => {
         setError(reason instanceof Error ? reason.message : String(reason));
@@ -93,6 +117,7 @@ export default function App() {
       const bundleJson = await file.text();
       const report = await invoke<SyncReport>("import_bundle", { bundleJson });
       setAccounts(await invoke<AccountSummary[]>("list_accounts"));
+      setProviders(await invoke<ProviderInstance[]>("list_provider_instances"));
       const failedAccounts = report.accountResults
         .filter((account) => account.status === "failed")
         .map((account) => account.displayName || account.sourceAccountId);
@@ -103,6 +128,47 @@ export default function App() {
       setImportError(reason instanceof Error ? reason.message : String(reason));
     } finally {
       setImporting(false);
+    }
+  };
+
+  const createProvider = async (event: React.FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    setProviderBusy(true);
+    setProviderError(null);
+    setProviderMessage(null);
+    try {
+      await invoke<ProviderInstance>("create_provider_instance", {
+        sourceType: providerType.trim(),
+        displayName: providerName.trim(),
+        platform: providerPlatform,
+        configJson: "{}",
+      });
+      setProviders(await invoke<ProviderInstance[]>("list_provider_instances"));
+      setProviderName("");
+      setProviderMessage("数据源实例配置已保存。当前仅登记配置，尚未启动微信连接。");
+    } catch (reason) {
+      setProviderError(reason instanceof Error ? reason.message : String(reason));
+    } finally {
+      setProviderBusy(false);
+    }
+  };
+
+  const toggleProvider = async (provider: ProviderInstance) => {
+    setProviderBusy(true);
+    setProviderError(null);
+    setProviderMessage(null);
+    try {
+      await invoke<ProviderInstance>("set_provider_instance_enabled", {
+        sourceType: provider.sourceType,
+        id: provider.id,
+        enabled: !provider.enabled,
+      });
+      setProviders(await invoke<ProviderInstance[]>("list_provider_instances"));
+      setProviderMessage("实例配置已更新；启用状态不会自动启动或停止微信进程。");
+    } catch (reason) {
+      setProviderError(reason instanceof Error ? reason.message : String(reason));
+    } finally {
+      setProviderBusy(false);
     }
   };
 
@@ -219,6 +285,61 @@ export default function App() {
                 </div>
                 <span className={account.syncState === "completed" ? "account-state complete" : account.syncState === "failed" ? "account-state failed" : "account-state"}>{account.syncState}</span>
                 {account.lastSyncError && <p className="error-text account-error">{account.lastSyncError}</p>}
+              </article>
+            ))}
+          </div>
+        )}
+      </section>
+
+      <section className="status-panel providers-panel">
+        <div className="section-heading">
+          <div><p className="eyebrow">SOURCE PROVIDERS</p><h2>数据源实例</h2></div>
+          <span className="connection-state">{providers.length} 个实例</span>
+        </div>
+        <p className="import-description">
+          每个实例拥有独立身份和配置，可为同一种数据源登记多个微信账号入口。这里管理的是配置，不代表底层微信连接已启动。
+        </p>
+        <form className="provider-form" onSubmit={createProvider}>
+          <label>
+            <span>数据源类型</span>
+            <input value={providerType} onChange={(event) => setProviderType(event.target.value)} required maxLength={64} placeholder="例如 wxauto" />
+          </label>
+          <label>
+            <span>实例名称</span>
+            <input value={providerName} onChange={(event) => setProviderName(event.target.value)} required maxLength={100} placeholder="例如 微信工作号" />
+          </label>
+          <label>
+            <span>目标平台</span>
+            <select value={providerPlatform} onChange={(event) => setProviderPlatform(event.target.value as ProviderPlatform)}>
+              <option value="windows-x64">Windows x64</option>
+              <option value="macos-intel">macOS Intel</option>
+              <option value="any">跨平台 / 文件导入</option>
+            </select>
+          </label>
+          <button type="submit" disabled={providerBusy || !providerType.trim() || !providerName.trim()}>
+            {providerBusy ? "处理中…" : "添加数据源实例"}
+          </button>
+        </form>
+        {providerMessage && <p className="import-success">{providerMessage}</p>}
+        {providerError && <p className="error-text">{providerError}</p>}
+        {providers.length === 0 ? (
+          <p className="muted">尚未登记独立数据源实例。导入历史账号时也会自动建立对应的 legacy 实例记录。</p>
+        ) : (
+          <div className="provider-list">
+            {providers.map((provider) => (
+              <article className="provider-row" key={provider.sourceType + "/" + provider.id}>
+                <div className="provider-main">
+                  <strong>{provider.displayName}</strong>
+                  <span>{provider.sourceType} · {provider.platform} · {provider.id}</span>
+                  {provider.lastError && <small className="error-text">{provider.lastError}</small>}
+                </div>
+                <div className="provider-meta">
+                  <span className={provider.enabled ? "provider-enabled" : "provider-disabled"}>{provider.enabled ? "已启用" : "已禁用"}</span>
+                  <span>{provider.lifecycleState}</span>
+                  <button type="button" disabled={providerBusy} onClick={() => toggleProvider(provider)}>
+                    {provider.enabled ? "禁用配置" : "启用配置"}
+                  </button>
+                </div>
               </article>
             ))}
           </div>
