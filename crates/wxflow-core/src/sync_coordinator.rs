@@ -265,6 +265,28 @@ async fn sync_one_account(
 /// Incremental providers must return a durable terminal high-watermark.
 /// Otherwise a successful final page could erase the previous checkpoint and
 /// silently turn the next run into a full rescan.
+/// Validate continuation cursors for collection pagination. Empty or
+/// unchanged cursors can otherwise cause providers to repeat the first page
+/// indefinitely or silently skip forward with an invalid token.
+fn validate_collection_page_cursor(
+    current_cursor: Option<&str>,
+    has_more: bool,
+    next_cursor: Option<&str>,
+    seen_cursors: &HashSet<String>,
+    collection: &str,
+) -> AdapterResult<()> {
+    if !has_more {
+        return Ok(());
+    }
+    let next = next_cursor.filter(|value| !value.is_empty()).ok_or_else(|| {
+        invalid(format!("provider returned has_more=true without a non-empty {collection} cursor"))
+    })?;
+    if current_cursor == Some(next) || seen_cursors.contains(next) {
+        return Err(invalid(format!("provider repeated a {collection} pagination cursor")));
+    }
+    Ok(())
+}
+
 fn validate_message_page_cursor(
     supports_incremental_sync: bool,
     has_more: bool,
@@ -292,10 +314,13 @@ async fn collect_contacts(
         pages += 1;
         if pages > MAX_PAGES_PER_COLLECTION { return Err(invalid("contact pagination exceeded safety limit")); }
         let page = adapter.list_contacts(account_id, cursor.as_deref(), PAGE_SIZE).await?;
+        validate_collection_page_cursor(
+            cursor.as_deref(), page.has_more, page.next_cursor.as_deref(), &seen, "contact"
+        )?;
         items.extend(page.items);
         if !page.has_more { break; }
-        let next = page.next_cursor.ok_or_else(|| invalid("provider returned has_more=true without contact cursor"))?;
-        if !seen.insert(next.clone()) { return Err(invalid("provider repeated a contact pagination cursor")); }
+        let next = page.next_cursor.expect("validated contact continuation cursor");
+        seen.insert(next.clone());
         cursor = Some(next);
     }
     Ok(items)
@@ -313,10 +338,13 @@ async fn collect_conversations(
         pages += 1;
         if pages > MAX_PAGES_PER_COLLECTION { return Err(invalid("conversation pagination exceeded safety limit")); }
         let page = adapter.list_conversations(account_id, cursor.as_deref(), PAGE_SIZE).await?;
+        validate_collection_page_cursor(
+            cursor.as_deref(), page.has_more, page.next_cursor.as_deref(), &seen, "conversation"
+        )?;
         items.extend(page.items);
         if !page.has_more { break; }
-        let next = page.next_cursor.ok_or_else(|| invalid("provider returned has_more=true without conversation cursor"))?;
-        if !seen.insert(next.clone()) { return Err(invalid("provider repeated a conversation pagination cursor")); }
+        let next = page.next_cursor.expect("validated conversation continuation cursor");
+        seen.insert(next.clone());
         cursor = Some(next);
     }
     Ok(items)
@@ -377,6 +405,19 @@ mod tests {
                 }],
             }],
         }
+    }
+
+    #[test]
+    fn collection_pagination_rejects_empty_and_repeated_cursors() {
+        let seen = HashSet::new();
+        assert!(validate_collection_page_cursor(None, true, None, &seen, "contact").is_err());
+        assert!(validate_collection_page_cursor(None, true, Some(""), &seen, "contact").is_err());
+        assert!(validate_collection_page_cursor(Some("page-1"), true, Some("page-1"), &seen, "conversation").is_err());
+        assert!(validate_collection_page_cursor(None, true, Some("page-1"), &seen, "contact").is_ok());
+
+        let seen = HashSet::from(["page-2".to_owned()]);
+        assert!(validate_collection_page_cursor(Some("page-1"), true, Some("page-2"), &seen, "contact").is_err());
+        assert!(validate_collection_page_cursor(Some("page-1"), false, None, &seen, "contact").is_ok());
     }
 
     #[test]
