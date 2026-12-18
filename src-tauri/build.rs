@@ -1,42 +1,53 @@
-use std::{fs, path::Path};
+use std::{fs, fs::File, path::Path};
 
 fn main() {
-    // Shared placeholder image bytes are function-scoped so both platform
-    // asset writers can use them regardless of whether PNG already exists.
-    const PNG: &[u8] = &[
-        0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a,
-        0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52,
-        0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01,
-        0x08, 0x06, 0x00, 0x00, 0x00, 0x1f, 0x15, 0xc4,
-        0x89, 0x00, 0x00, 0x00, 0x0b, 0x49, 0x44, 0x41,
-        0x54, 0x78, 0x9c, 0x63, 0x60, 0x00, 0x02, 0x00,
-        0x00, 0x05, 0x00, 0x01, 0xa5, 0xf6, 0x45, 0x40,
-        0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4e, 0x44,
-        0xae, 0x42, 0x60, 0x82,
-    ];
-
     let icon_dir = Path::new("icons");
     fs::create_dir_all(icon_dir).expect("failed to create Tauri icon directory");
 
     let png_path = icon_dir.join("icon.png");
-    if !png_path.exists() {
-        fs::write(&png_path, PNG).expect("failed to write placeholder Tauri PNG icon");
-    }
+    let file = File::create(&png_path).expect("failed to create PNG icon");
+    let mut encoder = png::Encoder::new(file, 256, 256);
+    encoder.set_color(png::ColorType::Rgba);
+    encoder.set_depth(png::BitDepth::Eight);
+    let mut writer = encoder.write_header().expect("failed to write PNG header");
 
-    let ico_path = icon_dir.join("icon.ico");
-    if !ico_path.exists() {
-        let mut ico = Vec::with_capacity(22 + PNG.len());
-        ico.extend_from_slice(&[0, 0, 1, 0, 1, 0]);
-        ico.extend_from_slice(&[
-            1, 1, 0, 0, // 1x1 image
-            1, 0,       // one color plane
-            32, 0,      // 32 bits per pixel
-        ]);
-        ico.extend_from_slice(&(PNG.len() as u32).to_le_bytes());
-        ico.extend_from_slice(&22_u32.to_le_bytes());
-        ico.extend_from_slice(PNG);
-        fs::write(&ico_path, ico).expect("failed to write placeholder Windows ICO icon");
+    // Temporary wxflow mark: dark blue rounded-square field and a white
+    // conversation glyph. Replace with the final product artwork later.
+    let mut pixels = vec![0_u8; 256 * 256 * 4];
+    for y in 0..256_i32 {
+        for x in 0..256_i32 {
+            let dx = x - 128;
+            let dy = y - 128;
+            let in_round = dx.abs() <= 104 && dy.abs() <= 104
+                && (dx.abs() <= 80 || dy.abs() <= 80
+                    || (dx.abs() - 80).pow(2) + (dy.abs() - 80).pow(2) <= 24_i32.pow(2));
+            let i = ((y as usize) * 256 + x as usize) * 4;
+            if in_round {
+                pixels[i..i + 4].copy_from_slice(&[27, 76, 125, 255]);
+            }
+            // White speech bubble body.
+            if (52..=194).contains(&x) && (65..=166).contains(&y)
+                && (x > 66 && x < 180 || y > 78 && y < 153)
+            {
+                pixels[i..i + 4].copy_from_slice(&[255, 255, 255, 255]);
+            }
+            // Blue conversation lines inside the bubble.
+            if (91..=154).contains(&x) && ((y >= 98 && y <= 105) || (y >= 119 && y <= 126)) {
+                pixels[i..i + 4].copy_from_slice(&[27, 76, 125, 255]);
+            }
+        }
     }
+    writer.write_image_data(&pixels).expect("failed to encode PNG icon");
+    drop(writer);
+
+    let png = fs::read(&png_path).expect("failed to read generated PNG icon");
+    let mut ico = Vec::with_capacity(22 + png.len());
+    ico.extend_from_slice(&[0, 0, 1, 0, 1, 0]);
+    ico.extend_from_slice(&[0, 0, 0, 0, 1, 0, 32, 0]);
+    ico.extend_from_slice(&(png.len() as u32).to_le_bytes());
+    ico.extend_from_slice(&22_u32.to_le_bytes());
+    ico.extend_from_slice(&png);
+    fs::write(icon_dir.join("icon.ico"), ico).expect("failed to write Windows ICO icon");
 
     tauri_build::build()
 }
