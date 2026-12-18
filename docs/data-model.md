@@ -108,7 +108,7 @@ Stores a single claim or preference about a contact.
 Links a fact to the exact source messages that support or contradict it.
 - fact_id
 - message_id
-- evidence_role (supports, contradicts, supersedes)
+- evidence_role (supports, contradicts, supersedes); contradicting evidence moves a current fact to disputed and appends fact history
 - excerpt (optional, bounded)
 
 Unique key: (fact_id, message_id, evidence_role).
