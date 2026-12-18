@@ -143,7 +143,7 @@ The system should provide the reason, supporting messages, suggested timing, and
 - The initial product is a single-user local application. No registration, cloud account, subscription, or online activation is required.
 - Store source data and derived data locally by default.
 - Make data directories and retention settings visible.
-- Provide export, backup, restore, and deletion controls.
+- Provide export, backup, restore, and retention controls. Hard deletion must be an explicit account-level retention operation that first accounts for linked messages, sender identities, and customer evidence; ordinary contact/message sync must never delete history.
 - Bind MCP to loopback by default and authorize requests with a local credential.
 - LAN access requires a deliberate opt-in, authentication, and a clear security warning.
 - Do not expose message contents in logs by default.
