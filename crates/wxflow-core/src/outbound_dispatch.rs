@@ -265,7 +265,7 @@ async fn mark_failed(
     sqlx::query("UPDATE engagement_plan_item SET status='failed',last_error=?,lease_token=NULL,lease_expires_at=NULL,updated_at=CURRENT_TIMESTAMP WHERE id=? AND lease_token=?")
         .bind(reason).bind(&item.id).bind(lease).execute(&mut **tx).await.map_err(|e|format!("mark outbound failed: {e}"))?;
     sqlx::query("DELETE FROM engagement_account_dispatch_lock WHERE item_id=? AND lease_token=?")
-        .bind(&item.id).bind(lease).execute(&mut *tx).await.map_err(|e|format!("release account send lock: {e}"))?;
+        .bind(&item.id).bind(lease).execute(&mut **tx).await.map_err(|e|format!("release account send lock: {e}"))?;
     sqlx::query("INSERT INTO engagement_delivery_event (id,item_id,attempt_no,event_type,provider_type,detail_code,detail_summary) VALUES (lower(hex(randomblob(16))),?,?, 'definite_failure','wechat',?,?)")
         .bind(&item.id).bind(item.attempt_no).bind(code).bind(reason).execute(&mut **tx).await.map_err(|e|format!("audit outbound failure: {e}"))?;
     Ok(())
@@ -294,7 +294,7 @@ async fn record_unknown(pool:&SqlitePool,item:&ClaimedItem,lease:&str,code:&str,
         .bind(format!("OUTCOME_UNKNOWN: {reason}")).bind(&item.id).bind(lease)
         .execute(&mut *tx).await.map_err(|e|format!("quarantine unknown outbound item: {e}"))?;
     sqlx::query("DELETE FROM engagement_account_dispatch_lock WHERE item_id=? AND lease_token=?")
-        .bind(&item.id).bind(lease).execute(&mut **tx).await.map_err(|e|format!("release account send lock: {e}"))?;
+        .bind(&item.id).bind(lease).execute(&mut *tx).await.map_err(|e|format!("release account send lock: {e}"))?;
     sqlx::query("INSERT INTO engagement_delivery_hold (item_id,resolution,reason) VALUES (?,'pending',?) ON CONFLICT(item_id) DO UPDATE SET resolution='pending',reason=excluded.reason,updated_at=CURRENT_TIMESTAMP")
         .bind(&item.id).bind(reason).execute(&mut *tx).await.map_err(|e|format!("create unknown delivery hold: {e}"))?;
     sqlx::query("INSERT INTO engagement_delivery_event (id,item_id,attempt_no,event_type,provider_type,detail_code,detail_summary) VALUES (lower(hex(randomblob(16))),?,?, 'outcome_unknown','wechat',?,?)")
