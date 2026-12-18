@@ -313,6 +313,41 @@ impl SyncStore {
             .bind(direction_name(&message.direction))
             .execute(&mut *tx)
             .await?;
+
+            // Keep one observation for each distinct provider representation.
+            // Replaying an overlapping page is idempotent; a changed body or
+            // metadata remains auditable instead of erasing the earlier value.
+            let observation_metadata = message.raw_metadata.as_ref()
+                .map(serde_json::Value::to_string);
+            sqlx::query(
+                "INSERT INTO message_observation
+                   (id, message_id, source_created_at, sender_source_contact_id,
+                    content_text, raw_metadata_json)
+                 SELECT ?, id, ?, ?, ?, ?
+                 FROM message
+                 WHERE conversation_id = ? AND source_message_id = ?
+                   AND NOT EXISTS (
+                     SELECT 1 FROM message_observation o
+                     WHERE o.message_id = message.id
+                       AND o.source_created_at = ?
+                       AND o.sender_source_contact_id IS ?
+                       AND o.content_text IS ?
+                       AND o.raw_metadata_json IS ?
+                   )"
+            )
+            .bind(Uuid::new_v4().to_string())
+            .bind(&message.source_created_at)
+            .bind(&message.sender_source_contact_id)
+            .bind(&message.content_text)
+            .bind(observation_metadata)
+            .bind(&conversation_id)
+            .bind(&message.source_message_id)
+            .bind(&message.source_created_at)
+            .bind(&message.sender_source_contact_id)
+            .bind(&message.content_text)
+            .bind(message.raw_metadata.as_ref().map(serde_json::Value::to_string))
+            .execute(&mut *tx)
+            .await?;
         }
 
         sqlx::query(
