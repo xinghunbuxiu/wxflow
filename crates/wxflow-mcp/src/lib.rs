@@ -370,15 +370,15 @@ impl WxflowMcp {
         ).bind(&args.contact_id).fetch_all(&self.pool).await.map_err(db_error)?;
         let mut facts=Vec::new();
         for (id,key,value,kind,confidence,review,lifecycle,first_seen,last_confirmed,superseded_by) in rows {
-            let evidence=sqlx::query_as::<_,(String,String,Option<String>,String)>(
-                "SELECT e.message_id,e.evidence_role,e.excerpt,m.source_created_at
+            let evidence=sqlx::query_as::<_,(String,String,Option<String>,String,Option<String>)>(
+                "SELECT e.message_id,e.evidence_role,e.excerpt,m.source_created_at,e.message_observation_id
                  FROM customer_fact_evidence e
                  JOIN message m ON m.id=e.message_id
                  JOIN conversation v ON v.id=m.conversation_id
                  WHERE e.fact_id=? AND v.account_id=? AND m.sender_contact_id=?
                  ORDER BY m.source_created_at"
             ).bind(&id).bind(&contact.1).bind(&args.contact_id).fetch_all(&self.pool).await.map_err(db_error)?;
-            facts.push(serde_json::json!({"id":id,"factKey":key,"factValue":value,"evidenceKind":kind,"confidence":confidence,"reviewState":review,"lifecycleState":lifecycle,"firstObservedAt":first_seen,"lastConfirmedAt":last_confirmed,"supersededByFactId":superseded_by,"evidence":evidence.into_iter().map(|(message_id,role,excerpt,created_at)|serde_json::json!({"messageId":message_id,"role":role,"excerpt":excerpt,"sourceCreatedAt":created_at})).collect::<Vec<_>>()}));
+            facts.push(serde_json::json!({"id":id,"factKey":key,"factValue":value,"evidenceKind":kind,"confidence":confidence,"reviewState":review,"lifecycleState":lifecycle,"firstObservedAt":first_seen,"lastConfirmedAt":last_confirmed,"supersededByFactId":superseded_by,"evidence":evidence.into_iter().map(|(message_id,role,excerpt,created_at,observation_id)|serde_json::json!({"messageId":message_id,"messageObservationId":observation_id,"role":role,"excerpt":excerpt,"sourceCreatedAt":created_at})).collect::<Vec<_>>()}));
         }
         serde_json::to_string(&serde_json::json!({"contact":{"id":contact.0,"accountId":contact.1,"displayName":contact.2,"remark":contact.3,"contactType":contact.4,"accountDisplayName":contact.5,"sourceType":contact.6},"facts":facts})).map_err(json_error)
     }
@@ -447,7 +447,7 @@ impl WxflowMcp {
             .bind(&args.contact_id).fetch_all(&self.pool).await.map_err(db_error)?;
         let mut out=Vec::new();
         for (id,kind,description,occurred,status) in rows {
-            let evidence=sqlx::query_as::<_,(String,Option<String>,String)>("SELECT e.message_id,e.excerpt,m.source_created_at
+            let evidence=sqlx::query_as::<_,(String,Option<String>,String,Option<String>)>("SELECT e.message_id,e.excerpt,m.source_created_at,e.message_observation_id
                  FROM customer_event_evidence e
                  JOIN message m ON m.id=e.message_id
                  JOIN conversation v ON v.id=m.conversation_id
@@ -455,7 +455,7 @@ impl WxflowMcp {
                    AND m.sender_contact_id=(SELECT contact_id FROM customer_event WHERE id=?)
                  ORDER BY m.source_created_at")
                 .bind(&id).bind(&args.contact_id).bind(&id).fetch_all(&self.pool).await.map_err(db_error)?;
-            out.push(serde_json::json!({"id":id,"eventType":kind,"description":description,"occurredAt":occurred,"status":status,"evidence":evidence.into_iter().map(|(message_id,excerpt,created_at)|serde_json::json!({"messageId":message_id,"excerpt":excerpt,"sourceCreatedAt":created_at})).collect::<Vec<_>>()}));
+            out.push(serde_json::json!({"id":id,"eventType":kind,"description":description,"occurredAt":occurred,"status":status,"evidence":evidence.into_iter().map(|(message_id,excerpt,created_at,observation_id)|serde_json::json!({"messageId":message_id,"messageObservationId":observation_id,"excerpt":excerpt,"sourceCreatedAt":created_at})).collect::<Vec<_>>()}));
         }
         serde_json::to_string(&out).map_err(json_error)
     }
