@@ -104,8 +104,12 @@ struct ProposeCustomerInsightArgs {
     description: String,
     /// Confidence from 0.0 to 1.0.
     confidence: f64,
-    /// One or more local message IDs from this contact's direct conversation. May include customer or operator messages.
+    /// Primary supporting message IDs from this contact's direct conversation.
     evidence_message_ids: Vec<String>,
+    /// Optional messages that contradict or qualify the hypothesis.
+    contradicting_evidence_message_ids: Option<Vec<String>>,
+    /// Optional messages that provide context but do not directly support the hypothesis.
+    context_evidence_message_ids: Option<Vec<String>>,
     /// Optional local conversation ID; if supplied it must be in the contact's account.
     conversation_id: Option<String>,
     /// Optional analysis run that produced this candidate.
@@ -458,7 +462,7 @@ impl WxflowMcp {
         Ok(serde_json::json!({"oldFactId":args.old_fact_id,"newFactId":args.new_fact_id,"superseded":true}).to_string())
     }
 
-    #[tool(description = "Create a reviewable customer insight hypothesis (need, purchase_intent, budget, objection, commitment, followup). Requires source message IDs from the same account. This never writes a confirmed customer fact, event, or task.")]
+    #[tool(description = "Create a reviewable customer insight hypothesis (need, purchase_intent, budget, objection, commitment, followup). Accepts supporting, contradicting and context evidence roles; exact pending duplicates are returned instead of re-created. This never writes a confirmed customer fact, event, or task.")]
     async fn propose_customer_insight(&self, Parameters(args): Parameters<ProposeCustomerInsightArgs>) -> Result<String, rmcp::ErrorData> {
         let candidate_type=args.candidate_type.trim();
         let description=args.description.trim();
@@ -471,12 +475,16 @@ impl WxflowMcp {
         if !args.confidence.is_finite() || !(0.0..=1.0).contains(&args.confidence) {
             return Err(rmcp::ErrorData::invalid_params("confidence must be between 0 and 1",None));
         }
-        if args.evidence_message_ids.is_empty() || args.evidence_message_ids.len()>50 {
-            return Err(rmcp::ErrorData::invalid_params("provide 1-50 evidence_message_ids",None));
+        let supporting=args.evidence_message_ids.iter().map(|id|(id,"supporting")).collect::<Vec<_>>();
+        let contradicting=args.contradicting_evidence_message_ids.as_deref().unwrap_or(&[]).iter().map(|id|(id,"contradicting")).collect::<Vec<_>>();
+        let context=args.context_evidence_message_ids.as_deref().unwrap_or(&[]).iter().map(|id|(id,"context")).collect::<Vec<_>>();
+        let all_evidence=supporting.into_iter().chain(contradicting).chain(context).collect::<Vec<_>>();
+        if args.evidence_message_ids.is_empty() || all_evidence.is_empty() || all_evidence.len()>50 {
+            return Err(rmcp::ErrorData::invalid_params("provide 1-50 total evidence IDs and at least one supporting ID",None));
         }
         let mut unique=std::collections::HashSet::new();
-        if args.evidence_message_ids.iter().any(|id|id.trim().is_empty() || !unique.insert(id.trim().to_string())) {
-            return Err(rmcp::ErrorData::invalid_params("evidence message IDs must be non-empty and unique",None));
+        if all_evidence.iter().any(|(id,_)|id.trim().is_empty() || !unique.insert(id.trim().to_string())) {
+            return Err(rmcp::ErrorData::invalid_params("evidence message IDs must be non-empty and unique across roles",None));
         }
         let mut tx=self.pool.begin().await.map_err(db_error)?;
         let account_id: Option<String>=sqlx::query_scalar("SELECT account_id FROM contact WHERE id=?")
@@ -495,7 +503,7 @@ impl WxflowMcp {
                 .bind(run_id.trim()).bind(args.contact_id.trim()).bind(args.conversation_id.as_deref()).bind(args.conversation_id.as_deref().unwrap_or("")).fetch_optional(&mut *tx).await.map_err(db_error)?;
             if valid.is_none() { return Err(rmcp::ErrorData::invalid_params("analysis_run_id must be scoped to this contact or supplied conversation",None)); }
         }
-        for message_id in &args.evidence_message_ids {
+        for (message_id,_) in &all_evidence {
             let valid: Option<i64>=sqlx::query_scalar("SELECT 1 FROM message m JOIN conversation c ON c.id=m.conversation_id WHERE m.id=? AND c.account_id=? AND c.conversation_type='direct' AND c.source_conversation_id=(SELECT source_contact_id FROM contact WHERE id=?)")
                 .bind(message_id.trim()).bind(&account_id).bind(args.contact_id.trim()).fetch_optional(&mut *tx).await.map_err(db_error)?;
             if valid.is_none() { return Err(rmcp::ErrorData::invalid_params("every evidence message must belong to this contact's direct conversation in the same account",None)); }
@@ -505,18 +513,24 @@ impl WxflowMcp {
                 if matches.is_none() { return Err(rmcp::ErrorData::invalid_params("all evidence messages must belong to the supplied conversation_id",None)); }
             }
         }
+        let duplicate:Option<String>=sqlx::query_scalar("SELECT id FROM customer_insight_candidate WHERE contact_id=? AND candidate_type=? AND lower(trim(description))=lower(trim(?)) AND review_status IN ('pending','deferred') ORDER BY created_at DESC,id LIMIT 1")
+            .bind(args.contact_id.trim()).bind(candidate_type).bind(description).fetch_optional(&mut *tx).await.map_err(db_error)?;
+        if let Some(existing_id)=duplicate {
+            tx.commit().await.map_err(db_error)?;
+            return Ok(serde_json::json!({"id":existing_id,"contactId":args.contact_id,"candidateType":candidate_type,"reviewStatus":"duplicate","duplicate":true,"confirmedFactCreated":false}).to_string());
+        }
         let id:String=sqlx::query_scalar("SELECT lower(hex(randomblob(16)))").fetch_one(&mut *tx).await.map_err(db_error)?;
         sqlx::query("INSERT INTO customer_insight_candidate (id,contact_id,conversation_id,analysis_run_id,candidate_type,description,confidence) VALUES (?,?,?,?,?,?,?)")
             .bind(&id).bind(args.contact_id.trim()).bind(args.conversation_id.as_deref()).bind(args.analysis_run_id.as_deref())
             .bind(candidate_type).bind(description).bind(args.confidence).execute(&mut *tx).await.map_err(db_error)?;
-        for message_id in &args.evidence_message_ids {
-            sqlx::query("INSERT INTO customer_insight_candidate_evidence (candidate_id,message_id,message_observation_id,evidence_role,excerpt) VALUES (?,?,(SELECT id FROM message_observation WHERE message_id=? ORDER BY observed_at DESC,id DESC LIMIT 1),'supporting',(SELECT substr(COALESCE(content_text,''),1,240) FROM message WHERE id=?))")
-                .bind(&id).bind(message_id.trim()).bind(message_id.trim()).bind(message_id.trim()).execute(&mut *tx).await.map_err(db_error)?;
+        for (message_id,role) in &all_evidence {
+            sqlx::query("INSERT INTO customer_insight_candidate_evidence (candidate_id,message_id,message_observation_id,evidence_role,excerpt) VALUES (?,?,(SELECT id FROM message_observation WHERE message_id=? ORDER BY observed_at DESC,id DESC LIMIT 1),?,(SELECT substr(COALESCE(content_text,''),1,240) FROM message WHERE id=?))")
+                .bind(&id).bind(message_id.trim()).bind(message_id.trim()).bind(role).bind(message_id.trim()).execute(&mut *tx).await.map_err(db_error)?;
         }
         sqlx::query("INSERT INTO customer_insight_candidate_history (id,candidate_id,action,new_status,note) VALUES (lower(hex(randomblob(16))),?,'created','pending','Candidate proposed from source messages')")
             .bind(&id).execute(&mut *tx).await.map_err(db_error)?;
         tx.commit().await.map_err(db_error)?;
-        Ok(serde_json::json!({"id":id,"contactId":args.contact_id,"candidateType":candidate_type,"confidence":args.confidence,"reviewStatus":"pending","evidenceMessageIds":args.evidence_message_ids,"confirmedFactCreated":false}).to_string())
+        Ok(serde_json::json!({"id":id,"contactId":args.contact_id,"candidateType":candidate_type,"confidence":args.confidence,"reviewStatus":"pending","evidenceMessageIds":all_evidence.iter().map(|(id,role)|serde_json::json!({"messageId":id,"role":role})).collect::<Vec<_>>(),"confirmedFactCreated":false}).to_string())
     }
 
     #[tool(description = "List reviewable customer insight candidates and their pinned source evidence. Accepted candidates remain hypotheses until separately reviewed into customer memory.")]
