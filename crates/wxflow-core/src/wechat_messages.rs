@@ -366,7 +366,7 @@ pub fn read_message_rows(
                 sort_seq: read_i64(row, sort_seq),
                 create_time: read_i64(row, create_time),
                 real_sender_id: sender_id,
-                sender_username: sender_id.and_then(|id| senders.get(&id).cloned()).or(prefix_sender),
+                sender_username: prefix_sender.or_else(|| sender_id.and_then(|id| senders.get(&id).cloned())),
                 content,
                 payload_kind,
                 content_status,
