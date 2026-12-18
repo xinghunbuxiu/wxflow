@@ -120,6 +120,8 @@ struct ListCustomerInsightCandidatesArgs {
     limit: Option<i64>,
 }
 #[derive(Debug, schemars::JsonSchema, serde::Deserialize)]
+struct CustomerInsightCandidateIdArgs { candidate_id: String }
+#[derive(Debug, schemars::JsonSchema, serde::Deserialize)]
 struct ReviewCustomerInsightCandidateArgs {
     candidate_id: String,
     /// accepted, rejected, or deferred. Acceptance does not create a customer fact or event.
@@ -558,6 +560,19 @@ impl WxflowMcp {
         Ok(serde_json::json!({"candidateId":args.candidate_id,"reviewStatus":args.decision,"updated":old_status!=args.decision,"confirmedFactCreated":false}).to_string())
     }
 
+    #[tool(description = "List the append-only review history for a customer insight candidate, including each decision and reviewer note.")]
+    async fn list_customer_insight_candidate_history(&self, Parameters(args): Parameters<CustomerInsightCandidateIdArgs>) -> Result<String, rmcp::ErrorData> {
+        let contact_type:Option<String>=sqlx::query_scalar("SELECT p.contact_type FROM customer_insight_candidate c JOIN contact p ON p.id=c.contact_id WHERE c.id=?")
+            .bind(args.candidate_id.trim()).fetch_optional(&self.pool).await.map_err(db_error)?;
+        let contact_type=contact_type.ok_or_else(||rmcp::ErrorData::invalid_params("candidate_id was not found",None))?;
+        ensure_individual_contact_type(&contact_type)?;
+        let rows=sqlx::query_as::<_,(String,String,Option<String>,String,Option<String>,String)>(
+            "SELECT id,action,previous_status,new_status,note,changed_at FROM customer_insight_candidate_history WHERE candidate_id=? ORDER BY changed_at,id"
+        ).bind(args.candidate_id.trim()).fetch_all(&self.pool).await.map_err(db_error)?;
+        let items:Vec<serde_json::Value>=rows.into_iter().map(|(id,action,previous,new,note,changed)|serde_json::json!({"id":id,"action":action,"previousStatus":previous,"newStatus":new,"note":note,"changedAt":changed})).collect();
+        serde_json::to_string(&items).map_err(json_error)
+    }
+
     #[tool(description = "Record a dated customer event backed by messages sent by that contact in the same account.")]
     async fn create_customer_event(&self, Parameters(args): Parameters<CreateCustomerEventArgs>) -> Result<String, rmcp::ErrorData> {
         let id=CustomerStore::new(self.pool.clone()).create_event(&args.contact_id,&args.event_type,&args.description,&args.occurred_at,&args.evidence_message_ids).await
@@ -664,6 +679,16 @@ impl WxflowMcp {
                 })).collect::<Vec<_>>()
             }));
         }
+        let candidates=sqlx::query_as::<_,(String,Option<String>,String,String,f64,String,String,Option<String>)>(
+            "SELECT id,conversation_id,candidate_type,description,confidence,review_status,created_at,reviewed_at FROM customer_insight_candidate WHERE contact_id=? ORDER BY created_at DESC,id DESC LIMIT 100"
+        ).bind(&args.contact_id).fetch_all(&self.pool).await.map_err(db_error)?;
+        let mut candidate_items=Vec::new();
+        for (id,conversation_id,kind,description,confidence,status,created,reviewed) in candidates {
+            let evidence=sqlx::query_as::<_,(String,String,Option<String>,Option<String>,Option<String>,Option<String>)>(
+                "SELECT e.message_id,e.evidence_role,e.excerpt,e.message_observation_id,m.content_text,m.source_created_at FROM customer_insight_candidate_evidence e JOIN message m ON m.id=e.message_id JOIN conversation v ON v.id=m.conversation_id WHERE e.candidate_id=? AND v.account_id=? ORDER BY m.source_created_at,e.message_id"
+            ).bind(&id).bind(&contact.1).fetch_all(&self.pool).await.map_err(db_error)?;
+            candidate_items.push(serde_json::json!({"id":id,"conversationId":conversation_id,"candidateType":kind,"description":description,"confidence":confidence,"reviewStatus":status,"createdAt":created,"reviewedAt":reviewed,"evidence":evidence.into_iter().map(|(message_id,role,excerpt,observation,content,source_created_at)|serde_json::json!({"messageId":message_id,"evidenceRole":role,"excerpt":excerpt,"messageObservationId":observation,"sourceContent":content,"sourceCreatedAt":source_created_at})).collect::<Vec<_>>()}));
+        }
         let tasks=sqlx::query_as::<_,(String,String,String,Option<String>,String)>("SELECT id,title,rationale,due_at,status FROM followup_task WHERE contact_id=? ORDER BY due_at LIMIT 100")
             .bind(&args.contact_id).fetch_all(&self.pool).await.map_err(db_error)?;
         let conversations=sqlx::query_as::<_,(String,String,Option<String>,Option<String>)>("SELECT c.id,c.conversation_type,c.title,c.last_message_at FROM conversation c JOIN message m ON m.conversation_id=c.id WHERE c.account_id=? AND (m.sender_contact_id=? OR c.source_conversation_id=(SELECT source_contact_id FROM contact WHERE id=?)) GROUP BY c.id ORDER BY c.last_message_at DESC LIMIT 50")
@@ -672,6 +697,7 @@ impl WxflowMcp {
             "contact":{"id":contact.0,"accountId":contact.1,"displayName":contact.2,"remark":contact.3,"contactType":contact.4},
             "facts":fact_items,
             "events":event_items,
+            "insightCandidates":candidate_items,
             "followupTasks":tasks.into_iter().map(|(id,title,rationale,due,status)|serde_json::json!({"id":id,"title":title,"rationale":rationale,"dueAt":due,"status":status})).collect::<Vec<_>>(),
             "conversations":conversations.into_iter().map(|(id,kind,title,last)|serde_json::json!({"id":id,"conversationType":kind,"title":title,"lastMessageAt":last})).collect::<Vec<_>>()
         })).map_err(json_error)
