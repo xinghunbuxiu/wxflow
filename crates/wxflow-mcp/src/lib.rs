@@ -190,6 +190,8 @@ struct CreateEngagementPlanArgs {
     items: Vec<EngagementPlanItemInput>,
 }
 #[derive(Debug, schemars::JsonSchema, serde::Deserialize)]
+struct EngagementPlanIdArgs { plan_id: String }
+#[derive(Debug, schemars::JsonSchema, serde::Deserialize)]
 struct ReviewEngagementPlanArgs { plan_id: String, decision: String, note: Option<String> }
 #[derive(Debug, schemars::JsonSchema, serde::Deserialize)]
 struct ListEngagementPlansArgs { account_id: Option<String>, status: Option<String>, limit: Option<i64> }
@@ -873,6 +875,25 @@ impl WxflowMcp {
             .bind(&plan_id).execute(&mut *tx).await.map_err(db_error)?;
         tx.commit().await.map_err(db_error)?;
         Ok(serde_json::json!({"planId":plan_id,"status":"pending_approval","recipientCount":args.items.len(),"messageCount":args.items.len(),"maxPerDay":args.max_per_day,"maxPerHour":args.max_per_hour,"quietHoursStart":args.quiet_hours_start,"quietHoursEnd":args.quiet_hours_end,"requiresHumanApproval":true,"sent":0}).to_string())
+    }
+
+    #[tool(description = "Return the complete recipient-by-recipient engagement plan preview, including each exact message draft, recipient, rationale and supporting source messages. This must be inspected before batch approval.")]
+    async fn get_engagement_plan_preview(&self, Parameters(args): Parameters<EngagementPlanIdArgs>) -> Result<String, rmcp::ErrorData> {
+        let plan=sqlx::query_as::<_,(String,String,String,String,String,i64,i64,i64,Option<String>,Option<String>,String)>(
+            "SELECT p.account_id,p.title,p.objective,p.rationale,p.status,p.action_count,p.max_per_day,p.max_per_hour,p.quiet_hours_start,p.quiet_hours_end,p.created_at FROM engagement_plan p WHERE p.id=?")
+            .bind(args.plan_id.trim()).fetch_optional(&self.pool).await.map_err(db_error)?
+            .ok_or_else(||rmcp::ErrorData::invalid_params("plan_id was not found",None))?;
+        let rows=sqlx::query_as::<_,(String,String,String,String,String,Option<String>,String,String)>(
+            "SELECT i.id,i.contact_id,c.display_name,i.conversation_id,i.message_text,i.scheduled_at,i.status,i.rationale FROM engagement_plan_item i JOIN contact c ON c.id=i.contact_id WHERE i.plan_id=? ORDER BY c.display_name COLLATE NOCASE,i.id")
+            .bind(args.plan_id.trim()).fetch_all(&self.pool).await.map_err(db_error)?;
+        let mut recipients=Vec::new();
+        for (item_id,contact_id,display_name,conversation_id,message_text,scheduled_at,status,item_rationale) in rows {
+            let evidence=sqlx::query_as::<_,(String,Option<String>,String)>(
+                "SELECT m.id,m.content_text,m.source_created_at FROM engagement_plan_item_evidence e JOIN message m ON m.id=e.message_id WHERE e.item_id=? ORDER BY m.source_created_at,m.id")
+                .bind(&item_id).fetch_all(&self.pool).await.map_err(db_error)?;
+            recipients.push(serde_json::json!({"itemId":item_id,"contactId":contact_id,"recipientName":display_name,"conversationId":conversation_id,"messageText":message_text,"rationale":item_rationale,"scheduledAt":scheduled_at,"status":status,"evidence":evidence.into_iter().map(|(id,content,created)|serde_json::json!({"messageId":id,"content":content,"createdAt":created})).collect::<Vec<_>>()}));
+        }
+        Ok(serde_json::json!({"planId":args.plan_id,"accountId":plan.0,"title":plan.1,"objective":plan.2,"rationale":plan.3,"status":plan.4,"recipientCount":plan.5,"maxPerDay":plan.6,"maxPerHour":plan.7,"quietHoursStart":plan.8,"quietHoursEnd":plan.9,"createdAt":plan.10,"approvalInstruction":"Review every recipient and exact draft; approve only if the full plan is correct.","recipients":recipients}).to_string())
     }
 
     #[tool(description = "Approve or reject one complete engagement-plan preview. Approval queues its exact recipient drafts under the saved limits; it does not claim delivery.")]
