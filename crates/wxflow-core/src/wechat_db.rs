@@ -201,6 +201,10 @@ pub fn detect_format(path: &Path) -> Result<DatabaseFormat, String> {
 }
 
 /// Open only a wxflow-owned snapshot, never the live WeChat database path.
+///
+/// The snapshot itself is writable so SQLite can create and maintain its
+/// private -shm sidecar for WAL reads. PRAGMA query_only=ON is applied before
+/// any application query, so callers cannot mutate even the wxflow snapshot.
 pub fn open_snapshot_readonly(
     snapshot: DatabaseSnapshot,
     key: Option<&DatabaseKey>,
@@ -208,7 +212,7 @@ pub fn open_snapshot_readonly(
     let format = detect_format(snapshot.path())?;
     let connection = Connection::open_with_flags(
         snapshot.path(),
-        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX,
     ).map_err(|error| format!("只读打开数据库快照失败: {error}"))?;
 
     if format == DatabaseFormat::EncryptedOrUnknown {
