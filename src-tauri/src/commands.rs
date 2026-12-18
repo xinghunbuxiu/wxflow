@@ -83,7 +83,7 @@ pub fn decode_wechat_image_dat(
     account_name: String,
     app: tauri::AppHandle,
 ) -> Result<DecodedWeChatImage, String> {
-    let decoded = wxflow_core::wechat_media::decode_image_dat_v2_file(
+    let mut decoded = wxflow_core::wechat_media::decode_image_dat_v2_file(
         std::path::Path::new(&account_root), &relative_path, &uin, &account_name,
     )?;
     let extension = match decoded.format {
@@ -98,6 +98,22 @@ pub fn decode_wechat_image_dat(
         .join("decoded-media");
     std::fs::create_dir_all(&cache_dir)
         .map_err(|error| format!("创建媒体缓存目录失败: {error}"))?;
+    // Decoded images are sensitive local cache artifacts. Expire old regular
+    // files after 24 hours; never follow or remove symlinks.
+    if let Ok(entries) = std::fs::read_dir(&cache_dir) {
+        let now = std::time::SystemTime::now();
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if let Ok(metadata) = std::fs::symlink_metadata(&path) {
+                if metadata.is_file() && !metadata.file_type().is_symlink()
+                    && metadata.modified().ok().and_then(|time| now.duration_since(time).ok())
+                        .is_some_and(|age| age > std::time::Duration::from_secs(24 * 60 * 60))
+                {
+                    let _ = std::fs::remove_file(path);
+                }
+            }
+        }
+    }
     let output_path = cache_dir.join(format!("{}.{}", uuid::Uuid::new_v4(), extension));
     let size_bytes = decoded.bytes.len();
     let write_result = std::fs::OpenOptions::new().write(true).create_new(true).open(&output_path)
@@ -106,8 +122,15 @@ pub fn decode_wechat_image_dat(
             file.write_all(&decoded.bytes)?;
             file.sync_all()
         });
+    decoded.bytes.fill(0);
     if let Err(error) = write_result {
         return Err(format!("写入解码图片缓存失败: {error}"));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&output_path, std::fs::Permissions::from_mode(0o600))
+            .map_err(|error| format!("设置解码图片缓存权限失败: {error}"))?;
     }
     Ok(DecodedWeChatImage { cache_path: output_path.to_string_lossy().into_owned(), format: decoded.format, size_bytes })
 }
