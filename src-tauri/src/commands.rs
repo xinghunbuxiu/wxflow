@@ -110,6 +110,7 @@ pub struct WeChatMessageDatabaseInput {
 pub struct WeChatMessageLinkInspection {
     pub resource_database: String,
     pub message_databases: Vec<String>,
+    pub message_shard_errors: Vec<String>,
     pub resource_count: usize,
     pub message_count: usize,
     pub matched_count: usize,
@@ -156,16 +157,31 @@ pub fn link_wechat_resources_to_messages(
 
     let mut messages = Vec::new();
     let mut message_paths = Vec::with_capacity(message_databases.len());
+    let mut message_shard_errors = Vec::new();
     for database in &message_databases {
-        let rows = wxflow_core::wechat_messages::read_messages_from_database_file(
+        match wxflow_core::wechat_messages::read_messages_from_database_file(
             account_path,
             &database.relative_path,
             &cache_root,
             database.key_candidate.as_deref(),
             per_table_message_limit.unwrap_or(500),
-        ).map_err(|error| format!("读取消息分片 {} 失败：{error}", database.relative_path))?;
-        messages.extend(rows);
-        message_paths.push(database.relative_path.clone());
+        ) {
+            Ok(rows) => {
+                messages.extend(rows);
+                message_paths.push(database.relative_path.clone());
+            }
+            Err(error) => {
+                // A single locked, damaged, or not-yet-keyed shard must not
+                // discard messages already read from other shards.
+                message_shard_errors.push(format!("{}：{error}", database.relative_path));
+            }
+        }
+    }
+    if message_paths.is_empty() {
+        return Err(format!(
+            "所有消息分片均无法读取：{}",
+            message_shard_errors.join("；")
+        ));
     }
 
     let links = wxflow_core::wechat_message_link::link_resource_messages(
@@ -179,6 +195,7 @@ pub fn link_wechat_resources_to_messages(
     Ok(WeChatMessageLinkInspection {
         resource_database: resource_relative_path,
         message_databases: message_paths,
+        message_shard_errors,
         resource_count: resource_index.resources.len(),
         message_count: messages.len(),
         matched_count,
