@@ -61,6 +61,12 @@ type WeChatAccountDiscovery = {
   databases: WeChatDatabaseFile[];
 };
 
+type WeChatMediaAccountMetadata = {
+  accountDirectory: string;
+  accountNameCandidates: Array<{ value: string; derivation: string }>;
+  uinCandidates: Array<{ value: string; sourceFile: string }>;
+};
+
 type NativeWeChatMessage = {
   tableName: string;
   conversationRef: string;
@@ -187,6 +193,8 @@ export default function App() {
   const [importError, setImportError] = useState<string | null>(null);
   const [accounts, setAccounts] = useState<AccountSummary[]>([]);
   const [nativeAccounts, setNativeAccounts] = useState<WeChatAccountDiscovery[]>([]);
+  const [mediaAccountMetadata, setMediaAccountMetadata] = useState<Record<string, WeChatMediaAccountMetadata>>({});
+  const [mediaMetadataErrors, setMediaMetadataErrors] = useState<Record<string, string>>({});
   const [discovering, setDiscovering] = useState(false);
   const [discoveryError, setDiscoveryError] = useState<string | null>(null);
   const [keyReadiness, setKeyReadiness] = useState<KeyAcquisitionReadiness | null>(null);
@@ -264,6 +272,21 @@ export default function App() {
       setDiscoveryError(reason instanceof Error ? reason.message : String(reason));
     } finally {
       setDiscovering(false);
+    }
+  };
+
+  const inspectMediaAccountMetadata = async (account: WeChatAccountDiscovery) => {
+    setMediaMetadataErrors((current) => ({ ...current, [account.accountPath]: "" }));
+    try {
+      const metadata = await invoke<WeChatMediaAccountMetadata>("get_wechat_media_account_metadata", {
+        accountRoot: account.accountPath,
+      });
+      setMediaAccountMetadata((current) => ({ ...current, [account.accountPath]: metadata }));
+    } catch (reason) {
+      setMediaMetadataErrors((current) => ({
+        ...current,
+        [account.accountPath]: reason instanceof Error ? reason.message : String(reason),
+      }));
     }
   };
 
@@ -538,6 +561,15 @@ export default function App() {
                   <strong>{account.accountId}</strong>
                   <span>{account.databases.length} 个数据库文件</span>
                   <small>{account.dbStoragePath}</small>
+                  <button type="button" onClick={() => void inspectMediaAccountMetadata(account)}>发现图片解码参数</button>
+                  {mediaMetadataErrors[account.accountPath] && <small className="error-text">{mediaMetadataErrors[account.accountPath]}</small>}
+                  {mediaAccountMetadata[account.accountPath] && (
+                    <div className="schema-report">
+                      <small>UIN 候选：{mediaAccountMetadata[account.accountPath].uinCandidates.map((item) => item.value).join("、") || "未发现"}</small>
+                      <small>账号名候选：{mediaAccountMetadata[account.accountPath].accountNameCandidates.map((item) => item.value + "（" + item.derivation + "）").join("、")}</small>
+                      {mediaAccountMetadata[account.accountPath].uinCandidates.map((item) => <small key={item.value}>UIN {item.value} · 来源 {item.sourceFile}</small>)}
+                    </div>
+                  )}
                   <small>
                     {account.databases.filter((db) => db.format === "plain_sqlite").length} 个明文 SQLite；
                     {account.databases.filter((db) => db.format === "encrypted_or_unknown").length} 个加密或未知格式；
