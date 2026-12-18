@@ -203,7 +203,7 @@ export default function App() {
         accountRoot: account.accountPath,
         relativePath: database.relativePath,
         keyCandidate: keyCandidate.trim() || null,
-        perTableLimit: 100,
+        perTableLimit: 5,
       });
       setMessagePreviews((current) => ({ ...current, [key]: messages.slice(0, 20) }));
     } catch (reason) {
