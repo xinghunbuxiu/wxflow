@@ -146,6 +146,7 @@ mod tests {
             real_sender_id: None,
             sender_username: None,
             content: None,
+            payload_kind: crate::wechat_messages::MessagePayloadKind::BinaryOrUnavailable,
             content_status: MessageContentStatus::Missing,
             compression_type: None,
         }
