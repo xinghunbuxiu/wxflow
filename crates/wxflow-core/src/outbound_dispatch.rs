@@ -60,7 +60,35 @@ fn quiet_hours_active(start:&str,end:&str,timezone:&str)->Result<bool,String> {
         .map_err(|_|format!("unknown IANA timezone: {timezone}"))?;
     let local_now=chrono::Utc::now().with_timezone(&timezone);
     let now=local_now.hour()*60+local_now.minute();
-    Ok(if start<=end { now>=start && now<end } else { now>=start || now<end })
+    Ok(minute_is_quiet(now,start,end))
+}
+
+fn minute_is_quiet(now:u32,start:u32,end:u32)->bool {
+    if start<=end { now>=start && now<end } else { now>=start || now<end }
+}
+
+#[cfg(test)]
+mod quiet_hours_tests {
+    use super::{is_valid_iana_timezone,minute_is_quiet};
+
+    #[test]
+    fn accepts_iana_timezone_names_and_rejects_unknown_values() {
+        assert!(is_valid_iana_timezone("Asia/Shanghai"));
+        assert!(is_valid_iana_timezone("Asia/Tokyo"));
+        assert!(!is_valid_iana_timezone("Mars/Olympus"));
+        assert!(!is_valid_iana_timezone("UTC+8"));
+    }
+
+    #[test]
+    fn handles_daytime_and_overnight_quiet_windows_with_exclusive_end() {
+        assert!(minute_is_quiet(22*60,22*60,7*60));
+        assert!(minute_is_quiet(23*60+59,22*60,7*60));
+        assert!(minute_is_quiet(0,22*60,7*60));
+        assert!(!minute_is_quiet(7*60,22*60,7*60));
+        assert!(!minute_is_quiet(12*60,22*60,7*60));
+        assert!(minute_is_quiet(12*60,9*60,17*60));
+        assert!(!minute_is_quiet(17*60,9*60,17*60));
+    }
 }
 
 /// Claim and execute at most one message. The claim is atomic across workers.
