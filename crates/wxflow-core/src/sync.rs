@@ -117,6 +117,18 @@ impl SyncStore {
         Ok(conversations.len() as u64)
     }
 
+    /// Returns the provider-owned continuation/high-watermark cursor for one
+    /// conversation. The adapter defines its meaning; wxflow never decodes it.
+    pub async fn get_checkpoint_cursor(
+        &self, local_account_id: &str, scope_type: &str, source_scope_id: &str,
+    ) -> Result<Option<String>, sqlx::Error> {
+        let cursor: Option<Option<String>> = sqlx::query_scalar(
+            "SELECT cursor FROM sync_checkpoint WHERE account_id=? AND scope_type=? AND source_scope_id=?"
+        ).bind(local_account_id).bind(scope_type).bind(source_scope_id)
+            .fetch_optional(&self.pool).await?;
+        Ok(cursor.flatten())
+    }
+
     /// Persists one provider page and its cursor atomically. A failed message
     /// write rolls back the checkpoint as well, so the next sync can retry it.
     pub async fn persist_message_page(
@@ -305,6 +317,16 @@ mod tests {
 
         assert_eq!(message_count, 1);
         assert_eq!(cursor.as_deref(), Some("cursor-2"));
+    }
+
+
+    #[tokio::test]
+    async fn terminal_incremental_cursor_is_persisted_and_read_opaquely() {
+        let (_pool, store, account_id) = setup().await;
+        let page = SourcePage { items: vec![], next_cursor: Some("opaque-high-watermark-7".into()), has_more: false };
+        store.persist_message_page(&account_id,"conversation-1",&page).await.unwrap();
+        let cursor=store.get_checkpoint_cursor(&account_id,"messages","conversation-1").await.unwrap();
+        assert_eq!(cursor.as_deref(),Some("opaque-high-watermark-7"));
     }
 
     #[tokio::test]

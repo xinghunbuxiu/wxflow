@@ -74,11 +74,13 @@ The repository now contains:
 - a local MCP Streamable HTTP service with a per-install bearer token;
 - Multi-account SQLite isolation: provider account identity, independent sync state/errors, and account-scoped contacts, conversations, messages, and checkpoints;
 - a platform-neutral JSON Bundle v1 import path, sync coordinator, and desktop import panel;
+- customer memory core for evidence-bound facts, audited corrections/supersession, dated events, versioned summaries, and follow-up task lifecycle;
+- MCP tools for customer context, fact review/history, event tracking, summaries, and follow-up task management;
 - read-only MCP tools for local accounts, contacts, conversations, messages, and message search, with explicit account identity and optional account filtering;
 - startup/shutdown wiring and a basic runtime status screen;
 - native CI matrix for Windows x64, macOS Intel x86_64, and Ubuntu validation, including desktop bundle builds.
 
-The concrete WeChat/WeFlow source adapter is not connected yet. Automatic synchronization orchestration, customer analysis, and evidence-backed customer profile tools remain unfinished. Native CI and hands-on runtime validation on both required desktop platforms are release gates.
+The concrete WeChat/WeFlow source adapter is not connected yet. A native macOS WeChat reader is not yet connected. The adapter contract now supports opaque incremental message cursors, but a production provider must be implemented and tested against real WeChat installations. Native CI and hands-on runtime validation on both required desktop platforms are release gates.
 
 ## Development
 

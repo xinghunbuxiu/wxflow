@@ -180,3 +180,8 @@ See [Provider instance lifecycle](provider-instance-lifecycle.md) for the implem
 ## Stable instance identity
 
 Every adapter exposes a stable `source_instance_id` in addition to `source_type`. The default `legacy-default` is reserved for pre-instance adapters and older import bundles. New adapters must assign a persistent instance ID per configured connection and pass it through every sync. The database account identity is `(source_type, source_instance_id, source_account_id)`; a reconnect reuses the same instance ID.
+
+
+## Incremental message cursors
+
+The adapter owns cursor semantics. SourcePage.next_cursor is a continuation cursor while has_more is true. On the terminal page (has_more false), an adapter that advertises supports_incremental_sync may return a durable high-watermark for the next sync; wxflow stores that value and passes it back on the next sync. An adapter that does not advertise incremental sync is always called from an empty cursor. Cursors are opaque, account- and conversation-scoped, and must not be shared between provider instances. The adapter must make replay safe because a crash can cause the last page to be requested again.

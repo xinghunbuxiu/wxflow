@@ -95,7 +95,7 @@ impl SyncCoordinator {
                 }
             };
 
-            match sync_one_account(adapter.as_ref(), &self.store, &local_account_id, &account).await {
+            match sync_one_account(adapter.as_ref(), &self.store, &local_account_id, &account, capabilities.supports_incremental_sync).await {
                 Ok((contacts, conversations, messages)) => {
                     self.store.record_account_sync(&local_account_id, true, None).await?;
                     report.accounts_succeeded += 1;
@@ -134,6 +134,7 @@ async fn sync_one_account(
     store: &SyncStore,
     local_account_id: &str,
     account: &crate::source::SourceAccount,
+    supports_incremental_sync: bool,
 ) -> AdapterResult<(u64, u64, u64)> {
     let contacts = collect_contacts(adapter, &account.source_account_id).await?;
     store.upsert_contacts(local_account_id, &contacts).await?;
@@ -143,8 +144,13 @@ async fn sync_one_account(
 
     let mut messages_seen = 0_u64;
     for conversation in &conversations {
-        let mut cursor: Option<String> = None;
+        let mut cursor: Option<String> = if supports_incremental_sync {
+            store.get_checkpoint_cursor(local_account_id, "messages", &conversation.source_conversation_id).await?
+        } else {
+            None
+        };
         let mut seen_cursors = HashSet::new();
+        if let Some(initial) = cursor.as_ref() { seen_cursors.insert(initial.clone()); }
         let mut page_count = 0_usize;
 
         loop {

@@ -54,7 +54,9 @@ pub struct SourceMessage {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SourcePage<T> {
     pub items: Vec<T>,
-    /// Opaque provider cursor. wxflow stores and returns it without decoding.
+    /// Opaque provider cursor. During pagination it resumes the next page; on
+    /// a terminal page an incremental-capable provider may return a durable
+    /// high-watermark for the next sync. wxflow stores it without decoding.
     pub next_cursor: Option<String>,
     pub has_more: bool,
 }

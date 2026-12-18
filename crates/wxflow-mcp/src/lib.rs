@@ -101,6 +101,11 @@ struct ContactIdArgs { contact_id: String }
 #[derive(Debug, schemars::JsonSchema, serde::Deserialize)]
 struct ConversationIdArgs { conversation_id: String }
 
+#[derive(Debug, schemars::JsonSchema, serde::Deserialize)]
+struct FactIdArgs { fact_id: String }
+#[derive(Debug, schemars::JsonSchema, serde::Deserialize)]
+struct UpdateCustomerEventArgs { event_id: String, status: String }
+
 #[tool_router(server_handler)]
 impl WxflowMcp {
     #[tool(description = "Return the local wxflow service status. No conversation content is returned.")]
@@ -360,6 +365,27 @@ impl WxflowMcp {
             "followupTasks":tasks.into_iter().map(|(id,title,rationale,due,status)|serde_json::json!({"id":id,"title":title,"rationale":rationale,"dueAt":due,"status":status})).collect::<Vec<_>>(),
             "conversations":conversations.into_iter().map(|(id,kind,title,last)|serde_json::json!({"id":id,"conversationType":kind,"title":title,"lastMessageAt":last})).collect::<Vec<_>>()
         })).map_err(json_error)
+    }
+
+
+    #[tool(description = "List the full audit history for one customer fact, including prior/current values, review state, lifecycle state, action, note and change time.")]
+    async fn list_customer_fact_history(&self, Parameters(args): Parameters<FactIdArgs>) -> Result<String, rmcp::ErrorData> {
+        let rows=sqlx::query_as::<_,(String,String,Option<String>,Option<String>,Option<String>,Option<String>,Option<String>,Option<String>,Option<String>,String)>(
+            "SELECT id,action,previous_fact_value,new_fact_value,previous_review_state,new_review_state,previous_lifecycle_state,new_lifecycle_state,note,changed_at FROM customer_fact_history WHERE fact_id=? ORDER BY changed_at"
+        ).bind(&args.fact_id).fetch_all(&self.pool).await.map_err(db_error)?;
+        let items:Vec<serde_json::Value>=rows.into_iter().map(|(id,action,old_value,new_value,old_review,new_review,old_lifecycle,new_lifecycle,note,changed_at)|serde_json::json!({
+            "id":id,"action":action,"previousFactValue":old_value,"newFactValue":new_value,
+            "previousReviewState":old_review,"newReviewState":new_review,
+            "previousLifecycleState":old_lifecycle,"newLifecycleState":new_lifecycle,"note":note,"changedAt":changed_at
+        })).collect();
+        serde_json::to_string(&items).map_err(json_error)
+    }
+
+    #[tool(description = "Change a customer event status to open, resolved or cancelled. The event and its evidence remain stored.")]
+    async fn update_customer_event(&self, Parameters(args): Parameters<UpdateCustomerEventArgs>) -> Result<String, rmcp::ErrorData> {
+        CustomerStore::new(self.pool.clone()).update_event_status(&args.event_id,&args.status).await
+            .map_err(|e|rmcp::ErrorData::invalid_params(e.to_string(),None))?;
+        Ok(serde_json::json!({"eventId":args.event_id,"status":args.status,"updated":true}).to_string())
     }
 
 }

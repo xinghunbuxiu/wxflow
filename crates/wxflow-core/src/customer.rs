@@ -125,7 +125,7 @@ impl CustomerStore {
               previous_lifecycle_state,new_lifecycle_state,note)
              VALUES (?,?, 'superseded', ?, ?, ?, ?, ?, 'superseded', ?)"
         ).bind(Uuid::new_v4().to_string()).bind(old_fact_id).bind(old_value).bind(new_value)
-            .bind(old_review).bind(old_review).bind(old_lifecycle).bind(note)
+            .bind(&old_review).bind(old_review).bind(old_lifecycle).bind(note)
             .execute(&mut *tx).await?;
         tx.commit().await?;
         Ok(())
@@ -161,6 +161,14 @@ impl CustomerStore {
         }
         tx.commit().await?;
         Ok(id)
+    }
+
+    pub async fn update_event_status(&self, event_id: &str, status: &str) -> CustomerResult<()> {
+        if !matches!(status, "open" | "resolved" | "cancelled") { return Err(invalid("invalid customer event status")); }
+        let result=sqlx::query("UPDATE customer_event SET status=?,updated_at=CURRENT_TIMESTAMP WHERE id=?")
+            .bind(status).bind(event_id).execute(&self.pool).await?;
+        if result.rows_affected()==0 { return Err(invalid("customer event was not found")); }
+        Ok(())
     }
 
     pub async fn create_followup_task(
@@ -291,12 +299,13 @@ mod tests {
     async fn events_tasks_and_versioned_summaries_are_persisted() {
         let (db, store, path) = fixture().await;
         let event = store.create_event("c1","quotation_requested","Customer requested a quotation","2026-12-18T10:00:00+08:00",&["m1".into()]).await.unwrap();
+        store.update_event_status(&event,"resolved").await.unwrap();
         let task = store.create_followup_task("c1",Some("v1"),Some(&event),"Prepare quote","Customer requested a quote","Prepare and review the quote",None).await.unwrap();
         store.update_followup_task(&task,"planned",Some("2026-12-19T10:00:00+08:00")).await.unwrap();
         let summary = store.save_conversation_summary("v1","Customer asked for a quotation",None,None,Some("local-ai"),Some("configured-model")).await.unwrap();
-        let counts: (i64,i64,i64) = sqlx::query_as("SELECT (SELECT COUNT(*) FROM customer_event),(SELECT COUNT(*) FROM followup_task WHERE status='planned'),(SELECT COUNT(*) FROM conversation_summary WHERE id=?)")
-            .bind(&summary).fetch_one(&db.pool()).await.unwrap();
-        assert_eq!(counts,(1,1,1));
+        let counts: (i64,i64,i64,String) = sqlx::query_as("SELECT (SELECT COUNT(*) FROM customer_event),(SELECT COUNT(*) FROM followup_task WHERE status='planned'),(SELECT COUNT(*) FROM conversation_summary WHERE id=?),(SELECT status FROM customer_event WHERE id=?)")
+            .bind(&summary).bind(&event).fetch_one(&db.pool()).await.unwrap();
+        assert_eq!(counts,(1,1,1,"resolved".into()));
         drop(store); drop(db); let _ = fs::remove_file(path);
     }
 }
