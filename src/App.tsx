@@ -835,7 +835,7 @@ export default function App() {
         {engagementPreview && <div className="schema-report engagement-preview">
           <strong>方案预览：{engagementPreview.title}</strong>
           <small>整批 {engagementPreview.recipientCount.toLocaleString()} 位客户；当前筛选 {engagementPreview.totalMatching.toLocaleString()} 位。</small>
-          <small>全量汇总：待确认 {engagementPreview.summary.awaitingApproval} · 待发送 {engagementPreview.summary.queued} · 已确认发送 {engagementPreview.summary.sent} · 已预约 {engagementPreview.summary.scheduled} · 有证据 {engagementPreview.summary.withEvidence}</small>
+          <small>当前筛选汇总：待确认 {engagementPreview.summary.awaitingApproval} · 待发送 {engagementPreview.summary.queued} · 已确认发送 {engagementPreview.summary.sent} · 已预约 {engagementPreview.summary.scheduled} · 有证据 {engagementPreview.summary.withEvidence}</small>
           <small>{engagementPreview.approvalScope}</small>
           <div className="engagement-actions">
             <input aria-label="按客户名称或备注筛选" placeholder="筛选客户名称 / 备注" value={engagementRecipientQuery} onChange={(event) => setEngagementRecipientQuery(event.target.value)} />
