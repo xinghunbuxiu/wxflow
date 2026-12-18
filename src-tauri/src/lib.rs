@@ -61,6 +61,7 @@ pub fn run() {
             commands::import_bundle,
             commands::list_accounts,
             commands::list_local_conversations,
+            commands::get_engagement_delivery_readiness,
             commands::list_engagement_notifications,
             commands::mark_engagement_notification_read,
             commands::list_pending_engagement_plans,
