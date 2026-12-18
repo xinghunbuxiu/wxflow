@@ -459,6 +459,16 @@ export default function App() {
     finally { setEngagementBusy(false); }
   };
 
+  const copyWeChatAccessibilityTree = async () => {
+    if (!wechatAccessibilityTree) return;
+    try {
+      await navigator.clipboard.writeText(wechatAccessibilityTree);
+      setEngagementError(null);
+    } catch (reason) {
+      setEngagementError("复制失败，请手动选择下方诊断内容复制。");
+    }
+  };
+
   const inspectWeChatAccessibilityTree = async () => {
     setEngagementBusy(true); setEngagementError(null);
     try {
@@ -870,7 +880,10 @@ export default function App() {
           <small>{wechatAutomationReadiness.reason}</small>
           <small>界面探测就绪不等于发送就绪；只有通过收件人核验和真实回执验证后才会开放发送。</small>
           <button type="button" disabled={engagementBusy || !wechatAutomationReadiness.readyForUiInspection} onClick={() => void inspectWeChatAccessibilityTree()}>只读检查微信控件树</button>
-          {wechatAccessibilityTree && <pre className="engagement-accessibility-tree">{wechatAccessibilityTree}</pre>}
+          {wechatAccessibilityTree && <>
+            <button type="button" disabled={engagementBusy} onClick={() => void copyWeChatAccessibilityTree()}>复制诊断结果（分享前请检查）</button>
+            <pre className="engagement-accessibility-tree">{wechatAccessibilityTree}</pre>
+          </>}
         </div>}
         {engagementReadiness && <div className="schema-report">
           <strong>微信发送通道：{engagementReadiness.automaticSendReady ? "已登记安全能力" : "尚未接通"}</strong>
