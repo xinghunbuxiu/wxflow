@@ -107,3 +107,10 @@ The workflow is plan-based, not one-confirmation-per-message:
 MCP tools added: create_engagement_plan, get_engagement_plan_preview, list_engagement_plans, list_engagement_notifications and mark_engagement_notification_read. Batch approval is deliberately exposed only through the desktop UI, not to the AI-facing MCP client, so an AI cannot approve its own sending plan. The complete preview is available through MCP before approval; the desktop approval panel shows a 20-recipient sample plus the total batch scope. Recipient identity, draft text, schedule and evidence are immutable after plan creation. The desktop app polls for new alerts and can raise native OS notifications after notification permission is granted; unread alerts remain in the local inbox.
 
 Important boundary: these changes add durable plans, batch approval, in-app notifications and an outbound queue model. They do not claim that a WeChat provider can send messages yet. Delivery remains disabled until a separately validated, platform-compatible adapter can send through the user's logged-in client and return a verifiable provider receipt. An approved queue must never be reported as sent.
+
+
+## Outbound transport and delivery guarantees
+
+The core now defines an explicit `OutboundMessageTransport` contract and registry. A transport is eligible for automatic sending only when it declares current-platform support, verifies the active account and exact recipient immediately before submission, supports idempotency, and returns a provider-verifiable receipt. The registry has no default transport; an unregistered or incomplete adapter fails closed.
+
+The delivery schema now has recoverable worker lease fields and an append-only `engagement_delivery_event` audit log. Delivery events distinguish a verified receipt from a definite failure and an unknown outcome. Unknown outcomes require reconciliation and must not be blindly retried. These are execution foundations only: no WeChat platform transport is registered yet, so approved queue items are not sent.
