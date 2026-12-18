@@ -640,7 +640,7 @@ impl WxflowMcp {
     }
     #[tool(description = "Build a bounded, evidence-first analysis input for one customer's direct conversation. Returns recent messages in chronological order, pinned source observations, current facts and open insight candidates, plus a strict output contract. It does not generate or persist AI conclusions.")]
     async fn get_customer_analysis_context(&self, Parameters(args): Parameters<CustomerAnalysisContextArgs>) -> Result<String, rmcp::ErrorData> {
-        let contact=sqlx::query_as::<_,(String,String,String,String)>("SELECT id,account_id,source_contact_id,contact_type FROM contact WHERE id=?")
+        let contact=sqlx::query_as::<_,(String,String,String,String,String)>("SELECT id,account_id,source_contact_id,contact_type,display_name FROM contact WHERE id=?")
             .bind(args.contact_id.trim()).fetch_optional(&self.pool).await.map_err(db_error)?
             .ok_or_else(||rmcp::ErrorData::invalid_params("contact_id was not found",None))?;
         ensure_individual_contact_type(&contact.3)?;
@@ -654,14 +654,18 @@ impl WxflowMcp {
                 .ok_or_else(||rmcp::ErrorData::invalid_params("no direct conversation is available for this contact",None))?
         };
         let limit=args.message_limit.unwrap_or(100).clamp(1,200);
-        let messages=sqlx::query_as::<_,(String,String,String,Option<String>,String,Option<String>,Option<String>)>(
-            "SELECT m.id,m.direction,m.message_type,m.content_text,m.source_created_at,m.sender_contact_id,
-                    (SELECT o.id FROM message_observation o WHERE o.message_id=m.id ORDER BY o.observed_at DESC,o.id DESC LIMIT 1)
+        let messages=sqlx::query_as::<_,(String,String,String,Option<String>,String,Option<String>,Option<String>,Option<String>,Option<String>)>(
+            "SELECT m.id,m.direction,m.message_type,m.source_created_at,m.sender_contact_id,
+                    (SELECT o.id FROM message_observation o WHERE o.message_id=m.id ORDER BY o.observed_at DESC,o.id DESC LIMIT 1),
+                    COALESCE((SELECT o.content_text FROM message_observation o WHERE o.message_id=m.id ORDER BY o.observed_at DESC,o.id DESC LIMIT 1),m.content_text),
+                    (SELECT o.observed_at FROM message_observation o WHERE o.message_id=m.id ORDER BY o.observed_at DESC,o.id DESC LIMIT 1),
+                    m.content_text
              FROM message m WHERE m.conversation_id=? ORDER BY m.source_created_at DESC,m.id DESC LIMIT ?"
         ).bind(&conversation_id).bind(limit).fetch_all(&self.pool).await.map_err(db_error)?;
-        let mut message_items:Vec<serde_json::Value>=messages.into_iter().map(|(id,direction,kind,content,created,sender,observation)|serde_json::json!({
-            "messageId":id,"direction":direction,"messageType":kind,"content":content,"sourceCreatedAt":created,
-            "senderContactId":sender,"messageObservationId":observation
+        let mut message_items:Vec<serde_json::Value>=messages.into_iter().map(|(id,direction,kind,created,sender,observation,observed_content,observation_at,current_content)|serde_json::json!({
+            "messageId":id,"direction":direction,"messageType":kind,"content":observed_content,
+            "currentNormalizedContent":current_content,"sourceCreatedAt":created,
+            "senderContactId":sender,"messageObservationId":observation,"observationObservedAt":observation_at
         })).collect();
         message_items.reverse();
         let facts=sqlx::query_as::<_,(String,String,String,f64,String,String)>(
@@ -677,7 +681,7 @@ impl WxflowMcp {
             "candidateId":id,"candidateType":kind,"description":description,"confidence":confidence,"reviewStatus":status
         })).collect();
         let result=serde_json::json!({
-            "scope":{"contactId":contact.0,"accountId":contact.1,"conversationId":conversation_id},
+            "scope":{"contactId":contact.0,"contactDisplayName":contact.4,"accountId":contact.1,"conversationId":conversation_id},
             "messageCount":message_items.len(),"messages":message_items,
             "existingCustomerFacts":fact_items,"openInsightCandidates":candidate_items,
             "analysisContract":{
