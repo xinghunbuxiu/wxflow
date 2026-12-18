@@ -79,16 +79,28 @@ pub fn link_resource_messages(
     }
 
     resources.iter().map(|resource| {
-        let server_id = resource.message_svr_id.as_deref().and_then(|value| value.parse::<i64>().ok());
-        let local_id = resource.message_local_id.as_deref().and_then(|value| value.parse::<i64>().ok());
+        let raw_server_id = resource.message_svr_id.as_deref().filter(|value| !value.is_empty());
+        let server_id = raw_server_id.and_then(|value| value.parse::<i64>().ok());
+        let raw_local_id = resource.message_local_id.as_deref().filter(|value| !value.is_empty());
+        let local_id = raw_local_id.and_then(|value| value.parse::<i64>().ok());
 
-        let candidates: Vec<&NativeWeChatMessage> = if let Some(server_id) = server_id {
-            by_server.get(&server_id).into_iter().flatten()
-                .copied()
-                .filter(|message| local_id.map(|id| message.local_id == Some(id)).unwrap_or(true))
-                .collect()
-        } else if let Some(local_id) = local_id {
-            by_local.get(&local_id).cloned().unwrap_or_default()
+        let candidates: Vec<&NativeWeChatMessage> = if raw_server_id.is_some() {
+            // A present but malformed server ID is not permission to fall back
+            // to a weaker local identifier.
+            match server_id {
+                Some(server_id) => by_server.get(&server_id).into_iter().flatten()
+                    .copied()
+                    .filter(|message| {
+                        raw_local_id.is_none() || local_id.map(|id| message.local_id == Some(id)).unwrap_or(false)
+                    })
+                    .collect(),
+                None => Vec::new(),
+            }
+        } else if raw_local_id.is_some() {
+            match local_id {
+                Some(local_id) => by_local.get(&local_id).cloned().unwrap_or_default(),
+                None => Vec::new(),
+            }
         } else {
             Vec::new()
         };
@@ -179,6 +191,14 @@ mod tests {
         assert_eq!(ambiguous[0].status, ResourceMessageLinkStatus::Ambiguous);
         assert_eq!(ambiguous[0].candidate_count, 2);
         assert!(ambiguous[0].message.is_none());
+    }
+
+    #[test]
+    fn malformed_present_server_id_does_not_fall_back_to_local_id() {
+        let resources = vec![resource("r1", Some("12"), Some("not-a-number"))];
+        let messages = vec![message("Msg_a", 12, 9001)];
+        let links = link_resource_messages(&resources, &messages);
+        assert_eq!(links[0].status, ResourceMessageLinkStatus::Unmatched);
     }
 
     #[test]
