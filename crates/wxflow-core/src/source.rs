@@ -86,7 +86,7 @@ pub struct SourceCapabilities {
 
 #[async_trait::async_trait]
 pub trait SourceAdapter: Send + Sync {
-    fn source_type(&self) -> &'static str;
+    fn source_type(&self) -> &str;
 
     fn capabilities(&self) -> SourceCapabilities;
 
