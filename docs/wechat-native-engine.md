@@ -49,6 +49,41 @@ The desktop UI exposes structural inspection and an explicit first-20-message pr
 7. Add Windows x64 and macOS Intel key-acquisition providers against the same core interfaces.
 
 
+### Native message import into the customer store
+
+The desktop command `import_native_wechat_messages` is now wired to the
+native read-only shard reader. It opens each selected message database with
+its own temporary key candidate, then imports extracted rows into the same
+normalized SQLite tables used by MCP and customer-memory operations.
+
+- Source account identity is `(wechat-native, account-directory-id)`; the
+  local account ID is resolved through the normal SyncStore identity mapping.
+- Verified username dictionary entries provide contact and conversation
+  identities. Unresolved conversation table hashes remain opaque IDs and are
+  never guessed from display names.
+- Direct conversations and `@chatroom` group conversations are distinguished
+  by the verified conversation username suffix. Sender direction is marked
+  outgoing only when the sender matches the source account ID, incoming only
+  when it matches the verified direct-chat peer, and unknown otherwise.
+- Message IDs prefer the server/local composite identity; local-only IDs retain
+  their message table scope. Rows without stable IDs or source timestamps are
+  skipped and counted.
+- Repeated source IDs across selected shards are replayed in separate bounded
+  pages so changed provider representations can create immutable
+  `message_observation` records rather than being silently discarded.
+- Raw native table identity, IDs, sender mapping, payload kind, decode status,
+  compression metadata and bounded XML metadata are retained as message
+  metadata. Unsupported payloads remain explicit; this importer does not
+  invent plaintext or media associations.
+- Import is explicit and repeatable. It is not yet an incremental live provider;
+  it does not claim complete contact snapshots, deletion events, or automatic
+  key acquisition. Message direction remains unknown whenever identity cannot
+  establish it safely.
+
+The account inventory UI exposes the import action and reports skipped rows,
+duplicate replays and per-shard failures. Original WeChat databases remain
+read-only and are opened through private WAL-aware snapshots.
+
 ### Cross-database message/resource association
 
 `wxflow_core::wechat_message_link` performs exact association between `MessageResourceInfo` rows and message rows read from message shards. It prefers the server message ID and, when both IDs exist, requires the server and local IDs to identify the same row. A local-ID-only fallback is accepted only when unique across every supplied shard. Duplicate candidates are returned as ambiguous; conflicting IDs are unmatched. The linker never uses timestamps, conversation names, filenames, or array order to guess a message.
