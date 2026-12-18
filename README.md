@@ -51,7 +51,7 @@ The first milestone is a single-user, local installation. It does not require re
 - Diagnostics: tracing
 - MCP: local transport, with loopback-only Streamable HTTP as the initial desktop-service direction
 
-Required desktop platforms are Windows 10/11 x64 and macOS Intel x86_64. Apple Silicon-only builds are not a substitute for Intel Mac support. CI runs native Windows x64 and Intel macOS builds, including the Tauri desktop bundle. Each WeChat source adapter must independently pass both platforms or clearly report that it is unavailable on a platform.
+Architecture targets are Windows 10/11 x64, macOS Intel x86_64, and macOS Apple Silicon. Initial hands-on development and acceptance focus on macOS Apple Silicon; Windows x64 and macOS Intel remain design-time compatibility targets until their validation phase.
 
 ## Design principles
 
@@ -74,14 +74,14 @@ The repository now contains:
 - a local MCP Streamable HTTP service with a per-install bearer token;
 - Multi-account SQLite isolation: provider account identity, independent sync state/errors, and account-scoped contacts, conversations, messages, and checkpoints;
 - a platform-neutral JSON Bundle v1 import path, sync coordinator, and desktop import panel;
-- a read-only WeFlow CLI HTTP adapter for macOS Apple Silicon/Intel and Windows x64, including opaque incremental message cursors;
+- a wxflow-owned, read-only WeChat data discovery engine that inventories local account directories and database files without modifying WeChat;
 - customer memory core for evidence-bound facts, audited corrections/supersession, dated events, versioned summaries, and follow-up task lifecycle;
 - MCP tools for customer context, fact review/history, event tracking, summaries, and follow-up task management;
 - read-only MCP tools for local accounts, contacts, conversations, messages, and message search, with explicit account identity and optional account filtering;
 - startup/shutdown wiring and a basic runtime status screen;
 - native CI matrix for Windows x64, macOS Intel x86_64, and Ubuntu validation, including desktop bundle builds.
 
-The concrete WeChat/WeFlow source adapter is not connected yet. The WeFlow CLI HTTP adapter is implemented for read-only account/contact/session/message/search access. wxflow does not bundle or start WeFlow CLI yet; start its local API separately and connect it from the desktop provider panel. A native wxflow-owned WeChat reader and Windows wxauto runtime remain future work. Native CI and hands-on runtime validation on both required desktop platforms are release gates.
+The native wxflow-owned WeChat reader is under active development. The first engine stage discovers local accounts and inventories database files; encrypted database key acquisition, read-only SQLCipher access, schema inspection and message decoding are not yet complete. wxflow does not require WeFlow CLI or any third-party bridge at runtime. The initial development/test target is macOS Apple Silicon; Windows x64 and macOS Intel remain architecture-compatibility targets until their acceptance phase.
 
 ## Development
 
