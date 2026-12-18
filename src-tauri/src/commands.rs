@@ -371,7 +371,9 @@ pub async fn persist_wechat_message_resources(
     };
 
     let resource_status = |resource_message_id: &str| {
-        links.iter().find(|link| link.resource_message_id == resource_message_id)
+        let mut matching = links.iter().filter(|link| link.resource_message_id == resource_message_id);
+        let first = matching.next()?;
+        if matching.next().is_some() { None } else { Some(first) }
     };
     let mut attachments = Vec::<wxflow_core::sync::NativeMessageResourceAttachment>::new();
 
