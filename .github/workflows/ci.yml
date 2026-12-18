@@ -1,20 +1,27 @@
 name: CI
-
 on:
   push:
     branches: [main]
   pull_request:
     branches: [main]
-
 jobs:
   build:
-    # Ubuntu hosted runners are less constrained and sufficient for compile/build
-    # validation. Native macOS packaging remains a separate release check.
-    runs-on: ubuntu-latest
+    name: Build (${{ matrix.platform }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: ubuntu-x64
+            os: ubuntu-latest
+          - platform: windows-x64
+            os: windows-latest
+          - platform: macos-intel
+            os: macos-15-intel
+    runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
-
-      - name: Install Tauri system dependencies
+      - name: Install Tauri system dependencies (Linux)
+        if: runner.os == 'Linux'
         run: |
           sudo apt-get update
           sudo apt-get install -y \
@@ -27,23 +34,27 @@ jobs:
             libwebkit2gtk-4.1-dev \
             libxdo-dev \
             wget
-
       - name: Install Rust
         uses: dtolnay/rust-toolchain@stable
-
+      - name: Verify target architecture
+        shell: bash
+        run: |
+          rustc -vV
+          if [[ "${{ matrix.platform }}" == "macos-intel" ]]; then
+            test "$(rustc -vV | sed -n 's/^host: //p')" = "x86_64-apple-darwin"
+          fi
+          if [[ "${{ matrix.platform }}" == "windows-x64" ]]; then
+            test "$(rustc -vV | sed -n 's/^host: //p')" = "x86_64-pc-windows-msvc"
+          fi
       - name: Rust cache
         uses: Swatinem/rust-cache@v2
-
       - name: Check Rust workspace
-        run: cargo check --workspace
-
+        run: cargo check --workspace --all-targets
       - name: Set up Node
         uses: actions/setup-node@v4
         with:
           node-version: 22
-
       - name: Install frontend dependencies
         run: npm install
-
       - name: Build frontend
         run: npm run build
