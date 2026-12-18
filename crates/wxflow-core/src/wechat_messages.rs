@@ -1,0 +1,263 @@
+//! Read-only message extraction from WeChat 4.x message shards.
+//!
+//! The reader uses table/column signatures, preserves unknown message types,
+//! and bounds decompression. It does not mutate the source database.
+
+use std::{
+    collections::HashMap,
+    io::{Cursor, Read},
+};
+
+use rusqlite::{types::ValueRef, Connection};
+use serde::Serialize;
+
+use crate::wechat_db::TableSchema;
+
+const MAX_MESSAGE_CONTENT_BYTES: usize = 16 * 1024 * 1024;
+const ZSTD_MAGIC: &[u8; 4] = &[0x28, 0xb5, 0x2f, 0xfd];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MessageContentStatus {
+    PlainText,
+    ZstdDecoded,
+    Missing,
+    InvalidUtf8,
+    UnsupportedCompression,
+    DecompressionFailed,
+    ContentTooLarge,
+    BinaryContent,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NativeWeChatMessage {
+    pub table_name: String,
+    /// The Msg_<hash> suffix is retained as an opaque conversation reference.
+    /// It is not converted to a username unless a verified mapping is found.
+    pub conversation_ref: String,
+    pub local_id: Option<i64>,
+    pub server_id: Option<i64>,
+    pub local_type: Option<i64>,
+    pub sort_seq: Option<i64>,
+    pub create_time: Option<i64>,
+    pub real_sender_id: Option<i64>,
+    pub sender_username: Option<String>,
+    pub content: Option<String>,
+    pub content_status: MessageContentStatus,
+    pub compression_type: Option<i64>,
+}
+
+fn column_index(columns: &[String], aliases: &[&str]) -> Option<usize> {
+    columns.iter().position(|column| aliases.iter().any(|alias| column.eq_ignore_ascii_case(alias)))
+}
+
+fn read_i64(row: &rusqlite::Row<'_>, index: Option<usize>) -> Option<i64> {
+    index.and_then(|index| row.get::<_, Option<i64>>(index).ok().flatten())
+}
+
+fn read_content(
+    row: &rusqlite::Row<'_>,
+    content_index: Option<usize>,
+    compression_type: Option<i64>,
+) -> (Option<String>, MessageContentStatus) {
+    let Some(index) = content_index else {
+        return (None, MessageContentStatus::Missing);
+    };
+    let Ok(value) = row.get_ref(index) else {
+        return (None, MessageContentStatus::Missing);
+    };
+
+    let bytes = match value {
+        ValueRef::Null => return (None, MessageContentStatus::Missing),
+        ValueRef::Text(text) => text,
+        ValueRef::Blob(blob) => blob,
+        ValueRef::Integer(_) | ValueRef::Real(_) => {
+            return (None, MessageContentStatus::BinaryContent);
+        }
+    };
+
+    let compressed = compression_type == Some(4) || bytes.starts_with(ZSTD_MAGIC);
+    if compressed {
+        if compression_type.is_some_and(|kind| kind != 4) {
+            return (None, MessageContentStatus::UnsupportedCompression);
+        }
+        let decoder = match zstd::stream::read::Decoder::new(Cursor::new(bytes)) {
+            Ok(decoder) => decoder,
+            Err(_) => return (None, MessageContentStatus::DecompressionFailed),
+        };
+        let mut bounded = decoder.take((MAX_MESSAGE_CONTENT_BYTES + 1) as u64);
+        let mut decoded = Vec::new();
+        if bounded.read_to_end(&mut decoded).is_err() {
+            return (None, MessageContentStatus::DecompressionFailed);
+        }
+        if decoded.len() > MAX_MESSAGE_CONTENT_BYTES {
+            return (None, MessageContentStatus::ContentTooLarge);
+        }
+        return match String::from_utf8(decoded) {
+            Ok(text) => (Some(text), MessageContentStatus::ZstdDecoded),
+            Err(_) => (None, MessageContentStatus::InvalidUtf8),
+        };
+    }
+
+    if compression_type.is_some_and(|kind| kind != 0) {
+        return (None, MessageContentStatus::UnsupportedCompression);
+    }
+    match std::str::from_utf8(bytes) {
+        Ok(text) => (Some(text.to_owned()), MessageContentStatus::PlainText),
+        Err(_) => (None, MessageContentStatus::InvalidUtf8),
+    }
+}
+
+fn sender_map(connection: &Connection) -> HashMap<i64, String> {
+    let mut map = HashMap::new();
+    let Ok(mut statement) = connection.prepare(
+        "SELECT rowid, user_name FROM Name2Id WHERE user_name IS NOT NULL"
+    ) else {
+        return map;
+    };
+    let Ok(rows) = statement.query_map([], |row| {
+        Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?))
+    }) else {
+        return map;
+    };
+    for (id, username) in rows.flatten() {
+        map.insert(id, username);
+    }
+    map
+}
+
+fn is_message_table(schema: &TableSchema) -> bool {
+    let name = schema.name.to_ascii_lowercase();
+    if !name.starts_with("msg_") {
+        return false;
+    }
+    let columns: Vec<String> = schema.columns.iter()
+        .map(|column| column.name.to_ascii_lowercase())
+        .collect();
+    ["local_id", "create_time", "message_content", "local_type"]
+        .iter()
+        .all(|required| columns.iter().any(|column| column == required))
+}
+
+fn quote_identifier(identifier: &str) -> String {
+    format!("\"{}\"", identifier.replace('"', "\"\""))
+}
+
+/// Read at most one bounded page from every recognized Msg_* table.
+/// A zero limit is rejected to avoid accidental unbounded memory usage.
+pub fn read_message_rows(
+    connection: &Connection,
+    schemas: &[TableSchema],
+    per_table_limit: usize,
+) -> Result<Vec<NativeWeChatMessage>, String> {
+    if per_table_limit == 0 || per_table_limit > 100_000 {
+        return Err("每张消息表的读取上限必须在 1 到 100000 之间".to_owned());
+    }
+
+    let senders = sender_map(connection);
+    let mut messages = Vec::new();
+
+    for schema in schemas.iter().filter(|schema| is_message_table(schema)) {
+        let columns: Vec<String> = schema.columns.iter()
+            .map(|column| column.name.clone())
+            .collect();
+        let local_id = column_index(&columns, &["local_id"]);
+        let server_id = column_index(&columns, &["server_id"]);
+        let local_type = column_index(&columns, &["local_type"]);
+        let sort_seq = column_index(&columns, &["sort_seq"]);
+        let create_time = column_index(&columns, &["create_time"]);
+        let real_sender_id = column_index(&columns, &["real_sender_id"]);
+        let content = column_index(&columns, &["message_content"]);
+        let compression = column_index(&columns, &["WCDB_CT_message_content"]);
+
+        let order_column = if sort_seq.is_some() { "sort_seq" } else { "create_time" };
+        let tie_breaker = local_id.map(|index| columns[index].as_str()).unwrap_or("rowid");
+        let sql = format!(
+            "SELECT * FROM {} ORDER BY {} ASC, {} ASC LIMIT ?1",
+            quote_identifier(&schema.name),
+            quote_identifier(order_column),
+            quote_identifier(tie_breaker),
+        );
+        let mut statement = connection.prepare(&sql)
+            .map_err(|error| format!("准备消息表 {} 失败: {error}", schema.name))?;
+        let table_name = schema.name.clone();
+        let rows = statement.query_map([per_table_limit as i64], |row| {
+            let sender_id = read_i64(row, real_sender_id);
+            let compression_type = read_i64(row, compression);
+            let (content, content_status) = read_content(row, content, compression_type);
+            Ok(NativeWeChatMessage {
+                conversation_ref: table_name.strip_prefix("Msg_")
+                    .or_else(|| table_name.strip_prefix("msg_"))
+                    .unwrap_or(&table_name).to_owned(),
+                table_name: table_name.clone(),
+                local_id: read_i64(row, local_id),
+                server_id: read_i64(row, server_id),
+                local_type: read_i64(row, local_type),
+                sort_seq: read_i64(row, sort_seq),
+                create_time: read_i64(row, create_time),
+                real_sender_id: sender_id,
+                sender_username: sender_id.and_then(|id| senders.get(&id).cloned()),
+                content,
+                content_status,
+                compression_type,
+            })
+        }).map_err(|error| format!("查询消息表 {} 失败: {error}", schema.name))?;
+
+        for row in rows {
+            messages.push(row.map_err(|error| format!("读取消息表 {} 失败: {error}", schema.name))?);
+        }
+    }
+
+    messages.sort_by(|left, right| {
+        left.create_time.cmp(&right.create_time)
+            .then_with(|| left.local_id.cmp(&right.local_id))
+            .then_with(|| left.table_name.cmp(&right.table_name))
+    });
+    Ok(messages)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rusqlite::Connection;
+
+    #[test]
+    fn reads_plain_and_zstd_messages_and_resolves_sender_in_same_database() {
+        let connection = Connection::open_in_memory().unwrap();
+        connection.execute_batch(
+            "CREATE TABLE Name2Id(rowid INTEGER PRIMARY KEY, user_name TEXT);
+             INSERT INTO Name2Id(rowid, user_name) VALUES (7, 'wxid_sender');
+             CREATE TABLE Msg_a1(
+               local_id INTEGER PRIMARY KEY, server_id INTEGER, local_type INTEGER,
+               sort_seq INTEGER, real_sender_id INTEGER, create_time INTEGER,
+               message_content BLOB, WCDB_CT_message_content INTEGER
+             );"
+        ).unwrap();
+
+        let compressed = zstd::encode_all(Cursor::new("compressed hello".as_bytes()), 1).unwrap();
+        connection.execute(
+            "INSERT INTO Msg_a1(local_id, server_id, local_type, sort_seq, real_sender_id, create_time, message_content, WCDB_CT_message_content) VALUES (2, 20, 1, 200, 7, 200, ?1, 4)",
+            [&compressed],
+        ).unwrap();
+        connection.execute(
+            "INSERT INTO Msg_a1(local_id, server_id, local_type, sort_seq, real_sender_id, create_time, message_content, WCDB_CT_message_content) VALUES (1, 10, 1, 100, 7, 100, 'plain hello', 0)",
+            [],
+        ).unwrap();
+
+        let schemas = crate::wechat_db::inspect_schema(&connection).unwrap();
+        let messages = read_message_rows(&connection, &schemas, 20).unwrap();
+        assert_eq!(messages.len(), 2);
+        assert_eq!(messages[0].content.as_deref(), Some("plain hello"));
+        assert_eq!(messages[0].sender_username.as_deref(), Some("wxid_sender"));
+        assert_eq!(messages[1].content.as_deref(), Some("compressed hello"));
+        assert_eq!(messages[1].content_status, MessageContentStatus::ZstdDecoded);
+    }
+
+    #[test]
+    fn rejects_unbounded_or_zero_page_sizes() {
+        let connection = Connection::open_in_memory().unwrap();
+        assert!(read_message_rows(&connection, &[], 0).is_err());
+        assert!(read_message_rows(&connection, &[], 100_001).is_err());
+    }
+}
