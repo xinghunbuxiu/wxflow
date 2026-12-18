@@ -416,6 +416,33 @@ mod tests {
     }
 
     #[test]
+    fn resolves_group_chat_table_and_extracts_verified_sender_prefix() {
+        let connection = Connection::open_in_memory().unwrap();
+        let group = "123456@chatroom";
+        let digest = Md5::digest(group.as_bytes());
+        let hash = digest.iter().map(|byte| format!("{byte:02x}")).collect::<String>();
+        let table = format!("Msg_{hash}");
+        connection.execute_batch(&format!(
+            "CREATE TABLE ChatName2Id(rowid INTEGER PRIMARY KEY, user_name TEXT);
+             INSERT INTO ChatName2Id(rowid,user_name) VALUES(9,'{group}');
+             CREATE TABLE {table}(
+               local_id INTEGER PRIMARY KEY, create_time INTEGER, local_type INTEGER,
+               real_sender_id INTEGER, message_content TEXT, WCDB_CT_message_content INTEGER
+             );"
+        )).unwrap();
+        connection.execute(
+            &format!("INSERT INTO {table} VALUES(1,100,1,777,'wxid_alice:\\nhello group',0)"),
+            [],
+        ).unwrap();
+        let schemas = crate::wechat_db::inspect_schema(&connection).unwrap();
+        let messages = read_message_rows(&connection, &schemas, 20).unwrap();
+        assert_eq!(messages.len(),1);
+        assert_eq!(messages[0].conversation_username.as_deref(),Some(group));
+        assert_eq!(messages[0].sender_username.as_deref(),Some("wxid_alice"));
+        assert_eq!(messages[0].content.as_deref(),Some("hello group"));
+    }
+
+    #[test]
     fn enforces_the_shared_content_budget_before_copying_plain_text() {
         let connection = Connection::open_in_memory().unwrap();
         connection.execute_batch("CREATE TABLE Msg_budget(local_id INTEGER, create_time INTEGER, message_content TEXT, local_type INTEGER);").unwrap();
