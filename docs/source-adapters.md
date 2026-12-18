@@ -45,8 +45,9 @@ reported as unavailable rather than failing at runtime.
 
 ## Synchronization rules
 
-- A local account is identified by (source_type, source_account_id); display
-  names are labels only and must never be used as identity keys.
+- A local account is identified by (source_type, source_instance_id,
+  source_account_id); display names are labels only and must never be used as
+  identity keys.
 - Upsert contacts and conversations by provider identity within the local
   account. The same provider IDs in two different accounts are distinct records.
 - Message uniqueness is scoped to a conversation and provider message ID.

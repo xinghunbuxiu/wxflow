@@ -24,7 +24,7 @@ implemented as disconnect.
 
 ## Instance lifecycle
 
-The runtime manager will expose these explicit states:
+The runtime manager persists and coordinates these explicit states:
 
 - `configured`: instance configuration exists; no connection attempt yet.
 - `starting`: process/transport startup is in progress.
@@ -59,7 +59,11 @@ backoff and remain independently cancellable.
 ## Runtime boundary
 
 - The core owns instance identity, lifecycle state, capability snapshots,
-  health timestamps, and sanitized errors.
+  health timestamps, and sanitized errors. ProviderRuntimeManager currently
+  serializes start/stop operations per instance, calls a registered runtime's
+  start and health-check methods before marking it ready, and attempts cleanup
+  after failed startup. Its current tests use a fake runtime; no OS process
+  supervisor or live provider runtime is shipped yet.
 - A platform provider owns its process and transport. The core does not know
   about wxauto, WeFlow, Windows window handles, macOS Accessibility APIs, or
   provider-private database layouts.
@@ -84,10 +88,11 @@ whether the selected wxauto runtime can enumerate and independently address
 multiple WeChat processes/accounts. If it cannot, expose that limitation
 explicitly rather than simulating multi-instance support.
 
-The Tauri host communicates with each sidecar using a versioned local
-request/response protocol. Sidecar stdout is reserved for protocol messages;
-diagnostics go to stderr. Each request includes a request ID and instance ID.
-The sidecar never receives the MCP bearer token.
+The intended Tauri-to-sidecar contract is specified in
+[Sidecar protocol](sidecar-protocol.md). Sidecar stdout is reserved for
+newline-delimited protocol messages; diagnostics go to stderr. Each request
+includes a request ID and instance ID. The sidecar never receives the MCP
+bearer token. This protocol is a design contract, not an implemented transport.
 
 ### macOS Intel x86_64
 
@@ -112,8 +117,10 @@ Migration `0005_provider_instance.sql` creates the durable `source_instance`
 registry keyed by `(source_type, id)`, and seeds it from existing account
 identities. The desktop can create and list instances and enable/disable their
 configuration. The core store validates lifecycle transitions and prevents
-disabling an active instance. This is configuration/state persistence only:
-there is not yet a process supervisor or a live wxauto/WeFlow provider runtime.
+disabling an active instance. The core also contains a provider runtime
+orchestrator with fake-runtime tests, but Tauri does not yet inject it or expose
+start/stop commands. There is no process supervisor or live wxauto/WeFlow
+provider runtime.
 
 The source adapter registry is keyed by the composite identity
 `(source_type, source_instance_id)`. This permits migration-era
