@@ -89,3 +89,8 @@ The diagnostic uses the public `axuielement` 0.10 API on macOS and `uiautomation
 ## IANA timezone-aware quiet hours
 
 Engagement plans now persist `quiet_hours_timezone`. The MCP plan-creation contract requires a valid IANA timezone whenever quiet-hour start/end values are supplied; a timezone without a quiet-hour window is rejected. The dispatcher evaluates the current local wall-clock time in that timezone, including windows that cross midnight, and defers only while the current time is inside the half-open interval. Existing plans that have quiet-hour values but no timezone remain fail-closed and are deferred until migrated/recreated with an explicit timezone; the dispatcher never assumes the host timezone.
+
+
+## Stable direct-conversation identity
+
+The queue now resolves and carries the provider-side `source_conversation_id` separately from wxflow's local conversation row ID. Before claiming a send, the source conversation ID must exactly match the target contact's stable source ID and the conversation must be direct and belong to the same account. The adapter receives both local and provider identifiers. A successful receipt must echo the exact verified source account, contact and conversation IDs; any mismatch is quarantined as an unknown outcome. Nickname-only targeting is not sufficient.
