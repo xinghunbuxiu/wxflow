@@ -125,7 +125,7 @@ impl CustomerStore {
               previous_lifecycle_state,new_lifecycle_state,note)
              VALUES (?,?, 'superseded', ?, ?, ?, ?, ?, 'superseded', ?)"
         ).bind(Uuid::new_v4().to_string()).bind(old_fact_id).bind(old_value).bind(new_value)
-            .bind(&old_review).bind(old_review).bind(old_lifecycle).bind(note)
+            .bind(old_review.clone()).bind(old_review).bind(old_lifecycle).bind(note)
             .execute(&mut *tx).await?;
         tx.commit().await?;
         Ok(())
