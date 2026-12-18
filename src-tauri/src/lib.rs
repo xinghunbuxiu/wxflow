@@ -60,6 +60,7 @@ pub fn run() {
             commands::list_accounts,
             commands::list_local_conversations,
             commands::read_local_conversation_timeline,
+            commands::open_local_wechat_attachment,
             commands::archive_source_account,
             commands::restore_source_account,
             commands::list_provider_instances,
