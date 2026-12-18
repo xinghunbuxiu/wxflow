@@ -169,6 +169,36 @@ struct CreateFollowupTaskArgs { contact_id: String, related_conversation_id: Opt
 #[derive(Debug, schemars::JsonSchema, serde::Deserialize)]
 struct UpdateFollowupTaskArgs { task_id: String, status: String, due_at: Option<String> }
 #[derive(Debug, schemars::JsonSchema, serde::Deserialize)]
+struct EngagementPlanItemInput {
+    contact_id: String,
+    conversation_id: String,
+    message_text: String,
+    rationale: String,
+    scheduled_at: Option<String>,
+    evidence_message_ids: Vec<String>,
+}
+#[derive(Debug, schemars::JsonSchema, serde::Deserialize)]
+struct CreateEngagementPlanArgs {
+    account_id: String,
+    title: String,
+    objective: String,
+    rationale: String,
+    max_per_day: i64,
+    max_per_hour: i64,
+    quiet_hours_start: Option<String>,
+    quiet_hours_end: Option<String>,
+    items: Vec<EngagementPlanItemInput>,
+}
+#[derive(Debug, schemars::JsonSchema, serde::Deserialize)]
+struct ReviewEngagementPlanArgs { plan_id: String, decision: String, note: Option<String> }
+#[derive(Debug, schemars::JsonSchema, serde::Deserialize)]
+struct ListEngagementPlansArgs { account_id: Option<String>, status: Option<String>, limit: Option<i64> }
+#[derive(Debug, schemars::JsonSchema, serde::Deserialize)]
+struct ListEngagementNotificationsArgs { limit: Option<i64> }
+#[derive(Debug, schemars::JsonSchema, serde::Deserialize)]
+struct MarkEngagementNotificationReadArgs { notification_id: String }
+
+#[derive(Debug, schemars::JsonSchema, serde::Deserialize)]
 struct SaveConversationSummaryArgs { conversation_id: String, summary_text: String, time_range_start: Option<String>, time_range_end: Option<String>, model_provider: Option<String>, model_name: Option<String> }
 #[derive(Debug, schemars::JsonSchema, serde::Deserialize)]
 struct ContactIdArgs { contact_id: String }
@@ -758,6 +788,156 @@ impl WxflowMcp {
             .map_err(|e|rmcp::ErrorData::invalid_params(e.to_string(),None))?;
         Ok(serde_json::json!({"taskId":args.task_id,"status":args.status,"dueAt":args.due_at,"updated":true}).to_string())
     }
+    #[tool(description = "Create a multi-recipient engagement plan with individually addressed message drafts. The exact recipient/draft preview is persisted as pending approval; no message is sent.")]
+    async fn create_engagement_plan(&self, Parameters(args): Parameters<CreateEngagementPlanArgs>) -> Result<String, rmcp::ErrorData> {
+        let account_id=args.account_id.trim();
+        let title=args.title.trim();
+        let objective=args.objective.trim();
+        let rationale=args.rationale.trim();
+        if account_id.is_empty() || title.is_empty() || objective.is_empty() || rationale.is_empty() {
+            return Err(rmcp::ErrorData::invalid_params("account_id, title, objective and rationale are required",None));
+        }
+        if title.chars().count()>160 || objective.chars().count()>1000 || rationale.chars().count()>2000 {
+            return Err(rmcp::ErrorData::invalid_params("plan title/objective/rationale exceeds its length limit",None));
+        }
+        if !(1..=500).contains(&args.max_per_day) || !(1..=100).contains(&args.max_per_hour) || args.max_per_hour>args.max_per_day {
+            return Err(rmcp::ErrorData::invalid_params("rate limits must satisfy 1<=max_per_hour<=max_per_day<=500",None));
+        }
+        if args.items.is_empty() || args.items.len()>5000 {
+            return Err(rmcp::ErrorData::invalid_params("provide 1-5000 recipient drafts",None));
+        }
+        let valid_clock=|v:&str| { let p:Vec<&str>=v.split(':').collect(); p.len()==2 && p[0].parse::<u8>().map(|n|n<24).unwrap_or(false) && p[1].parse::<u8>().map(|n|n<60).unwrap_or(false) };
+        if args.quiet_hours_start.as_deref().map(|v|!valid_clock(v)).unwrap_or(false) || args.quiet_hours_end.as_deref().map(|v|!valid_clock(v)).unwrap_or(false) {
+            return Err(rmcp::ErrorData::invalid_params("quiet hours must use HH:MM local time",None));
+        }
+        if args.quiet_hours_start.is_some()!=args.quiet_hours_end.is_some() {
+            return Err(rmcp::ErrorData::invalid_params("quiet_hours_start and quiet_hours_end must be supplied together",None));
+        }
+        let mut seen_conversations=std::collections::HashSet::new();
+        let mut tx=self.pool.begin().await.map_err(db_error)?;
+        let account_exists:Option<i64>=sqlx::query_scalar("SELECT 1 FROM source_account WHERE id=? AND archived_at IS NULL")
+            .bind(account_id).fetch_optional(&mut *tx).await.map_err(db_error)?;
+        if account_exists.is_none() { return Err(rmcp::ErrorData::invalid_params("account was not found or is archived",None)); }
+        let plan_id:String=sqlx::query_scalar("SELECT lower(hex(randomblob(16)))").fetch_one(&mut *tx).await.map_err(db_error)?;
+        sqlx::query("INSERT INTO engagement_plan (id,account_id,title,objective,rationale,status,action_count,max_per_day,max_per_hour,quiet_hours_start,quiet_hours_end) VALUES (?,?,?,?,?,'pending_approval',?,?,?,?,?)")
+            .bind(&plan_id).bind(account_id).bind(title).bind(objective).bind(rationale)
+            .bind(args.items.len() as i64).bind(args.max_per_day).bind(args.max_per_hour)
+            .bind(args.quiet_hours_start.as_deref()).bind(args.quiet_hours_end.as_deref())
+            .execute(&mut *tx).await.map_err(db_error)?;
+        for item in &args.items {
+            let contact_id=item.contact_id.trim();
+            let conversation_id=item.conversation_id.trim();
+            let message_text=item.message_text.trim();
+            let item_rationale=item.rationale.trim();
+            if contact_id.is_empty() || conversation_id.is_empty() || message_text.is_empty() || item_rationale.is_empty()
+                || message_text.chars().count()>4000 || item_rationale.chars().count()>1000 {
+                return Err(rmcp::ErrorData::invalid_params("each draft requires contact, conversation, message (1-4000 chars) and rationale (1-1000 chars)",None));
+            }
+            if !seen_conversations.insert(conversation_id.to_string()) {
+                return Err(rmcp::ErrorData::invalid_params("a plan may contain only one draft per direct conversation",None));
+            }
+            if item.evidence_message_ids.is_empty() || item.evidence_message_ids.len()>20 {
+                return Err(rmcp::ErrorData::invalid_params("each recipient draft requires 1-20 supporting conversation message IDs",None));
+            }
+            let contact=sqlx::query_as::<_,(String,String,String)>("SELECT account_id,source_contact_id,contact_type FROM contact WHERE id=?")
+                .bind(contact_id).fetch_optional(&mut *tx).await.map_err(db_error)?
+                .ok_or_else(||rmcp::ErrorData::invalid_params("plan contact was not found",None))?;
+            if contact.0!=account_id { return Err(rmcp::ErrorData::invalid_params("all recipients must belong to the selected account",None)); }
+            ensure_individual_contact_type(&contact.2)?;
+            let conversation_ok:Option<i64>=sqlx::query_scalar("SELECT 1 FROM conversation WHERE id=? AND account_id=? AND conversation_type='direct' AND source_conversation_id=?")
+                .bind(conversation_id).bind(account_id).bind(&contact.1).fetch_optional(&mut *tx).await.map_err(db_error)?;
+            if conversation_ok.is_none() { return Err(rmcp::ErrorData::invalid_params("each conversation must be the selected contact's direct conversation in this account",None)); }
+            let mut seen_evidence=std::collections::HashSet::new();
+            let item_id:String=sqlx::query_scalar("SELECT lower(hex(randomblob(16)))").fetch_one(&mut *tx).await.map_err(db_error)?;
+            let idempotency_key:String=sqlx::query_scalar("SELECT lower(hex(randomblob(16)))").fetch_one(&mut *tx).await.map_err(db_error)?;
+            sqlx::query("INSERT INTO engagement_plan_item (id,plan_id,contact_id,conversation_id,message_text,rationale,scheduled_at,status,idempotency_key) VALUES (?,?,?,?,?,?,?,'awaiting_approval',?)")
+                .bind(&item_id).bind(&plan_id).bind(contact_id).bind(conversation_id).bind(message_text)
+                .bind(item_rationale).bind(item.scheduled_at.as_deref()).bind(&idempotency_key)
+                .execute(&mut *tx).await.map_err(db_error)?;
+            for evidence_id in &item.evidence_message_ids {
+                let evidence_id=evidence_id.trim();
+                if evidence_id.is_empty() || !seen_evidence.insert(evidence_id.to_string()) {
+                    return Err(rmcp::ErrorData::invalid_params("evidence message IDs must be non-empty and unique per recipient",None));
+                }
+                let evidence_ok:Option<i64>=sqlx::query_scalar("SELECT 1 FROM message WHERE id=? AND conversation_id=?")
+                    .bind(evidence_id).bind(conversation_id).fetch_optional(&mut *tx).await.map_err(db_error)?;
+                if evidence_ok.is_none() { return Err(rmcp::ErrorData::invalid_params("every evidence message must belong to its recipient conversation",None)); }
+                sqlx::query("INSERT INTO engagement_plan_item_evidence (item_id,message_id) VALUES (?,?)")
+                    .bind(&item_id).bind(evidence_id).execute(&mut *tx).await.map_err(db_error)?;
+            }
+        }
+        sqlx::query("INSERT INTO engagement_plan_history (id,plan_id,action,new_status,note) VALUES (lower(hex(randomblob(16))),?,'created','pending_approval','Full recipient preview created')")
+            .bind(&plan_id).execute(&mut *tx).await.map_err(db_error)?;
+        sqlx::query("INSERT INTO app_notification (id,kind,title,body,resource_type,resource_id) VALUES (lower(hex(randomblob(16))),'engagement_approval','互动策略待确认',?,'engagement_plan',?)")
+            .bind(format!("{}：{} 位客户，{} 条待确认消息。确认前不会发送。",title,args.items.len(),args.items.len()))
+            .bind(&plan_id).execute(&mut *tx).await.map_err(db_error)?;
+        tx.commit().await.map_err(db_error)?;
+        Ok(serde_json::json!({"planId":plan_id,"status":"pending_approval","recipientCount":args.items.len(),"messageCount":args.items.len(),"maxPerDay":args.max_per_day,"maxPerHour":args.max_per_hour,"quietHoursStart":args.quiet_hours_start,"quietHoursEnd":args.quiet_hours_end,"requiresHumanApproval":true,"sent":0}).to_string())
+    }
+
+    #[tool(description = "Approve or reject one complete engagement-plan preview. Approval queues its exact recipient drafts under the saved limits; it does not claim delivery.")]
+    async fn review_engagement_plan(&self, Parameters(args): Parameters<ReviewEngagementPlanArgs>) -> Result<String, rmcp::ErrorData> {
+        if !matches!(args.decision.as_str(),"approve"|"reject") { return Err(rmcp::ErrorData::invalid_params("decision must be approve or reject",None)); }
+        if args.note.as_deref().map(|v|v.chars().count()>1000).unwrap_or(false) { return Err(rmcp::ErrorData::invalid_params("note must be at most 1000 characters",None)); }
+        let mut tx=self.pool.begin().await.map_err(db_error)?;
+        let old:Option<(String,i64)>=sqlx::query_as("SELECT status,action_count FROM engagement_plan WHERE id=?")
+            .bind(args.plan_id.trim()).fetch_optional(&mut *tx).await.map_err(db_error)?;
+        let (old_status,count)=old.ok_or_else(||rmcp::ErrorData::invalid_params("plan_id was not found",None))?;
+        if old_status!="pending_approval" { return Err(rmcp::ErrorData::invalid_params("only a pending plan can be approved or rejected",None)); }
+        let new_status=if args.decision=="approve" {"approved"} else {"rejected"};
+        let new_item_status=if args.decision=="approve" {"queued"} else {"cancelled"};
+        sqlx::query("UPDATE engagement_plan SET status=?,approved_at=CASE WHEN ?='approved' THEN CURRENT_TIMESTAMP ELSE approved_at END,updated_at=CURRENT_TIMESTAMP WHERE id=?")
+            .bind(new_status).bind(new_status).bind(args.plan_id.trim()).execute(&mut *tx).await.map_err(db_error)?;
+        sqlx::query("UPDATE engagement_plan_item SET status=?,updated_at=CURRENT_TIMESTAMP WHERE plan_id=? AND status='awaiting_approval'")
+            .bind(new_item_status).bind(args.plan_id.trim()).execute(&mut *tx).await.map_err(db_error)?;
+        sqlx::query("INSERT INTO engagement_plan_history (id,plan_id,action,previous_status,new_status,note) VALUES (lower(hex(randomblob(16))),?,'reviewed',?,?,?)")
+            .bind(args.plan_id.trim()).bind(&old_status).bind(new_status).bind(args.note.as_deref())
+            .execute(&mut *tx).await.map_err(db_error)?;
+        sqlx::query("INSERT INTO app_notification (id,kind,title,body,resource_type,resource_id) VALUES (lower(hex(randomblob(16))),?,?,?,'engagement_plan',?)")
+            .bind(if args.decision=="approve" {"engagement_approved"} else {"engagement_rejected"})
+            .bind(if args.decision=="approve" {"互动策略已确认"} else {"互动策略已拒绝"})
+            .bind(format!("{}：{} 条任务已{}。",args.plan_id,count,if args.decision=="approve" {"进入发送队列"} else {"取消"}))
+            .bind(args.plan_id.trim()).execute(&mut *tx).await.map_err(db_error)?;
+        tx.commit().await.map_err(db_error)?;
+        Ok(serde_json::json!({"planId":args.plan_id,"status":new_status,"queued":if args.decision=="approve" {count} else {0},"cancelled":if args.decision=="reject" {count} else {0},"sent":0,"deliveryClaimed":false}).to_string())
+    }
+
+    #[tool(description = "List engagement plans with aggregate queue counts; message bodies are excluded.")]
+    async fn list_engagement_plans(&self, Parameters(args): Parameters<ListEngagementPlansArgs>) -> Result<String, rmcp::ErrorData> {
+        if let Some(status)=args.status.as_deref() {
+            if !matches!(status,"pending_approval"|"approved"|"paused"|"rejected"|"completed"|"cancelled") { return Err(rmcp::ErrorData::invalid_params("invalid plan status",None)); }
+        }
+        let limit=args.limit.unwrap_or(50).clamp(1,200);
+        let rows=sqlx::query_as::<_,(String,String,String,String,String,i64,i64,i64,Option<String>,Option<String>,String)>(
+            "SELECT p.id,p.account_id,p.title,p.objective,p.status,p.action_count,p.max_per_day,p.max_per_hour,p.quiet_hours_start,p.quiet_hours_end,p.created_at FROM engagement_plan p WHERE (? IS NULL OR p.account_id=?) AND (? IS NULL OR p.status=?) ORDER BY p.created_at DESC,p.id DESC LIMIT ?")
+            .bind(args.account_id.as_deref()).bind(args.account_id.as_deref()).bind(args.status.as_deref()).bind(args.status.as_deref()).bind(limit)
+            .fetch_all(&self.pool).await.map_err(db_error)?;
+        let mut items=Vec::new();
+        for (id,account,title,objective,status,count,per_day,per_hour,quiet_start,quiet_end,created) in rows {
+            let counts=sqlx::query_as::<_,(Option<i64>,Option<i64>,Option<i64>,Option<i64>)>("SELECT SUM(CASE WHEN status='queued' THEN 1 ELSE 0 END),SUM(CASE WHEN status='sent' THEN 1 ELSE 0 END),SUM(CASE WHEN status='failed' THEN 1 ELSE 0 END),SUM(CASE WHEN status='awaiting_approval' THEN 1 ELSE 0 END) FROM engagement_plan_item WHERE plan_id=?")
+                .bind(&id).fetch_one(&self.pool).await.map_err(db_error)?;
+            items.push(serde_json::json!({"planId":id,"accountId":account,"title":title,"objective":objective,"status":status,"recipientCount":count,"maxPerDay":per_day,"maxPerHour":per_hour,"quietHoursStart":quiet_start,"quietHoursEnd":quiet_end,"queued":counts.0.unwrap_or(0),"sent":counts.1.unwrap_or(0),"failed":counts.2.unwrap_or(0),"awaitingApproval":counts.3.unwrap_or(0),"createdAt":created}));
+        }
+        serde_json::to_string(&items).map_err(json_error)
+    }
+
+    #[tool(description = "List unread local in-app notifications, newest first.")]
+    async fn list_engagement_notifications(&self, Parameters(args): Parameters<ListEngagementNotificationsArgs>) -> Result<String, rmcp::ErrorData> {
+        let limit=args.limit.unwrap_or(50).clamp(1,200);
+        let rows=sqlx::query_as::<_,(String,String,String,String,Option<String>,Option<String>,String)>("SELECT id,kind,title,body,resource_type,resource_id,created_at FROM app_notification WHERE read_at IS NULL ORDER BY created_at DESC,id DESC LIMIT ?")
+            .bind(limit).fetch_all(&self.pool).await.map_err(db_error)?;
+        let items:Vec<serde_json::Value>=rows.into_iter().map(|(id,kind,title,body,resource_type,resource_id,created)|serde_json::json!({"notificationId":id,"kind":kind,"title":title,"body":body,"resourceType":resource_type,"resourceId":resource_id,"createdAt":created})).collect();
+        serde_json::to_string(&items).map_err(json_error)
+    }
+
+    #[tool(description = "Mark one local in-app notification as read.")]
+    async fn mark_engagement_notification_read(&self, Parameters(args): Parameters<MarkEngagementNotificationReadArgs>) -> Result<String, rmcp::ErrorData> {
+        let result=sqlx::query("UPDATE app_notification SET read_at=CURRENT_TIMESTAMP WHERE id=? AND read_at IS NULL")
+            .bind(args.notification_id.trim()).execute(&self.pool).await.map_err(db_error)?;
+        if result.rows_affected()==0 { return Err(rmcp::ErrorData::invalid_params("notification was not found or is already read",None)); }
+        Ok(serde_json::json!({"notificationId":args.notification_id,"read":true}).to_string())
+    }
+
     #[tool(description = "Save a versioned conversation summary generated by the connected local AI client. Stores model metadata and source message count; previous versions remain available.")]
     async fn save_conversation_summary(&self, Parameters(args): Parameters<SaveConversationSummaryArgs>) -> Result<String, rmcp::ErrorData> {
         let id=CustomerStore::new(self.pool.clone()).save_conversation_summary(&args.conversation_id,&args.summary_text,args.time_range_start.as_deref(),args.time_range_end.as_deref(),args.model_provider.as_deref(),args.model_name.as_deref()).await
