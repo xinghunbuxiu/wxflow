@@ -167,8 +167,14 @@ impl CustomerStore {
             .bind(&id).bind(contact_id).bind(event_type.trim()).bind(description.trim()).bind(occurred_at.trim())
             .execute(&mut *tx).await?;
         for message_id in evidence_message_ids {
-            sqlx::query("INSERT INTO customer_event_evidence (event_id, message_id) VALUES (?, ?)")
-                .bind(&id).bind(message_id.trim()).execute(&mut *tx).await?;
+            let source_text: String = sqlx::query_scalar(
+                "SELECT COALESCE(content_text, '') FROM message WHERE id = ?"
+            ).bind(message_id.trim()).fetch_one(&mut *tx).await?;
+            let excerpt: String = source_text.chars().take(240).collect();
+            sqlx::query(
+                "INSERT INTO customer_event_evidence (event_id, message_id, excerpt) VALUES (?, ?, ?)"
+            ).bind(&id).bind(message_id.trim()).bind(excerpt)
+                .execute(&mut *tx).await?;
         }
         tx.commit().await?;
         Ok(id)
