@@ -174,3 +174,8 @@ external provider/export converter must map source data into this format.
 ## Provider instances
 
 See [Provider instance lifecycle](provider-instance-lifecycle.md) for the required three-level identity model, independent lifecycle transitions, sidecar supervision, platform split, and acceptance tests. This contract is not yet implemented: the current database still identifies accounts by `(source_type, source_account_id)`. The migration that introduces durable `source_instance_id` and replaces that uniqueness constraint is a prerequisite for claiming multiple independent runtime instances.
+
+
+## Stable instance identity
+
+Every adapter exposes a stable `source_instance_id` in addition to `source_type`. The default `legacy-default` is reserved for pre-instance adapters and older import bundles. New adapters must assign a persistent instance ID per configured connection and pass it through every sync. The database account identity is `(source_type, source_instance_id, source_account_id)`; a reconnect reuses the same instance ID.
