@@ -189,3 +189,21 @@ async fn source_instance_migration_preserves_existing_graph_and_foreign_keys() {
         .fetch_one(&pool).await.unwrap().get(0);
     assert_eq!(fk_status, 1);
 }
+
+
+#[tokio::test]
+async fn outbound_delivery_migrations_create_safe_dispatch_state() {
+    let pool=SqlitePoolOptions::new().max_connections(1).connect("sqlite::memory:").await.unwrap();
+    super::MIGRATOR.run(&pool).await.unwrap();
+
+    for table in ["engagement_delivery_event","engagement_delivery_hold","engagement_account_dispatch_lock"] {
+        let exists:i64=sqlx::query_scalar("SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name=?")
+            .bind(table).fetch_one(&pool).await.unwrap();
+        assert_eq!(exists,1,"missing outbound delivery table {table}");
+    }
+
+    let deferred_event_allowed=sqlx::query(
+        "INSERT INTO engagement_delivery_event (id,item_id,attempt_no,event_type) VALUES ('event-deferred','item-missing',0,'deferred')"
+    ).execute(&pool).await;
+    assert!(deferred_event_allowed.is_err(),"delivery audit must still enforce item foreign keys");
+}
