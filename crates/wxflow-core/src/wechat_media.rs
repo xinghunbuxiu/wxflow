@@ -20,18 +20,24 @@ const MAX_SCAN_DEPTH: usize = 4;
 pub struct MediaAccountMetadata {
     /// Account directory name, retained exactly for traceability.
     pub account_directory: String,
-    /// Candidate account name used by the reported V2 media derivation.
-    /// A numeric trailing directory suffix is removed only when unambiguous.
-    pub normalized_account_name: String,
-    pub account_name_normalization: AccountNameNormalization,
+    /// Possible account names are kept as candidates; directory naming alone
+    /// cannot prove whether a trailing numeric suffix belongs to the wxid.
+    pub account_name_candidates: Vec<AccountNameCandidate>,
     pub uin_candidates: Vec<UinCandidate>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AccountNameCandidate {
+    pub value: String,
+    pub derivation: AccountNameDerivation,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
-pub enum AccountNameNormalization {
-    Unchanged,
-    NumericSuffixRemoved,
+pub enum AccountNameDerivation {
+    ExactDirectoryName,
+    NumericSuffixRemovedCandidate,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -76,8 +82,7 @@ pub fn discover_media_account_metadata(account_root: &Path) -> Result<MediaAccou
     let account_directory = canonical_root.file_name()
         .map(|v| v.to_string_lossy().into_owned())
         .ok_or_else(|| "账号目录缺少名称".to_owned())?;
-    let (normalized_account_name, account_name_normalization) =
-        normalize_account_directory_name(&account_directory);
+    let account_name_candidates = account_name_candidates(&account_directory);
 
     let mut pending = vec![(canonical_root.clone(), 0usize)];
     let mut candidates = std::collections::BTreeMap::<String, String>::new();
@@ -133,21 +138,28 @@ pub fn discover_media_account_metadata(account_root: &Path) -> Result<MediaAccou
 
     Ok(MediaAccountMetadata {
         account_directory,
-        normalized_account_name,
-        account_name_normalization,
+        account_name_candidates,
         uin_candidates,
     })
 }
 
-/// Only remove a final underscore + decimal suffix. Other directory names are
-/// preserved byte-for-byte; this avoids guessing that arbitrary suffixes are IDs.
-pub fn normalize_account_directory_name(value: &str) -> (String, AccountNameNormalization) {
+/// Keep the exact directory name and, when applicable, a second candidate
+/// without the trailing numeric suffix. The caller must validate which one
+/// matches the installed WeChat version and media fixture.
+pub fn account_name_candidates(value: &str) -> Vec<AccountNameCandidate> {
+    let mut candidates = vec![AccountNameCandidate {
+        value: value.to_owned(),
+        derivation: AccountNameDerivation::ExactDirectoryName,
+    }];
     if let Some((base, suffix)) = value.rsplit_once('_') {
         if !base.is_empty() && !suffix.is_empty() && suffix.bytes().all(|b| b.is_ascii_digit()) {
-            return (base.to_owned(), AccountNameNormalization::NumericSuffixRemoved);
+            candidates.push(AccountNameCandidate {
+                value: base.to_owned(),
+                derivation: AccountNameDerivation::NumericSuffixRemovedCandidate,
+            });
         }
     }
-    (value.to_owned(), AccountNameNormalization::Unchanged)
+    candidates
 }
 
 fn parse_statistic_uin(file_name: &str) -> Option<String> {
@@ -260,6 +272,35 @@ pub fn decode_image_dat_v2(bytes: &[u8], key: &MediaCacheKey, xor_byte: u8) -> R
     Ok(output)
 }
 
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DecodedImageFormat {
+    Png,
+    Jpeg,
+    Gif,
+    Webp,
+    Bmp,
+}
+
+/// Validate common image signatures only. This is not a full decoder and does
+/// not establish that the file belongs to a particular message.
+pub fn detect_decoded_image_format(bytes: &[u8]) -> Option<DecodedImageFormat> {
+    if bytes.starts_with(b"\\x89PNG\\r\\n\\x1a\\n") {
+        Some(DecodedImageFormat::Png)
+    } else if bytes.starts_with(&[0xff, 0xd8, 0xff]) {
+        Some(DecodedImageFormat::Jpeg)
+    } else if bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a") {
+        Some(DecodedImageFormat::Gif)
+    } else if bytes.len() >= 12 && &bytes[..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
+        Some(DecodedImageFormat::Webp)
+    } else if bytes.starts_with(b"BM") {
+        Some(DecodedImageFormat::Bmp)
+    } else {
+        None
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -290,10 +331,19 @@ mod tests {
     }
 
     #[test]
+    fn preserves_full_account_name_and_also_offers_suffix_candidate() {
+        let candidates = account_name_candidates("wxid_abc_123456");
+        assert_eq!(candidates.len(), 2);
+        assert_eq!(candidates[0].value, "wxid_abc_123456");
+        assert_eq!(candidates[1].value, "wxid_abc");
+        assert_eq!(candidates[1].derivation, AccountNameDerivation::NumericSuffixRemovedCandidate);
+    }
+
+    #[test]
     fn does_not_strip_non_numeric_account_suffixes() {
-        let (name, mode) = normalize_account_directory_name("wxid_abc_extra");
-        assert_eq!(name, "wxid_abc_extra");
-        assert_eq!(mode, AccountNameNormalization::Unchanged);
+        let candidates = account_name_candidates("wxid_abc_extra");
+        assert_eq!(candidates.len(), 1);
+        assert_eq!(candidates[0].value, "wxid_abc_extra");
     }
 
     #[test]
@@ -350,6 +400,17 @@ mod tests {
         encoded[..6].copy_from_slice(&[0x07, 0x08, b'V', b'2', 0x08, 0x07]);
         encoded.extend([0u8; 16]);
         assert!(decode_image_dat_v2(&encoded, &key, 0).is_err());
+    }
+
+
+    #[test]
+    fn recognizes_common_image_signatures_and_rejects_unknown_bytes() {
+        assert_eq!(detect_decoded_image_format(b"\\x89PNG\\r\\n\\x1a\\nrest"), Some(DecodedImageFormat::Png));
+        assert_eq!(detect_decoded_image_format(&[0xff, 0xd8, 0xff, 0]), Some(DecodedImageFormat::Jpeg));
+        assert_eq!(detect_decoded_image_format(b"GIF89a"), Some(DecodedImageFormat::Gif));
+        assert_eq!(detect_decoded_image_format(b"RIFF0000WEBP"), Some(DecodedImageFormat::Webp));
+        assert_eq!(detect_decoded_image_format(b"BMxx"), Some(DecodedImageFormat::Bmp));
+        assert_eq!(detect_decoded_image_format(b"not an image"), None);
     }
 
     #[test]
