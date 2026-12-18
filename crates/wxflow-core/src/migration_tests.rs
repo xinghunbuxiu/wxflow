@@ -218,6 +218,12 @@ async fn outbound_delivery_migrations_create_safe_dispatch_state() {
         .execute(&pool).await.unwrap();
     sqlx::query("INSERT INTO engagement_plan (id,account_id,title,objective,rationale,status,action_count,max_per_day,max_per_hour) VALUES ('dispatch-plan','dispatch-account','Plan','Objective','Rationale','approved',1,10,2)")
         .execute(&pool).await.unwrap();
+    sqlx::query("UPDATE engagement_plan SET quiet_hours_start='22:00',quiet_hours_end='07:00',quiet_hours_timezone='Asia/Tokyo' WHERE id='dispatch-plan'")
+        .execute(&pool).await.unwrap();
+    let timezone:String=sqlx::query_scalar("SELECT quiet_hours_timezone FROM engagement_plan WHERE id='dispatch-plan'")
+        .fetch_one(&pool).await.unwrap();
+    assert_eq!(timezone,"Asia/Tokyo");
+
     sqlx::query("INSERT INTO engagement_plan_item (id,plan_id,contact_id,conversation_id,message_text,rationale,status,idempotency_key) VALUES ('dispatch-item','dispatch-plan','dispatch-contact','dispatch-conversation','Hello','Approved draft','queued','dispatch-key')")
         .execute(&pool).await.unwrap();
 
