@@ -316,6 +316,7 @@ export default function App() {
   const [pendingDeliveryHolds, setPendingDeliveryHolds] = useState<PendingDeliveryHold[]>([]);
   const [engagementReadiness, setEngagementReadiness] = useState<EngagementDeliveryReadiness | null>(null);
   const [wechatAutomationReadiness, setWechatAutomationReadiness] = useState<WeChatAutomationReadiness | null>(null);
+  const [wechatAccessibilityTree, setWechatAccessibilityTree] = useState<string | null>(null);
   const [pendingEngagementPlans, setPendingEngagementPlans] = useState<PendingEngagementPlan[]>([]);
   const [engagementPreview, setEngagementPreview] = useState<EngagementPlanPreview | null>(null);
   const [engagementError, setEngagementError] = useState<string | null>(null);
@@ -454,6 +455,15 @@ export default function App() {
         invoke<EngagementDeliveryReadiness>("get_engagement_delivery_readiness"),
       ]);
       setEngagementNotifications(notifications); setPendingEngagementPlans(plans); setEngagementReadiness(readiness);
+    } catch (reason) { setEngagementError(reason instanceof Error ? reason.message : String(reason)); }
+    finally { setEngagementBusy(false); }
+  };
+
+  const inspectWeChatAccessibilityTree = async () => {
+    setEngagementBusy(true); setEngagementError(null);
+    try {
+      const tree = await invoke<unknown>("inspect_wechat_accessibility_tree");
+      setWechatAccessibilityTree(JSON.stringify(tree, null, 2));
     } catch (reason) { setEngagementError(reason instanceof Error ? reason.message : String(reason)); }
     finally { setEngagementBusy(false); }
   };
@@ -859,6 +869,8 @@ export default function App() {
           <small>平台：{wechatAutomationReadiness.platform} · 微信进程：{wechatAutomationReadiness.wechatProcessDetected ? "已检测到" : "未检测到"} · 辅助功能权限：{wechatAutomationReadiness.accessibilityPermission ? "已授权" : "未授权"}</small>
           <small>{wechatAutomationReadiness.reason}</small>
           <small>界面探测就绪不等于发送就绪；只有通过收件人核验和真实回执验证后才会开放发送。</small>
+          <button type="button" disabled={engagementBusy || !wechatAutomationReadiness.readyForUiInspection} onClick={() => void inspectWeChatAccessibilityTree()}>只读检查微信控件树</button>
+          {wechatAccessibilityTree && <pre className="engagement-accessibility-tree">{wechatAccessibilityTree}</pre>}
         </div>}
         {engagementReadiness && <div className="schema-report">
           <strong>微信发送通道：{engagementReadiness.automaticSendReady ? "已登记安全能力" : "尚未接通"}</strong>
