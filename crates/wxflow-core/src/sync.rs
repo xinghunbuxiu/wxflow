@@ -768,4 +768,26 @@ mod tests {
         assert_eq!(message_count, 0);
         assert_eq!(checkpoint_count, 0);
     }
+
+    #[tokio::test]
+    async fn interrupted_sync_can_be_taken_over_and_resumed() {
+        let (pool, store, account_id) = setup().await;
+        store.begin_account_sync(&account_id).await.unwrap();
+        let running: (String, Option<String>) = sqlx::query_as(
+            "SELECT sync_state, last_sync_error FROM source_account WHERE id=?"
+        ).bind(&account_id).fetch_one(&pool).await.unwrap();
+        assert_eq!(running, ("running".to_owned(), None));
+
+        // Simulate process termination after a committed page: the next run
+        // starts again from the durable checkpoint and takes over the state.
+        sqlx::query(
+            "UPDATE source_account SET sync_state='running', last_sync_error='stale process' WHERE id=?"
+        ).bind(&account_id).execute(&pool).await.unwrap();
+        store.begin_account_sync(&account_id).await.unwrap();
+        let resumed: (String, Option<String>) = sqlx::query_as(
+            "SELECT sync_state, last_sync_error FROM source_account WHERE id=?"
+        ).bind(&account_id).fetch_one(&pool).await.unwrap();
+        assert_eq!(resumed, ("running".to_owned(), None));
+    }
+
 }
