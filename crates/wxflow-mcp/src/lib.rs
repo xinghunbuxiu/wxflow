@@ -74,8 +74,8 @@ impl WxflowMcp {
         Parameters(args): Parameters<AccountListArgs>,
     ) -> Result<String, rmcp::ErrorData> {
         let limit = args.limit.unwrap_or(50).clamp(1, 100);
-        let rows = sqlx::query_as::<_, (String, String, String, Option<String>, String)>(
-            "SELECT id, source_type, source_account_id, display_name, status FROM source_account ORDER BY created_at DESC LIMIT ?",
+        let rows = sqlx::query_as::<_, (String, String, String, Option<String>, String, String, Option<String>, Option<String>)>(
+            "SELECT id, source_type, source_account_id, display_name, status, sync_state, last_sync_at, last_sync_error FROM source_account ORDER BY created_at DESC LIMIT ?",
         )
         .bind(limit)
         .fetch_all(&self.pool)
@@ -87,13 +87,16 @@ impl WxflowMcp {
 
         let accounts: Vec<serde_json::Value> = rows
             .into_iter()
-            .map(|(id, source_type, source_account_id, display_name, status)| {
+            .map(|(id, source_type, source_account_id, display_name, status, sync_state, last_sync_at, last_sync_error)| {
                 serde_json::json!({
                     "id": id,
                     "sourceType": source_type,
                     "sourceAccountId": source_account_id,
                     "displayName": display_name,
-                    "status": status
+                    "status": status,
+                    "syncState": sync_state,
+                    "lastSyncAt": last_sync_at,
+                    "lastSyncError": last_sync_error
                 })
             })
             .collect();
