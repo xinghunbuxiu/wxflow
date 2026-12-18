@@ -1,0 +1,144 @@
+use std::sync::Arc;
+
+use tauri::State;
+use wxflow_core::{
+    import_bundle::{ImportBundleAdapter, ImportBundleV1},
+    source::SourceAdapter,
+    source_registry::SourceRegistry,
+    sync_coordinator::{SyncCoordinator, SyncReport},
+    provider_instance::{ProviderInstance, ProviderInstanceStore, ProviderPlatform},
+};
+
+use crate::RuntimeState;
+
+#[tauri::command]
+pub fn get_service_status(state: State<'_, RuntimeState>) -> wxflow_core::status::RuntimeStatus {
+    state.status()
+}
+
+#[tauri::command]
+pub fn get_mcp_connection_info(state: State<'_, RuntimeState>) -> McpConnectionInfo {
+    McpConnectionInfo {
+        endpoint: state.endpoint.clone(),
+        token: state.token.clone(),
+    }
+}
+
+/// Imports a user-selected wxflow JSON bundle. The source file is read by the
+/// frontend file picker; the native command validates it before any writes.
+#[tauri::command]
+pub async fn import_bundle(bundle_json: String, state: State<'_, RuntimeState>) -> Result<SyncReport, String> {
+    const MAX_IMPORT_BYTES: usize = 100 * 1024 * 1024;
+    if bundle_json.len() > MAX_IMPORT_BYTES {
+        return Err("导入文件超过 100 MB 限制。".to_owned());
+    }
+
+    let bundle: ImportBundleV1 = serde_json::from_str(&bundle_json)
+        .map_err(|error| format!("JSON 格式无效：{error}"))?;
+    let adapter = ImportBundleAdapter::new(bundle)
+        .map_err(|error| format!("导入数据校验失败：{error}"))?;
+
+    let source_type = adapter.source_type().to_owned();
+    let source_instance_id = adapter.source_instance_id().to_owned();
+    let adapter: Arc<dyn SourceAdapter> = Arc::new(adapter);
+    let mut registry = SourceRegistry::new();
+    registry.register(adapter).map_err(|error| error.to_string())?;
+
+    SyncCoordinator::new(state.sync_store.clone())
+        .sync_source(&registry, &source_type, &source_instance_id)
+        .await
+        .map_err(|error| format!("同步失败：{error}"))
+}
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct McpConnectionInfo {
+    pub endpoint: String,
+    pub token: String,
+}
+
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AccountSummary {
+    pub id: String,
+    pub source_type: String,
+    pub source_instance_id: String,
+    pub source_account_id: String,
+    pub display_name: Option<String>,
+    pub status: String,
+    pub sync_state: String,
+    pub last_sync_at: Option<String>,
+    pub last_sync_error: Option<String>,
+}
+
+#[tauri::command]
+pub async fn list_accounts(state: State<'_, RuntimeState>) -> Result<Vec<AccountSummary>, String> {
+    sqlx::query_as::<_, (String, String, String, String, Option<String>, String, String, Option<String>, Option<String>)>(
+        "SELECT id, source_type, source_instance_id, source_account_id, display_name, status, sync_state, last_sync_at, last_sync_error FROM source_account ORDER BY created_at DESC"
+    )
+    .fetch_all(&state.database_pool)
+    .await
+    .map(|rows| rows.into_iter().map(|(id, source_type, source_instance_id, source_account_id, display_name, status, sync_state, last_sync_at, last_sync_error)| AccountSummary {
+        id, source_type, source_instance_id, source_account_id, display_name, status, sync_state, last_sync_at, last_sync_error
+    }).collect())
+    .map_err(|error| format!("读取账号列表失败：{error}"))
+}
+
+#[tauri::command]
+pub async fn list_provider_instances(
+    state: State<'_, RuntimeState>,
+) -> Result<Vec<ProviderInstance>, String> {
+    ProviderInstanceStore::new(state.database_pool.clone())
+        .list()
+        .await
+        .map_err(|error| format!("读取数据源实例失败：{error}"))
+}
+
+#[tauri::command]
+pub async fn create_provider_instance(
+    source_type: String,
+    display_name: String,
+    platform: ProviderPlatform,
+    config_json: String,
+    state: State<'_, RuntimeState>,
+) -> Result<ProviderInstance, String> {
+    ProviderInstanceStore::new(state.database_pool.clone())
+        .create(&source_type, &display_name, platform, &config_json)
+        .await
+        .map_err(|error| format!("创建数据源实例失败：{error}"))
+}
+
+#[tauri::command]
+pub async fn set_provider_instance_enabled(
+    source_type: String,
+    id: String,
+    enabled: bool,
+    state: State<'_, RuntimeState>,
+) -> Result<ProviderInstance, String> {
+    ProviderInstanceStore::new(state.database_pool.clone())
+        .set_enabled(&source_type, &id, enabled)
+        .await
+        .map_err(|error| format!("更新数据源实例失败：{error}"))
+}
+
+
+#[tauri::command]
+pub async fn start_provider_instance(
+    source_type: String,
+    id: String,
+    state: State<'_, RuntimeState>,
+) -> Result<ProviderInstance, String> {
+    state.provider_runtime.start(&source_type, &id).await
+        .map_err(|error| format!("启动数据源实例失败：{error}"))
+}
+
+#[tauri::command]
+pub async fn stop_provider_instance(
+    source_type: String,
+    id: String,
+    state: State<'_, RuntimeState>,
+) -> Result<ProviderInstance, String> {
+    state.provider_runtime.stop(&source_type, &id).await
+        .map_err(|error| format!("停止数据源实例失败：{error}"))
+}

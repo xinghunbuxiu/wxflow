@@ -1,6 +1,4 @@
 mod commands;
-mod provider_process;
-mod provider_runtime;
 
 use std::{
     fs,
@@ -10,7 +8,6 @@ use std::{
 
 use tauri::Manager;
 use tokio::sync::oneshot;
-use wxflow_core::{provider_instance::ProviderInstanceStore, provider_runtime::ProviderRuntimeManager};
 
 pub struct RuntimeState {
     database_ready: bool,
@@ -19,7 +16,6 @@ pub struct RuntimeState {
     shutdown: Mutex<Option<oneshot::Sender<()>>>,
     sync_store: wxflow_core::sync::SyncStore,
     database_pool: sqlx::SqlitePool,
-    provider_runtime: ProviderRuntimeManager,
 }
 
 impl RuntimeState {
@@ -64,9 +60,7 @@ pub fn run() {
             commands::list_accounts,
             commands::list_provider_instances,
             commands::create_provider_instance,
-            commands::set_provider_instance_enabled,
-            commands::start_provider_instance,
-            commands::stop_provider_instance
+            commands::set_provider_instance_enabled
         ])
         .setup(|app| {
             let app_data_dir = app.path().app_data_dir()?;
@@ -84,12 +78,6 @@ pub fn run() {
             )
             .map_err(|error| std::io::Error::other(error.to_string()))?;
 
-            let provider_runtime = ProviderRuntimeManager::new(ProviderInstanceStore::new(database.pool()));
-            #[cfg(target_os = "windows")]
-            tauri::async_runtime::block_on(provider_runtime.register(
-                "wxauto", std::sync::Arc::new(provider_runtime::WxautoSidecarRuntime::new(app.handle().clone()))
-            ));
-
             app.manage(RuntimeState {
                 database_ready: true,
                 endpoint: format!("http://{address}/mcp"),
@@ -97,7 +85,6 @@ pub fn run() {
                 shutdown: Mutex::new(Some(shutdown)),
                 sync_store: wxflow_core::sync::SyncStore::new(database.pool()),
                 database_pool: database.pool(),
-                provider_runtime,
             });
 
             Ok(())
