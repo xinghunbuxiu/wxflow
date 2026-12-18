@@ -59,6 +59,53 @@ fn classify_payload(content: Option<&str>, status: MessageContentStatus) -> Mess
     }
 }
 
+#[derive(Debug, Clone, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MessageXmlMetadata {
+    pub app_type: Option<String>,
+    pub title: Option<String>,
+    pub description: Option<String>,
+    pub url: Option<String>,
+    pub file_extension: Option<String>,
+}
+
+fn xml_text_element(xml: &str, tag: &str) -> Option<String> {
+    let open = format!("<{tag}>");
+    let close = format!("</{tag}>");
+    let start = xml.find(&open)?.checked_add(open.len())?;
+    let end = xml[start..].find(&close)?.checked_add(start)?;
+    if end.saturating_sub(start) > 4096 { return None; }
+    let mut value = xml[start..end].trim().to_owned();
+    if value.starts_with("<![CDATA[") && value.ends_with("]]>") && value.len() >= 12 {
+        value = value[9..value.len() - 3].to_owned();
+    } else if value.contains('<') || value.contains('>') {
+        return None;
+    }
+    for (entity, decoded) in [
+        ("&lt;", "<"), ("&gt;", ">"), ("&quot;", "\""),
+        ("&apos;", "'"), ("&amp;", "&"),
+    ] {
+        value = value.replace(entity, decoded);
+    }
+    if value.is_empty() { None } else { Some(value) }
+}
+
+/// Extract a small, bounded display index from recognized app-message XML.
+/// The original XML remains untouched in the content field; no external entities,
+/// DTDs, recursive expansion or arbitrary XML tree are processed.
+fn extract_xml_metadata(content: Option<&str>, kind: MessagePayloadKind) -> Option<MessageXmlMetadata> {
+    if kind != MessagePayloadKind::Xml { return None; }
+    let xml = content?;
+    if xml.len() > 1024 * 1024 { return None; }
+    Some(MessageXmlMetadata {
+        app_type: xml_text_element(xml, "type"),
+        title: xml_text_element(xml, "title"),
+        description: xml_text_element(xml, "des"),
+        url: xml_text_element(xml, "url"),
+        file_extension: xml_text_element(xml, "fileext"),
+    })
+}
+
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct NativeWeChatMessage {
@@ -78,6 +125,7 @@ pub struct NativeWeChatMessage {
     pub sender_username: Option<String>,
     pub content: Option<String>,
     pub payload_kind: MessagePayloadKind,
+    pub xml_metadata: Option<MessageXmlMetadata>,
     pub content_status: MessageContentStatus,
     pub compression_type: Option<i64>,
 }
@@ -354,6 +402,7 @@ pub fn read_message_rows(
             let mut content = content;
             let prefix_sender = extract_group_sender_prefix(&mut content, is_group);
             let payload_kind = classify_payload(content.as_deref(), content_status);
+            let xml_metadata = extract_xml_metadata(content.as_deref(), payload_kind);
             Ok(NativeWeChatMessage {
                 conversation_ref: table_name.strip_prefix("Msg_")
                     .or_else(|| table_name.strip_prefix("msg_"))
@@ -369,6 +418,7 @@ pub fn read_message_rows(
                 sender_username: prefix_sender.or_else(|| sender_id.and_then(|id| senders.get(&id).cloned())),
                 content,
                 payload_kind,
+                xml_metadata,
                 content_status,
                 compression_type,
             })
@@ -421,6 +471,17 @@ mod tests {
         assert_eq!(classify_payload(Some("{\\"title\\":\\"hello\\"}"), MessageContentStatus::PlainText), MessagePayloadKind::Json);
         assert_eq!(classify_payload(Some("ordinary message"), MessageContentStatus::PlainText), MessagePayloadKind::Text);
         assert_eq!(classify_payload(None, MessageContentStatus::BinaryContent), MessagePayloadKind::BinaryOrUnavailable);
+    }
+
+    #[test]
+    fn extracts_bounded_app_message_xml_metadata_and_keeps_cdata() {
+        let xml = "<msg><appmsg><title><![CDATA[报价单]]></title><des>说明 &amp; 备注</des><type>6</type><url>https://example.invalid/a</url><appattach><fileext>pdf</fileext></appattach></appmsg></msg>";
+        let metadata = extract_xml_metadata(Some(xml), MessagePayloadKind::Xml).unwrap();
+        assert_eq!(metadata.title.as_deref(), Some("报价单"));
+        assert_eq!(metadata.description.as_deref(), Some("说明 & 备注"));
+        assert_eq!(metadata.app_type.as_deref(), Some("6"));
+        assert_eq!(metadata.file_extension.as_deref(), Some("pdf"));
+        assert_eq!(extract_xml_metadata(Some(&"x".repeat(1024 * 1024 + 1)), MessagePayloadKind::Xml), None);
     }
 
     #[test]
