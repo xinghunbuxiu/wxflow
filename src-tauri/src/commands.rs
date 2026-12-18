@@ -121,3 +121,24 @@ pub async fn set_provider_instance_enabled(
         .await
         .map_err(|error| format!("更新数据源实例失败：{error}"))
 }
+
+
+#[tauri::command]
+pub async fn start_provider_instance(
+    source_type: String,
+    id: String,
+    state: State<'_, RuntimeState>,
+) -> Result<ProviderInstance, String> {
+    state.provider_runtime.start(&source_type, &id).await
+        .map_err(|error| format!("启动数据源实例失败：{error}"))
+}
+
+#[tauri::command]
+pub async fn stop_provider_instance(
+    source_type: String,
+    id: String,
+    state: State<'_, RuntimeState>,
+) -> Result<ProviderInstance, String> {
+    state.provider_runtime.stop(&source_type, &id).await
+        .map_err(|error| format!("停止数据源实例失败：{error}"))
+}
