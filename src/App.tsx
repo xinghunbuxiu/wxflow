@@ -126,6 +126,7 @@ type NativeMessageResourceRead = {
 type WeChatMessageLinkInspection = {
   resourceDatabase: string;
   messageDatabases: string[];
+  messageShardErrors: string[];
   resourceCount: number;
   messageCount: number;
   matchedCount: number;
@@ -623,6 +624,9 @@ export default function App() {
                           消息行 {messageLinkPreviews[`${account.accountPath}::${db.relativePath}`].messageCount} 条；
                           分片 {messageLinkPreviews[`${account.accountPath}::${db.relativePath}`].messageDatabases.length} 个
                         </small>
+                        {messageLinkPreviews[`${account.accountPath}::${db.relativePath}`].messageShardErrors.map((failure) => (
+                          <small className="error-text" key={failure}>分片跳过：{failure}</small>
+                        ))}
                         {messageLinkPreviews[`${account.accountPath}::${db.relativePath}`].links.slice(0, 20).map((link) => (
                           <small key={link.resourceMessageId}>
                             资源消息 {link.resourceMessageId} · {link.chatUsername ?? "会话未知"} · {link.status} ·
