@@ -323,8 +323,9 @@ mod tests {
 
         let found = discover_media_account_metadata(&root).unwrap();
         assert_eq!(found.account_directory, "wxid_abc_123456");
-        assert_eq!(found.normalized_account_name, "wxid_abc");
-        assert_eq!(found.account_name_normalization, AccountNameNormalization::NumericSuffixRemoved);
+        assert_eq!(found.account_name_candidates.len(), 2);
+        assert_eq!(found.account_name_candidates[0].value, "wxid_abc_123456");
+        assert_eq!(found.account_name_candidates[1].value, "wxid_abc");
         assert_eq!(found.uin_candidates.len(), 1);
         assert_eq!(found.uin_candidates[0].value, "99887766");
         fs::remove_dir_all(root.parent().unwrap()).unwrap();
