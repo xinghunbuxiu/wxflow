@@ -708,13 +708,23 @@ impl WxflowMcp {
             }
         }
         let mut added=0usize;
+        let mut duplicates=0usize;
         for message_id in &args.message_ids {
+            let existing_role:Option<String>=sqlx::query_scalar("SELECT evidence_role FROM customer_insight_candidate_evidence WHERE candidate_id=? AND message_id=? ORDER BY evidence_role LIMIT 1")
+                .bind(args.candidate_id.trim()).bind(message_id.trim()).fetch_optional(&mut *tx).await.map_err(db_error)?;
+            if let Some(existing_role)=existing_role {
+                if existing_role!=role {
+                    return Err(rmcp::ErrorData::invalid_params("message already exists on this candidate with a different evidence role; evidence roles are immutable",None));
+                }
+                duplicates+=1;
+                continue;
+            }
             let result=sqlx::query("INSERT INTO customer_insight_candidate_evidence (candidate_id,message_id,message_observation_id,evidence_role,excerpt) VALUES (?,?,(SELECT id FROM message_observation WHERE message_id=? ORDER BY observed_at DESC,id DESC LIMIT 1),?,(SELECT substr(COALESCE(content_text,''),1,240) FROM message WHERE id=?)) ON CONFLICT(candidate_id,message_id,evidence_role) DO NOTHING")
                 .bind(args.candidate_id.trim()).bind(message_id.trim()).bind(message_id.trim()).bind(role).bind(message_id.trim()).execute(&mut *tx).await.map_err(db_error)?;
             added+=result.rows_affected() as usize;
         }
         tx.commit().await.map_err(db_error)?;
-        Ok(serde_json::json!({"candidateId":args.candidate_id,"evidenceRole":role,"requested":args.message_ids.len(),"added":added,"duplicates":args.message_ids.len()-added,"appendOnly":true}).to_string())
+        Ok(serde_json::json!({"candidateId":args.candidate_id,"evidenceRole":role,"requested":args.message_ids.len(),"added":added,"duplicates":duplicates,"appendOnly":true,"rolesImmutable":true}).to_string())
     }
 
     #[tool(description = "List the append-only review history for a customer insight candidate, including each decision and reviewer note.")]
