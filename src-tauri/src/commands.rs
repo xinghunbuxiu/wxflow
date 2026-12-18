@@ -37,13 +37,13 @@ pub async fn import_bundle(bundle_json: String, state: State<'_, RuntimeState>) 
     let adapter = ImportBundleAdapter::new(bundle)
         .map_err(|error| format!("导入数据校验失败：{error}"))?;
 
-    let source_type = adapter.source_type().to_owned();
+    let source_instance_id = adapter.source_instance_id().to_owned();
     let adapter: Arc<dyn SourceAdapter> = Arc::new(adapter);
     let mut registry = SourceRegistry::new();
     registry.register(adapter).map_err(|error| error.to_string())?;
 
     SyncCoordinator::new(state.sync_store.clone())
-        .sync_source(&registry, &source_type)
+        .sync_source(&registry, &source_instance_id)
         .await
         .map_err(|error| format!("同步失败：{error}"))
 }
