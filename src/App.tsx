@@ -1,5 +1,5 @@
 import { useEffect, useState, type ChangeEvent } from "react";
-import { invoke } from "@tauri-apps/api/core";
+import { convertFileSrc, invoke } from "@tauri-apps/api/core";
 import "./styles.css";
 
 type ServiceStatus = {
@@ -66,6 +66,8 @@ type WeChatMediaAccountMetadata = {
   accountNameCandidates: Array<{ value: string; derivation: string }>;
   uinCandidates: Array<{ value: string; sourceFile: string }>;
 };
+
+type DecodedWeChatImage = { cachePath: string; format: string; sizeBytes: number };
 
 type NativeWeChatMessage = {
   tableName: string;
@@ -195,6 +197,8 @@ export default function App() {
   const [nativeAccounts, setNativeAccounts] = useState<WeChatAccountDiscovery[]>([]);
   const [mediaAccountMetadata, setMediaAccountMetadata] = useState<Record<string, WeChatMediaAccountMetadata>>({});
   const [mediaMetadataErrors, setMediaMetadataErrors] = useState<Record<string, string>>({});
+  const [decodedImagePreviews, setDecodedImagePreviews] = useState<Record<string, DecodedWeChatImage>>({});
+  const [mediaDecodeErrors, setMediaDecodeErrors] = useState<Record<string, string>>({});
   const [discovering, setDiscovering] = useState(false);
   const [discoveryError, setDiscoveryError] = useState<string | null>(null);
   const [keyReadiness, setKeyReadiness] = useState<KeyAcquisitionReadiness | null>(null);
@@ -272,6 +276,17 @@ export default function App() {
       setDiscoveryError(reason instanceof Error ? reason.message : String(reason));
     } finally {
       setDiscovering(false);
+    }
+  };
+
+  const decodeWechatImage = async (account: WeChatAccountDiscovery, relativePath: string, uin: string, accountName: string) => {
+    const key = account.accountPath + "::" + relativePath + "::" + uin + "::" + accountName;
+    setMediaDecodeErrors((current) => ({ ...current, [key]: "" }));
+    try {
+      const decoded = await invoke<DecodedWeChatImage>("decode_wechat_image_dat", { accountRoot: account.accountPath, relativePath, uin, accountName });
+      setDecodedImagePreviews((current) => ({ ...current, [key]: decoded }));
+    } catch (reason) {
+      setMediaDecodeErrors((current) => ({ ...current, [key]: reason instanceof Error ? reason.message : String(reason) }));
     }
   };
 
@@ -699,10 +714,32 @@ export default function App() {
                           图片/视频索引命中 {resourcePreviews[`${account.accountPath}::${db.relativePath}`].attribution.resourceMatches.filter((item) => item.candidates.length > 0).length} 条；
                           文件名索引命中 {resourcePreviews[`${account.accountPath}::${db.relativePath}`].attribution.fileMatches.filter((item) => item.candidates.length > 0).length} 条
                         </strong>
-                        {resourcePreviews[`${account.accountPath}::${db.relativePath}`].attribution.resourceMatches.slice(0, 20).map((match) => (
-                          <small key={match.messageId}>
-                            {match.chatUsername ?? "会话未知"} · 消息 {match.messageId} · {match.status} · {match.candidates.map((file) => file.relativePath).join("、") || "本地文件未命中"}
-                          </small>
+                        {resourcePreviews[${account.accountPath}::${db.relativePath}].attribution.resourceMatches.slice(0, 20).map((match) => (
+                          <div key={match.messageId}>
+                            <small>{match.chatUsername ?? "会话未知"} · 消息 {match.messageId} · {match.status}</small>
+                            {match.candidates.map((file) => {
+                              const metadata = mediaAccountMetadata[account.accountPath];
+                              const combinations = metadata ? metadata.uinCandidates.slice(0, 3).flatMap((uin) =>
+                                metadata.accountNameCandidates.slice(0, 2).map((name) => ({ uin: uin.value, accountName: name.value }))
+                              ) : [];
+                              return (
+                                <div key={file.relativePath}>
+                                  <small>{file.relativePath} · {file.sizeBytes.toLocaleString()} bytes</small>
+                                  {file.kind === "image" && combinations.map((candidate) => {
+                                    const previewKey = account.accountPath + "::" + file.relativePath + "::" + candidate.uin + "::" + candidate.accountName;
+                                    const decoded = decodedImagePreviews[previewKey];
+                                    return (
+                                      <div key={previewKey}>
+                                        <button type="button" onClick={() => void decodeWechatImage(account, file.relativePath, candidate.uin, candidate.accountName)}>尝试图片解码 · UIN {candidate.uin} · {candidate.accountName}</button>
+                                        {mediaDecodeErrors[previewKey] && <small className="error-text">{mediaDecodeErrors[previewKey]}</small>}
+                                        {decoded && <div><small>{decoded.format} · {decoded.sizeBytes.toLocaleString()} bytes</small><img src={convertFileSrc(decoded.cachePath)} alt="微信本地图片预览" style={{ maxWidth: "240px", maxHeight: "240px", objectFit: "contain" }} /></div>}
+                                      </div>
+                                    );
+                                  })}
+                                </div>
+                              );
+                            })}
+                          </div>
                         ))}
                         {resourcePreviews[`${account.accountPath}::${db.relativePath}`].attribution.fileMatches.slice(0, 20).map((match, index) => (
                           <small key={`${match.messageId ?? "unknown"}:${match.requestedFilename}:${index}`}>
