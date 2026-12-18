@@ -247,15 +247,58 @@ impl WxflowMcp {
         serde_json::to_string(&items).map_err(json_error)
     }
 
-    #[tool(description = "List messages from one locally stored conversation, newest first. Does not send messages or access the network.")]
+    #[tool(description = "Read a conversation timeline from the local wxflow database, newest first. Each message includes sender identity, body, timestamp and its immutable media/file/voice attachment records. No files are opened and no messages are sent.")]
     async fn list_messages(&self, Parameters(args): Parameters<MessageListArgs>) -> Result<String, rmcp::ErrorData> {
-        let limit=args.limit.unwrap_or(100).clamp(1,200);
-        let rows=sqlx::query_as::<_,(String,String,String,String,Option<String>,String)>(
-            "SELECT m.id,c.account_id,m.direction,m.message_type,m.content_text,m.source_created_at FROM message m JOIN conversation c ON c.id=m.conversation_id WHERE m.conversation_id=? ORDER BY m.source_created_at DESC LIMIT ?")
-            .bind(&args.conversation_id).bind(limit).fetch_all(&self.pool).await.map_err(db_error)?;
-        let items:Vec<serde_json::Value>=rows.into_iter().map(|(id,account_id,direction,message_type,content_text,created_at)|serde_json::json!({
-            "id":id,"accountId":account_id,"direction":direction,"messageType":message_type,"contentText":content_text,"createdAt":created_at
-        })).collect();
+        let conversation_id = args.conversation_id.trim();
+        if conversation_id.is_empty() {
+            return Err(rmcp::ErrorData::invalid_params("conversation_id must not be empty", None));
+        }
+        let limit = args.limit.unwrap_or(100).clamp(1, 200);
+        let rows = sqlx::query_as::<_, (String, String, String, String, Option<String>, String, Option<String>, String)>(
+            "SELECT m.id,c.account_id,m.direction,m.message_type,m.content_text,m.source_created_at,
+                    sender.display_name,
+                    COALESCE((
+                        SELECT json_group_array(json_object(
+                            'id',r.id,
+                            'resourceKind',r.resource_kind,
+                            'matchStatus',r.match_status,
+                            'relativePath',r.relative_path,
+                            'resourceIdentifier',r.resource_identifier,
+                            'fileSizeBytes',r.file_size_bytes,
+                            'metadata',json(r.metadata_json),
+                            'observedAt',r.observed_at
+                        ))
+                        FROM message_resource_attachment r
+                        WHERE r.message_id=m.id
+                    ), '[]')
+             FROM message m
+             JOIN conversation c ON c.id=m.conversation_id
+             LEFT JOIN contact sender ON sender.id=m.sender_contact_id
+             WHERE m.conversation_id=?
+             ORDER BY m.source_created_at DESC,m.id DESC
+             LIMIT ?"
+        )
+        .bind(conversation_id)
+        .bind(limit)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(db_error)?;
+        let items: Vec<serde_json::Value> = rows.into_iter().map(
+            |(id, account_id, direction, message_type, content_text, created_at, sender_name, resources_json)| {
+                let resources = serde_json::from_str::<serde_json::Value>(&resources_json)
+                    .unwrap_or_else(|_| serde_json::json!([]));
+                serde_json::json!({
+                    "id": id,
+                    "accountId": account_id,
+                    "direction": direction,
+                    "messageType": message_type,
+                    "contentText": content_text,
+                    "createdAt": created_at,
+                    "senderName": sender_name,
+                    "attachments": resources
+                })
+            }
+        ).collect();
         serde_json::to_string(&items).map_err(json_error)
     }
 
