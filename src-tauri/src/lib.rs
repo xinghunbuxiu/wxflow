@@ -70,7 +70,8 @@ pub fn run() {
             commands::read_wechat_database_messages,
             commands::get_wechat_media_account_metadata,
             commands::read_wechat_database_resources,\n            commands::decode_wechat_image_dat,
-            commands::link_wechat_resources_to_messages
+            commands::link_wechat_resources_to_messages,
+            commands::import_native_wechat_messages
         ])
         .setup(|app| {
             let app_data_dir = app.path().app_data_dir()?;
