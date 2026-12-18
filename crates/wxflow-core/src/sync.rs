@@ -10,6 +10,19 @@ use crate::source::{
 };
 
 #[derive(Debug, Clone)]
+pub struct NativeMessageResourceAttachment {
+    pub source_conversation_id: String,
+    pub source_message_id: String,
+    pub source_resource_id: String,
+    pub resource_kind: String,
+    pub match_status: String,
+    pub relative_path: Option<String>,
+    pub resource_identifier: Option<String>,
+    pub file_size_bytes: Option<u64>,
+    pub metadata: Value,
+}
+
+#[derive(Debug, Clone)]
 pub struct SyncStore {
     pool: SqlitePool,
     account_locks: Arc<Mutex<HashMap<String, Arc<Mutex<()>>>>>,
@@ -123,6 +136,56 @@ impl SyncStore {
         }
         tx.commit().await?;
         Ok(contacts.len() as u64)
+    }
+
+    /// Persist verified native resource links without modifying source media.
+    /// Missing local messages are skipped; ambiguous/unmatched resources remain
+    /// unlinked in the caller's inspection report.
+    pub async fn append_native_message_resource_attachments(
+        &self,
+        local_account_id: &str,
+        attachments: &[NativeMessageResourceAttachment],
+    ) -> Result<u64, sqlx::Error> {
+        let mut tx = self.pool.begin().await?;
+        ensure_account_active(&mut tx, local_account_id).await?;
+        let mut inserted = 0u64;
+        for attachment in attachments {
+            let message_id: Option<String> = sqlx::query_scalar(
+                "SELECT m.id FROM message m
+                 JOIN conversation c ON c.id=m.conversation_id
+                 WHERE c.account_id=? AND c.source_conversation_id=?
+                   AND m.source_message_id=?"
+            )
+            .bind(local_account_id)
+            .bind(&attachment.source_conversation_id)
+            .bind(&attachment.source_message_id)
+            .fetch_optional(&mut *tx)
+            .await?;
+            let Some(message_id) = message_id else { continue };
+            let metadata_json = serde_json::to_string(&attachment.metadata)
+                .map_err(|error| sqlx::Error::Protocol(error.to_string()))?;
+            let result = sqlx::query(
+                "INSERT INTO message_resource_attachment
+                   (id, message_id, source_type, source_resource_id, resource_kind,
+                    match_status, relative_path, resource_identifier, file_size_bytes, metadata_json)
+                 VALUES (?, ?, 'wechat-native', ?, ?, ?, ?, ?, ?, ?)
+                 ON CONFLICT(message_id, source_type, source_resource_id, relative_path) DO NOTHING"
+            )
+            .bind(Uuid::new_v4().to_string())
+            .bind(message_id)
+            .bind(&attachment.source_resource_id)
+            .bind(&attachment.resource_kind)
+            .bind(&attachment.match_status)
+            .bind(&attachment.relative_path)
+            .bind(&attachment.resource_identifier)
+            .bind(attachment.file_size_bytes.map(|value| value.min(i64::MAX as u64) as i64))
+            .bind(metadata_json)
+            .execute(&mut *tx)
+            .await?;
+            inserted += result.rows_affected();
+        }
+        tx.commit().await?;
+        Ok(inserted)
     }
 
     /// Append the full native provider contact row as immutable provenance.
