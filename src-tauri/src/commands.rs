@@ -98,6 +98,11 @@ pub fn decode_wechat_image_dat(
         .join("decoded-media");
     std::fs::create_dir_all(&cache_dir)
         .map_err(|error| format!("创建媒体缓存目录失败: {error}"))?;
+    let cache_metadata = std::fs::symlink_metadata(&cache_dir)
+        .map_err(|error| format!("检查媒体缓存目录失败: {error}"))?;
+    if cache_metadata.file_type().is_symlink() || !cache_metadata.is_dir() {
+        return Err("媒体缓存目录不是普通目录，拒绝写入".to_owned());
+    }
     // Decoded images are sensitive local cache artifacts. Expire old regular
     // files after 24 hours; never follow or remove symlinks.
     if let Ok(entries) = std::fs::read_dir(&cache_dir) {
