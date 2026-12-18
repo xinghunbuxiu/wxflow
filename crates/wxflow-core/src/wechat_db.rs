@@ -10,7 +10,7 @@ use std::{
     fs::{self, File},
     io::Read,
     path::{Path, PathBuf},
-    time::{SystemTime, UNIX_EPOCH},
+    time::SystemTime,
 };
 use zeroize::{Zeroize, ZeroizeOnDrop};
 
@@ -121,6 +121,12 @@ impl DatabaseSnapshot {
             let directory = cache_root.join(format!("snapshot-{}", uuid::Uuid::new_v4()));
             fs::create_dir(&directory)
                 .map_err(|error| format!("创建数据库快照目录失败: {error}"))?;
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                fs::set_permissions(&directory, fs::Permissions::from_mode(0o700))
+                    .map_err(|error| format!("设置数据库快照目录权限失败: {error}"))?;
+            }
             let snapshot_path = directory.join(file_name);
             let copy_result = (|| -> Result<(), String> {
                 fs::copy(&source, &snapshot_path)
@@ -136,8 +142,20 @@ impl DatabaseSnapshot {
                 return Err(error);
             }
 
-            let database_after = file_stamp(&source)?;
-            let wal_after = file_stamp(&source_wal)?;
+            let database_after = match file_stamp(&source) {
+                Ok(stamp) => stamp,
+                Err(error) => {
+                    let _ = fs::remove_dir_all(&directory);
+                    return Err(error);
+                }
+            };
+            let wal_after = match file_stamp(&source_wal) {
+                Ok(stamp) => stamp,
+                Err(error) => {
+                    let _ = fs::remove_dir_all(&directory);
+                    return Err(error);
+                }
+            };
             if database_after.as_ref() == Some(&database_before)
                 && wal_after == wal_before
             {
@@ -258,12 +276,11 @@ mod tests {
         let root = temp_root();
         let source = root.join("source.db");
         let cache = root.join("cache");
-        {
-            let connection = Connection::open(&source).unwrap();
-            connection.execute_batch(
-                "PRAGMA journal_mode=WAL; CREATE TABLE Contact(id INTEGER PRIMARY KEY, username TEXT NOT NULL); INSERT INTO Contact(username) VALUES ('alice');"
-            ).unwrap();
-        }
+        let source_connection = Connection::open(&source).unwrap();
+        source_connection.execute_batch(
+            "PRAGMA journal_mode=WAL; CREATE TABLE Contact(id INTEGER PRIMARY KEY, username TEXT NOT NULL); INSERT INTO Contact(username) VALUES ('alice');"
+        ).unwrap();
+        assert!(wal_path(&source).exists());
         let snapshot = DatabaseSnapshot::capture(&source, &cache).unwrap();
         assert_ne!(snapshot.path(), source.as_path());
         let opened = open_snapshot_readonly(snapshot, None).unwrap();
@@ -275,6 +292,7 @@ mod tests {
         assert_eq!(count, 1);
         assert!(opened.connection().execute("INSERT INTO Contact(username) VALUES ('x')", []).is_err());
         drop(opened);
+        drop(source_connection);
         fs::remove_dir_all(root).unwrap();
     }
 
