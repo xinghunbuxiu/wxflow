@@ -107,3 +107,16 @@ pub async fn create_provider_instance(
         .await
         .map_err(|error| format!("创建数据源实例失败：{error}"))
 }
+
+#[tauri::command]
+pub async fn set_provider_instance_enabled(
+    source_type: String,
+    id: String,
+    enabled: bool,
+    state: State<'_, RuntimeState>,
+) -> Result<ProviderInstance, String> {
+    ProviderInstanceStore::new(state.database_pool.clone())
+        .set_enabled(&source_type, &id, enabled)
+        .await
+        .map_err(|error| format!("更新数据源实例失败：{error}"))
+}
