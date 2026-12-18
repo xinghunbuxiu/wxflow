@@ -888,6 +888,11 @@ pub async fn list_accounts(state: State<'_, RuntimeState>) -> Result<Vec<Account
 }
 
 #[tauri::command]
+pub fn inspect_wechat_accessibility_tree() -> Result<serde_json::Value,String> {
+    crate::wechat_accessibility::inspect_tree()
+}
+
+#[tauri::command]
 pub fn get_wechat_automation_readiness() -> serde_json::Value {
     crate::automation_readiness::inspect()
 }
