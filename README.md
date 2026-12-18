@@ -72,9 +72,9 @@ The repository now contains:
 - a Tauri 2 + React/Vite desktop shell;
 - a Rust core with SQLite initialization and the first migration;
 - a local MCP Streamable HTTP service with a per-install bearer token;
-- SQLite synchronization primitives for provider accounts, contacts, conversations, and transactional message pages;
+- Multi-account SQLite isolation: provider account identity, independent sync state/errors, and account-scoped contacts, conversations, messages, and checkpoints;
 - a platform-neutral JSON Bundle v1 import path, sync coordinator, and desktop import panel;
-- read-only MCP tools for local accounts, contacts, conversations, messages, and message search;
+- read-only MCP tools for local accounts, contacts, conversations, messages, and message search, with explicit account identity and optional account filtering;
 - startup/shutdown wiring and a basic runtime status screen;
 - native CI matrix for Windows x64, macOS Intel x86_64, and Ubuntu validation, including desktop bundle builds.
 
