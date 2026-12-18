@@ -976,33 +976,61 @@ pub async fn list_pending_engagement_plans(
 #[tauri::command]
 pub async fn get_engagement_plan_preview(
     plan_id: String,
+    offset: Option<i64>,
+    limit: Option<i64>,
+    recipient_query: Option<String>,
     state: State<'_, RuntimeState>,
 ) -> Result<serde_json::Value, String> {
+    let offset=offset.unwrap_or(0).clamp(0,5000);
+    let limit=limit.unwrap_or(20).clamp(1,50);
+    let query=recipient_query.map(|value|value.trim().to_owned()).filter(|value|!value.is_empty());
+    if query.as_deref().map(|value|value.chars().count()>120).unwrap_or(false) {
+        return Err("客户筛选词不能超过 120 个字符".to_owned());
+    }
+    let like=query.as_ref().map(|value|format!("%{value}%"));
     let plan=sqlx::query_as::<_,(String,String,String,String,String,i64,i64,i64,Option<String>,Option<String>)>(
         "SELECT title,objective,rationale,status,account_id,action_count,max_per_day,max_per_hour,quiet_hours_start,quiet_hours_end FROM engagement_plan WHERE id=?")
         .bind(plan_id.trim()).fetch_optional(&state.database_pool).await
         .map_err(|error|format!("读取互动策略失败：{error}"))?
         .ok_or_else(||"互动策略不存在".to_owned())?;
+    let summary=sqlx::query_as::<_,(i64,Option<i64>,Option<i64>,Option<i64>,Option<i64>,Option<i64>)>(
+        "SELECT COUNT(*),
+          SUM(CASE WHEN i.status='awaiting_approval' THEN 1 ELSE 0 END),
+          SUM(CASE WHEN i.status='queued' THEN 1 ELSE 0 END),
+          SUM(CASE WHEN i.status='sent' THEN 1 ELSE 0 END),
+          SUM(CASE WHEN i.scheduled_at IS NOT NULL THEN 1 ELSE 0 END),
+          SUM(CASE WHEN EXISTS(SELECT 1 FROM engagement_plan_item_evidence e WHERE e.item_id=i.id) THEN 1 ELSE 0 END)
+         FROM engagement_plan_item i JOIN contact c ON c.id=i.contact_id
+         WHERE i.plan_id=? AND (? IS NULL OR c.display_name LIKE ? OR COALESCE(c.remark,'') LIKE ?)")
+        .bind(plan_id.trim()).bind(like.as_deref()).bind(like.as_deref()).bind(like.as_deref())
+        .fetch_one(&state.database_pool).await.map_err(|error|format!("汇总互动方案失败：{error}"))?;
     let rows=sqlx::query_as::<_,(String,String,String,String,String,Option<String>,String,String)>(
         "SELECT i.id,c.display_name,i.conversation_id,i.message_text,i.rationale,i.scheduled_at,i.status,i.contact_id
          FROM engagement_plan_item i JOIN contact c ON c.id=i.contact_id
-         WHERE i.plan_id=? ORDER BY c.display_name COLLATE NOCASE,i.id LIMIT 20")
-        .bind(plan_id.trim()).fetch_all(&state.database_pool).await
+         WHERE i.plan_id=? AND (? IS NULL OR c.display_name LIKE ? OR COALESCE(c.remark,'') LIKE ?)
+         ORDER BY c.display_name COLLATE NOCASE,i.id LIMIT ? OFFSET ?")
+        .bind(plan_id.trim()).bind(like.as_deref()).bind(like.as_deref()).bind(like.as_deref())
+        .bind(limit).bind(offset).fetch_all(&state.database_pool).await
         .map_err(|error|format!("读取互动消息预览失败：{error}"))?;
-    let mut sample=Vec::new();
+    let mut items=Vec::new();
     for (item_id,name,conversation_id,message_text,rationale,scheduled_at,status,contact_id) in rows {
         let evidence=sqlx::query_as::<_,(String,Option<String>,String)>(
             "SELECT m.id,m.content_text,m.source_created_at FROM engagement_plan_item_evidence e JOIN message m ON m.id=e.message_id WHERE e.item_id=? ORDER BY m.source_created_at,m.id LIMIT 5")
             .bind(&item_id).fetch_all(&state.database_pool).await
             .map_err(|error|format!("读取互动证据失败：{error}"))?;
-        sample.push(serde_json::json!({"itemId":item_id,"contactId":contact_id,"recipientName":name,"conversationId":conversation_id,
+        items.push(serde_json::json!({"itemId":item_id,"contactId":contact_id,"recipientName":name,"conversationId":conversation_id,
             "messageText":message_text,"rationale":rationale,"scheduledAt":scheduled_at,"status":status,
             "evidence":evidence.into_iter().map(|(id,content,created_at)|serde_json::json!({"messageId":id,"content":content,"createdAt":created_at})).collect::<Vec<_>>()}));
     }
+    let total=summary.0;
     Ok(serde_json::json!({"planId":plan_id,"title":plan.0,"objective":plan.1,"rationale":plan.2,"status":plan.3,
         "accountId":plan.4,"recipientCount":plan.5,"maxPerDay":plan.6,"maxPerHour":plan.7,
-        "quietHoursStart":plan.8,"quietHoursEnd":plan.9,"sampleSize":sample.len(),"sample":sample,
-        "approvalScope":"Approval applies to the exact immutable plan containing every recipient draft, not only this 20-recipient sample."}))
+        "quietHoursStart":plan.8,"quietHoursEnd":plan.9,
+        "summary":{"matchedRecipients":total,"awaitingApproval":summary.1.unwrap_or(0),"queued":summary.2.unwrap_or(0),
+            "sent":summary.3.unwrap_or(0),"scheduled":summary.4.unwrap_or(0),"withEvidence":summary.5.unwrap_or(0)},
+        "offset":offset,"limit":limit,"totalMatching":total,"hasMore":offset+(items.len() as i64)<total,
+        "recipientQuery":query,"items":items,
+        "approvalScope":"Approval applies to the exact immutable full plan. Use the page controls or recipient filter to inspect individual drafts; the aggregate counts cover the entire matched set."}))
 }
 
 #[tauri::command]
