@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use tauri::State;
+use tauri::{Manager, State};
 use wxflow_core::{
     import_bundle::{ImportBundleAdapter, ImportBundleV1},
     source::SourceAdapter,
@@ -14,6 +14,24 @@ use crate::RuntimeState;
 #[tauri::command]
 pub fn discover_wechat_accounts() -> Result<Vec<wxflow_core::wechat::WeChatAccountDiscovery>, String> {
     wxflow_core::wechat::discover_accounts()
+}
+
+#[tauri::command]
+pub fn inspect_wechat_database(
+    account_root: String,
+    relative_path: String,
+    key_candidate: Option<String>,
+    app: tauri::AppHandle,
+) -> Result<wxflow_core::wechat_schema::DatabaseSchemaReport, String> {
+    let cache_root = app.path().app_cache_dir()
+        .map_err(|error| format!("无法获取 wxflow 缓存目录: {error}"))?
+        .join("wechat-snapshots");
+    wxflow_core::wechat_schema::inspect_database_file(
+        std::path::Path::new(&account_root),
+        &relative_path,
+        &cache_root,
+        key_candidate.as_deref(),
+    )
 }
 
 #[tauri::command]
