@@ -104,7 +104,7 @@ struct ProposeCustomerInsightArgs {
     description: String,
     /// Confidence from 0.0 to 1.0.
     confidence: f64,
-    /// One or more local message IDs in the same account. May include customer or operator messages.
+    /// One or more local message IDs from this contact's direct conversation. May include customer or operator messages.
     evidence_message_ids: Vec<String>,
     /// Optional local conversation ID; if supplied it must be in the contact's account.
     conversation_id: Option<String>,
