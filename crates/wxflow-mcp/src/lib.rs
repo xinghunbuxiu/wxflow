@@ -677,9 +677,22 @@ impl WxflowMcp {
         let candidates=sqlx::query_as::<_,(String,String,String,f64,String)>(
             "SELECT id,candidate_type,description,confidence,review_status FROM customer_insight_candidate WHERE contact_id=? AND review_status IN ('pending','deferred') ORDER BY created_at DESC,id DESC LIMIT 50"
         ).bind(args.contact_id.trim()).fetch_all(&self.pool).await.map_err(db_error)?;
-        let candidate_items:Vec<serde_json::Value>=candidates.into_iter().map(|(id,kind,description,confidence,status)|serde_json::json!({
-            "candidateId":id,"candidateType":kind,"description":description,"confidence":confidence,"reviewStatus":status
-        })).collect();
+        let mut candidate_items=Vec::new();
+        for (id,kind,description,confidence,status) in candidates {
+            let evidence=sqlx::query_as::<_,(String,String,Option<String>,Option<String>)>(
+                "SELECT e.message_id,e.evidence_role,e.message_observation_id,COALESCE(o.content_text,e.excerpt)
+                 FROM customer_insight_candidate_evidence e
+                 LEFT JOIN message_observation o ON o.id=e.message_observation_id
+                 WHERE e.candidate_id=? ORDER BY e.message_id,e.evidence_role"
+            ).bind(&id).fetch_all(&self.pool).await.map_err(db_error)?;
+            candidate_items.push(serde_json::json!({
+                "candidateId":id,"candidateType":kind,"description":description,"confidence":confidence,
+                "reviewStatus":status,
+                "evidence":evidence.into_iter().map(|(message_id,role,observation,content)|serde_json::json!({
+                    "messageId":message_id,"evidenceRole":role,"messageObservationId":observation,"sourceContent":content
+                })).collect::<Vec<_>>()
+            }));
+        }
         let result=serde_json::json!({
             "scope":{"contactId":contact.0,"contactDisplayName":contact.4,"accountId":contact.1,"conversationId":conversation_id},
             "messageCount":message_items.len(),"messages":message_items,
