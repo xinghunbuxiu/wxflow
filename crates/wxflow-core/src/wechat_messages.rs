@@ -445,6 +445,36 @@ mod tests {
     }
 
     #[test]
+    fn reads_messages_from_alternate_versioned_column_aliases() {
+        let connection = Connection::open_in_memory().unwrap();
+        connection.execute_batch(
+            "CREATE TABLE Msg_alias(
+               msg_local_id INTEGER PRIMARY KEY, message_svr_id INTEGER,
+               message_type INTEGER, sequence INTEGER, timestamp INTEGER,
+               content TEXT
+             );
+             INSERT INTO Msg_alias VALUES(3,303,1,900,901,'alias payload');"
+        ).unwrap();
+        let schemas = crate::wechat_db::inspect_schema(&connection).unwrap();
+        let messages = read_message_rows(&connection, &schemas, 10).unwrap();
+        assert_eq!(messages.len(),1);
+        assert_eq!(messages[0].local_id,Some(3));
+        assert_eq!(messages[0].server_id,Some(303));
+        assert_eq!(messages[0].local_type,Some(1));
+        assert_eq!(messages[0].create_time,Some(901));
+        assert_eq!(messages[0].content.as_deref(),Some("alias payload"));
+    }
+
+    #[test]
+    fn does_not_strip_group_sender_prefix_from_unresolved_or_direct_conversations() {
+        let mut content = Some("wxid_alice:\\nhello".to_owned());
+        assert_eq!(extract_group_sender_prefix(&mut content,false),None);
+        assert_eq!(content.as_deref(),Some("wxid_alice:\\nhello"));
+        let mut invalid = Some("nickname: hello".to_owned());
+        assert_eq!(extract_group_sender_prefix(&mut invalid,true),None);
+    }
+
+    #[test]
     fn enforces_the_shared_content_budget_before_copying_plain_text() {
         let connection = Connection::open_in_memory().unwrap();
         connection.execute_batch("CREATE TABLE Msg_budget(local_id INTEGER, create_time INTEGER, message_content TEXT, local_type INTEGER);").unwrap();
