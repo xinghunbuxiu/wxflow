@@ -44,3 +44,14 @@ The implementations may share the core request/receipt types, queue policy and a
 - Human pause/cancel must be rechecked immediately before submission. A plan approval is not permission to bypass these runtime guards.
 
 No concrete Windows or macOS WeChat transport is registered yet. The application intentionally reports sending as unavailable until one meets this contract.
+
+
+## Implemented queue execution boundary
+
+The core now includes a single-item dispatcher. It atomically claims one approved, due item with a lease, resolves account/contact/conversation identities from the local graph, rejects non-direct conversations, rechecks approval immediately before calling the adapter, applies account-wide sent-message rate limits, and serializes UI sends with one active lock per WeChat account.
+
+A plan with quiet hours is deferred until an explicit timezone is available; the dispatcher does not guess whether the host timezone matches the user's. Definite provider rejection is recorded as failed. A missing, mismatched or uncertain receipt is placed in `engagement_delivery_hold`, exposed separately in the desktop queue summary, and excluded from future automatic claims. If a process disappears while a send is in flight, the expired lease is also quarantined as unknown rather than retried.
+
+The native preflight reports whether the WeChat process is present and whether the desktop accessibility API can be used. macOS uses the Accessibility trust check; Windows initializes UI Automation. These checks establish only that UI inspection may be possible, not that WeChat selectors or message receipts are validated. The desktop explicitly continues to report `readyForSending=false`.
+
+The dispatcher is implemented but not yet started by a background worker, and no concrete WeChat transport is registered. The remaining work is the platform-specific WeChat control/receipt implementation, then worker lifecycle and reconciliation UI. Do not interpret a queued item or a successful accessibility preflight as a sent message.
