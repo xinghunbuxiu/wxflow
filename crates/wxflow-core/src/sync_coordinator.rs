@@ -291,7 +291,7 @@ mod tests {
 
         let coordinator = SyncCoordinator::new(SyncStore::new(db.pool()));
         let first = coordinator.sync_source(&registry, "test-import-instance").await.unwrap();
-        let second = coordinator.sync_source(&registry, "wx_export").await.unwrap();
+        let second = coordinator.sync_source(&registry, "test-import-instance").await.unwrap();
 
         assert_eq!(first.accounts_seen, 1);
         assert_eq!(first.accounts_succeeded, 1);
