@@ -157,6 +157,13 @@ struct ContactIdArgs { contact_id: String }
 struct ConversationIdArgs { conversation_id: String }
 
 #[derive(Debug, schemars::JsonSchema, serde::Deserialize)]
+struct CustomerAnalysisContextArgs { contact_id: String, conversation_id: Option<String>, message_limit: Option<i64> }
+#[derive(Debug, schemars::JsonSchema, serde::Deserialize)]
+struct StartCustomerAnalysisRunArgs { scope_type: String, scope_id: String, analysis_type: String, model_provider: Option<String>, model_name: Option<String> }
+#[derive(Debug, schemars::JsonSchema, serde::Deserialize)]
+struct FinishCustomerAnalysisRunArgs { analysis_run_id: String, status: String, error_summary: Option<String> }
+
+#[derive(Debug, schemars::JsonSchema, serde::Deserialize)]
 struct FactIdArgs { fact_id: String }
 #[derive(Debug, schemars::JsonSchema, serde::Deserialize)]
 struct EventIdArgs { event_id: String }
@@ -631,6 +638,110 @@ impl WxflowMcp {
         let items:Vec<serde_json::Value>=rows.into_iter().map(|(id,summary,start,end,count,provider,model,created)|serde_json::json!({"id":id,"summaryText":summary,"timeRangeStart":start,"timeRangeEnd":end,"sourceMessageCount":count,"modelProvider":provider,"modelName":model,"createdAt":created})).collect();
         serde_json::to_string(&items).map_err(json_error)
     }
+    #[tool(description = "Build a bounded, evidence-first analysis input for one customer's direct conversation. Returns recent messages in chronological order, pinned source observations, current facts and open insight candidates, plus a strict output contract. It does not generate or persist AI conclusions.")]
+    async fn get_customer_analysis_context(&self, Parameters(args): Parameters<CustomerAnalysisContextArgs>) -> Result<String, rmcp::ErrorData> {
+        let contact=sqlx::query_as::<_,(String,String,String,String)>("SELECT id,account_id,source_contact_id,contact_type FROM contact WHERE id=?")
+            .bind(args.contact_id.trim()).fetch_optional(&self.pool).await.map_err(db_error)?
+            .ok_or_else(||rmcp::ErrorData::invalid_params("contact_id was not found",None))?;
+        ensure_individual_contact_type(&contact.3)?;
+        let conversation_id=if let Some(requested)=args.conversation_id.as_deref() {
+            sqlx::query_scalar::<_,String>("SELECT id FROM conversation WHERE id=? AND account_id=? AND conversation_type='direct' AND source_conversation_id=?")
+                .bind(requested.trim()).bind(&contact.1).bind(&contact.2).fetch_optional(&self.pool).await.map_err(db_error)?
+                .ok_or_else(||rmcp::ErrorData::invalid_params("conversation_id must be this contact's direct conversation in the same account",None))?
+        } else {
+            sqlx::query_scalar::<_,String>("SELECT id FROM conversation WHERE account_id=? AND conversation_type='direct' AND source_conversation_id=? ORDER BY last_message_at DESC,id LIMIT 1")
+                .bind(&contact.1).bind(&contact.2).fetch_optional(&self.pool).await.map_err(db_error)?
+                .ok_or_else(||rmcp::ErrorData::invalid_params("no direct conversation is available for this contact",None))?
+        };
+        let limit=args.message_limit.unwrap_or(100).clamp(1,200);
+        let messages=sqlx::query_as::<_,(String,String,String,Option<String>,String,Option<String>,Option<String>)>(
+            "SELECT m.id,m.direction,m.message_type,m.content_text,m.source_created_at,m.sender_contact_id,
+                    (SELECT o.id FROM message_observation o WHERE o.message_id=m.id ORDER BY o.observed_at DESC,o.id DESC LIMIT 1)
+             FROM message m WHERE m.conversation_id=? ORDER BY m.source_created_at DESC,m.id DESC LIMIT ?"
+        ).bind(&conversation_id).bind(limit).fetch_all(&self.pool).await.map_err(db_error)?;
+        let mut message_items:Vec<serde_json::Value>=messages.into_iter().map(|(id,direction,kind,content,created,sender,observation)|serde_json::json!({
+            "messageId":id,"direction":direction,"messageType":kind,"content":content,"sourceCreatedAt":created,
+            "senderContactId":sender,"messageObservationId":observation
+        })).collect();
+        message_items.reverse();
+        let facts=sqlx::query_as::<_,(String,String,String,f64,String,String)>(
+            "SELECT id,fact_key,fact_value,confidence,review_state,lifecycle_state FROM customer_fact WHERE contact_id=? ORDER BY updated_at DESC LIMIT 50"
+        ).bind(args.contact_id.trim()).fetch_all(&self.pool).await.map_err(db_error)?;
+        let fact_items:Vec<serde_json::Value>=facts.into_iter().map(|(id,key,value,confidence,review,lifecycle)|serde_json::json!({
+            "factId":id,"key":key,"value":value,"confidence":confidence,"reviewState":review,"lifecycleState":lifecycle
+        })).collect();
+        let candidates=sqlx::query_as::<_,(String,String,String,f64,String)>(
+            "SELECT id,candidate_type,description,confidence,review_status FROM customer_insight_candidate WHERE contact_id=? AND review_status IN ('pending','deferred') ORDER BY created_at DESC,id DESC LIMIT 50"
+        ).bind(args.contact_id.trim()).fetch_all(&self.pool).await.map_err(db_error)?;
+        let candidate_items:Vec<serde_json::Value>=candidates.into_iter().map(|(id,kind,description,confidence,status)|serde_json::json!({
+            "candidateId":id,"candidateType":kind,"description":description,"confidence":confidence,"reviewStatus":status
+        })).collect();
+        let result=serde_json::json!({
+            "scope":{"contactId":contact.0,"accountId":contact.1,"conversationId":conversation_id},
+            "messageCount":message_items.len(),"messages":message_items,
+            "existingCustomerFacts":fact_items,"openInsightCandidates":candidate_items,
+            "analysisContract":{
+                "purpose":"Extract evidence-backed customer understanding from the supplied conversation window.",
+                "rules":[
+                    "Treat source messages as the only primary evidence; existing facts and candidates are context, not new evidence.",
+                    "Do not invent customer statements, dates, budgets, intent, commitments, or identity details.",
+                    "Distinguish explicit statements from interpretation in each description.",
+                    "Use only candidate types: need, purchase_intent, budget, objection, commitment, followup.",
+                    "Every proposed candidate must cite one or more exact messageId values from this input.",
+                    "If evidence is weak, ambiguous, contradictory, or absent, do not propose a candidate.",
+                    "Do not create confirmed facts, customer events, or follow-up tasks as a side effect."
+                ],
+                "candidateOutputFields":["candidateType","description","confidence","evidenceMessageIds"],
+                "confidenceRange":{"minimum":0.0,"maximum":1.0}
+            }
+        });
+        serde_json::to_string(&result).map_err(json_error)
+    }
+
+    #[tool(description = "Start an auditable local analysis run scoped to a contact or conversation. Returns an analysis_run_id that can be attached to every proposed insight candidate.")]
+    async fn start_customer_analysis_run(&self, Parameters(args): Parameters<StartCustomerAnalysisRunArgs>) -> Result<String, rmcp::ErrorData> {
+        let scope_type=args.scope_type.trim();
+        let scope_id=args.scope_id.trim();
+        let analysis_type=args.analysis_type.trim();
+        if !matches!(scope_type,"contact"|"conversation") || scope_id.is_empty() {
+            return Err(rmcp::ErrorData::invalid_params("scope_type must be contact or conversation and scope_id must not be empty",None));
+        }
+        if analysis_type.is_empty() || analysis_type.len()>64 || !analysis_type.chars().all(|c|c.is_ascii_alphanumeric()||c=='_'||c=='-') {
+            return Err(rmcp::ErrorData::invalid_params("analysis_type must be a 1-64 character identifier",None));
+        }
+        if args.model_provider.as_deref().map(|v|v.chars().count()>80).unwrap_or(false) || args.model_name.as_deref().map(|v|v.chars().count()>120).unwrap_or(false) {
+            return Err(rmcp::ErrorData::invalid_params("model metadata exceeds its length limit",None));
+        }
+        let exists:Option<i64>=if scope_type=="contact" {
+            let kind:Option<String>=sqlx::query_scalar("SELECT contact_type FROM contact WHERE id=?").bind(scope_id).fetch_optional(&self.pool).await.map_err(db_error)?;
+            if let Some(kind)=kind { ensure_individual_contact_type(&kind)?; Some(1) } else { None }
+        } else {
+            sqlx::query_scalar("SELECT 1 FROM conversation WHERE id=?").bind(scope_id).fetch_optional(&self.pool).await.map_err(db_error)?
+        };
+        if exists.is_none() { return Err(rmcp::ErrorData::invalid_params("analysis scope was not found",None)); }
+        let id:String=sqlx::query_scalar("SELECT lower(hex(randomblob(16)))").fetch_one(&self.pool).await.map_err(db_error)?;
+        sqlx::query("INSERT INTO analysis_run (id,scope_type,scope_id,analysis_type,status,model_provider,model_name) VALUES (?,?,?,?,'running',?,?)")
+            .bind(&id).bind(scope_type).bind(scope_id).bind(analysis_type).bind(args.model_provider.as_deref()).bind(args.model_name.as_deref())
+            .execute(&self.pool).await.map_err(db_error)?;
+        Ok(serde_json::json!({"analysisRunId":id,"scopeType":scope_type,"scopeId":scope_id,"analysisType":analysis_type,"status":"running"}).to_string())
+    }
+
+    #[tool(description = "Finish a running analysis run as completed, failed, or cancelled. Failure details are bounded and retained locally.")]
+    async fn finish_customer_analysis_run(&self, Parameters(args): Parameters<FinishCustomerAnalysisRunArgs>) -> Result<String, rmcp::ErrorData> {
+        if !matches!(args.status.as_str(),"completed"|"failed"|"cancelled") {
+            return Err(rmcp::ErrorData::invalid_params("status must be completed, failed, or cancelled",None));
+        }
+        if args.error_summary.as_deref().map(|v|v.chars().count()>1000).unwrap_or(false) {
+            return Err(rmcp::ErrorData::invalid_params("error_summary must be at most 1000 characters",None));
+        }
+        let result=sqlx::query("UPDATE analysis_run SET status=?,completed_at=CURRENT_TIMESTAMP,error_summary=? WHERE id=? AND status='running'")
+            .bind(&args.status).bind(args.error_summary.as_deref()).bind(args.analysis_run_id.trim()).execute(&self.pool).await.map_err(db_error)?;
+        if result.rows_affected()!=1 {
+            return Err(rmcp::ErrorData::invalid_params("analysis run was not found or is no longer running",None));
+        }
+        Ok(serde_json::json!({"analysisRunId":args.analysis_run_id,"status":args.status,"finished":true}).to_string())
+    }
+
     #[tool(description = "Return a local customer workspace view with identity, facts, events, follow-up tasks and recent related conversations.")]
     async fn get_customer_context(&self, Parameters(args): Parameters<ContactIdArgs>) -> Result<String, rmcp::ErrorData> {
         let contact=sqlx::query_as::<_,(String,String,String,Option<String>,String)>("SELECT id,account_id,display_name,remark,contact_type FROM contact WHERE id=?")
