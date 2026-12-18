@@ -8,13 +8,17 @@ pub fn inspect_tree() -> Result<serde_json::Value,String> {
     if !axuielement::prelude::is_process_trusted() {
         return Err("macOS Accessibility permission is not granted to wxflow".to_owned());
     }
-    let output=std::process::Command::new("pgrep").args(["-x","WeChat"]).output()
-        .or_else(|_|std::process::Command::new("pgrep").args(["-x","Weixin"]).output())
-        .map_err(|e|format!("无法查询 WeChat 进程：{e}"))?;
-    let pid_text=String::from_utf8_lossy(&output.stdout);
-    let pid=pid_text.lines().next()
-        .ok_or_else(||"未检测到 WeChat / Weixin 桌面进程，请先打开官方微信".to_owned())?.trim().parse::<i32>()
-        .map_err(|e|format!("WeChat 进程号无效：{e}"))?;
+    let mut pid=None;
+    for process_name in ["WeChat","Weixin"] {
+        let output=std::process::Command::new("pgrep").args(["-x",process_name]).output()
+            .map_err(|e|format!("无法查询 WeChat 进程：{e}"))?;
+        if output.status.success() {
+            pid=String::from_utf8_lossy(&output.stdout).lines().next()
+                .and_then(|line|line.trim().parse::<i32>().ok());
+            if pid.is_some() { break; }
+        }
+    }
+    let pid=pid.ok_or_else(||"未检测到 WeChat / Weixin 桌面进程，请先打开官方微信".to_owned())?;
     let app=AXUIElement::from_pid(pid).ok_or_else(||"无法创建 WeChat 辅助功能对象".to_owned())?;
     app.set_timeout(1.0).map_err(|e|format!("设置辅助功能超时失败：{e}"))?;
     let mut remaining=700usize;
