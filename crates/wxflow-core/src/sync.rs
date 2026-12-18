@@ -302,11 +302,12 @@ mod tests {
             "test",
             "instance-two",
             &SourceAccount {
-                source_account_id: "account-2".into(),
-                display_name: Some("Second account".into()),
+                source_account_id: "account-1".into(),
+                display_name: Some("Same upstream account in second instance".into()),
                 status: "ready".into(),
             },
         ).await.unwrap();
+        assert_ne!(first_account_id, second_account_id);
 
         let same_contact = |name: &str| crate::source::SourceContact {
             source_contact_id: "same-contact-id".into(),
