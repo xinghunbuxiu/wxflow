@@ -94,3 +94,42 @@ Engagement plans now persist `quiet_hours_timezone`. The MCP plan-creation contr
 ## Stable direct-conversation identity
 
 The queue now resolves and carries the provider-side `source_conversation_id` separately from wxflow's local conversation row ID. Before claiming a send, the source conversation ID must exactly match the target contact's stable source ID and the conversation must be direct and belong to the same account. The adapter receives both local and provider identifiers. A successful receipt must echo the exact verified source account, contact and conversation IDs; any mismatch is quarantined as an unknown outcome. Nickname-only targeting is not sufficient.
+
+## wxauto-mcp / wxauto send-path teardown
+
+The inspected public source is pinned to the wxauto-mcp repository implementation, not inferred from its README:
+
+- MCP entry point: `api_messages.send_message(msg, who, at, exact)` rejects an empty body, gets the wrapper, parses the optional @ list, then delegates to `wrapper.send_message(...)`.
+- Wrapper: `WeChatWrapper.send_message` requires `is_online()`, takes a process-wide re-entrant lock, and calls `self.wx.SendMsg(msg=msg, who=who, clear=clear, at=at, exact=exact)`.
+- Recipient selection: `chat_with` calls `self.wx.ChatWith(who, exact)`, then reads `ChatInfo()` and compares `chat_name == who`.
+- Dependency: the wrapper imports `wxautox4.WeChat`, `authenticate` and `check_license`. It refuses initialization when wxautox4 is unavailable and requires an activation/license state. wxauto-mcp is therefore not a self-contained native send implementation.
+
+Reference files:
+- https://github.com/cluic/wxauto-mcp/blob/main/src/wxauto_mcp/wxauto_mcp/api_messages.py
+- https://github.com/cluic/wxauto-mcp/blob/main/src/wxauto_mcp/wxauto_mcp/core/wechat_wrapper.py
+
+The older public `cluic/wxauto` source exposes the underlying Windows UI Automation technique more directly. Its `ChatWnd.SendMsg` sequence is: show/raise the target chat window; focus the edit control; paste message text through the clipboard; wait until the edit control reports a non-empty value; then send Enter. Its chat switching path uses a search control and verifies the resulting chat name. The implementation uses Windows-specific window handles, UIA controls and clipboard helpers; it is not a macOS implementation.
+
+Reference source:
+- https://github.com/cluic/wxauto/blob/main/wxauto/elements.py
+
+### What wxflow will reuse conceptually
+
+1. Use the official desktop client's own UI Automation / Accessibility tree, not database writes or protocol injection.
+2. Bring the exact target WeChat process/window to the foreground.
+3. Resolve the conversation before touching the composer.
+4. Focus the composer, insert text, and submit only after all preflight checks pass.
+5. Serialize UI actions per process/account.
+
+### What wxflow must improve rather than copy
+
+- Display-name equality is not a stable recipient identity. wxflow must resolve the local contact's source ID and reject ambiguous display names; a UI title match alone is not enough to claim a verified recipient.
+- wxauto-mcp's wrapper retries `SendMsg` twice. wxflow must not repeat a submission after timeout or uncertain UI state because the first Enter may already have sent the message.
+- wxauto-mcp treats a successful wrapper response as success, but it does not return a provider message ID or independently prove that the outgoing message appeared in the intended conversation. wxflow must keep the item unknown/quarantined until a verifiable outgoing receipt is observed.
+- The UIA clipboard/paste technique is Windows-only. macOS requires a separate AXUIElement implementation and explicit Accessibility permission; do not share Windows selectors or assume identical UI structure.
+- The wxauto-mcp wrapper depends on wxautox4 activation/licensing. wxflow will not bundle or call wxauto-mcp/wxautox4 at runtime.
+
+### Implementation gate
+
+The reference establishes that desktop UI automation can submit messages, so a native transport is technically feasible. It does not establish safe recipient/account verification or delivery receipts for every supported WeChat version. wxflow must implement platform drivers against the actual installed-client control tree and only enable sending after the account/contact/conversation checks and outgoing-receipt path are grounded and verified. Until then, `dispatchEnabled=false` remains intentional, not a product limitation or a reason to abandon the send feature.
+
