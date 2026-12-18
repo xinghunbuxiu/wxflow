@@ -264,6 +264,16 @@ fn invalid(message: impl Into<String>) -> Box<dyn std::error::Error + Send + Syn
 mod tests {
     use super::*;
 
+
+    #[test]
+    fn older_v1_bundle_defaults_to_legacy_instance() {
+        let bundle: ImportBundleV1 = serde_json::from_str(
+            r#"{"schema_version":1,"source_type":"wxauto","exported_at":"2026-12-18T12:00:00+08:00","accounts":[]}"#
+        ).unwrap();
+        assert_eq!(bundle.source_instance_id, "legacy-default");
+        assert!(bundle.validate().is_ok());
+    }
+
     #[test]
     fn rejects_duplicate_message_ids_within_a_conversation() {
         let bundle = ImportBundleV1 {
