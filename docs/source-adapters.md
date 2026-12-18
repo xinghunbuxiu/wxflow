@@ -52,13 +52,30 @@ All paginated operations return `items`, an opaque `next_cursor`, and
 - A missing record in a later provider response is not proof that it should be
   deleted locally.
 
-## WeFlow integration
+## WeFlow integration and platform split
 
-A future WeFlow adapter may call its documented local integration operations
-(accounts, contacts, conversations, message listing, search, and export).
-It must live in a separate adapter module and map responses into the normalized
-contract. No WeFlow implementation code or private data structures belong in
-`wxflow-core`.
+The upstream WeFlow repository currently describes its desktop application as
+Windows 10/11 x64 only and distributes a Windows executable. It is licensed
+CC BY-NC-SA 4.0. Therefore:
+
+- Treat WeFlow as an optional Windows source provider, not a runtime dependency
+  of wxflow and not the universal source adapter.
+- Do not copy, vendor, adapt, or redistribute WeFlow implementation code as
+  part of wxflow without separate permission appropriate to the intended use.
+- Keep the normalized adapter contract platform-neutral. The Windows provider
+  may connect to WeFlow's documented local API when its exact API contract is
+  verified against the selected release.
+- macOS Intel must use an independent provider path. The first safe fallback
+  is a user-selected import/export ingestion adapter; it must not claim live
+  synchronization. A native macOS live adapter is a separate capability that
+  must be validated before it is advertised.
+- If a provider is unavailable on one platform, the desktop app, SQLite,
+  customer memory, and MCP remain usable. Report provider capability and
+  limitations explicitly instead of failing application startup.
+
+No WeFlow implementation code or private data structures belong in
+`wxflow-core`. The upstream README and license must be rechecked before each
+integration/release because platform support and licensing may change.
 
 Live event streaming is not assumed. Initial synchronization uses pagination
 and explicit refresh; event-driven updates can be added only after the source
