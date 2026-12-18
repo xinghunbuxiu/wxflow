@@ -18,13 +18,15 @@ Discovery skips symlinks, bounds recursion depth and file count, and does not in
 
 `wxflow_core::wechat_db` builds a bundled SQLCipher-enabled SQLite implementation. It opens source databases with `READ_ONLY`, accepts one 32-byte key per database in memory, configures SQLCipher 4 compatibility, enables `query_only`, validates the schema, and exposes table/column inspection. The key type redacts debug output and zeroizes its backing bytes on drop.
 
-The database reader does not acquire keys itself. Key acquisition is a separate platform-specific layer and is not yet implemented. No key is written to wxflow's SQLite database or configuration files.
+The database reader does not acquire keys itself. The observed desktop format uses a distinct raw key per database, with the database salt embedded in the file header; a candidate must be matched to that exact file rather than reused account-wide. A parser for the observed 96-hex key-plus-salt candidate format is implemented in `wechat_keys`, but the platform-specific acquisition provider is not yet implemented. No key is written to wxflow's SQLite database or configuration files.
+
+Before SQLCipher access, `DatabaseSnapshot` copies the database and its `-wal` sidecar into a wxflow-owned private cache directory and checks source file metadata for stability. SQLite may create its `-shm` file only inside that cache. This is necessary because current message data can remain in WAL pages; reading only the main database can silently omit recent messages. Snapshot acquisition retries when the source changes during copying.
 
 ### 3. Next implementation stages
 
-1. macOS Apple Silicon: discover the running WeChat process and implement a permission-aware, versioned key-acquisition provider.
+1. macOS Apple Silicon: discover the running WeChat process and implement an explicit, permission-aware, versioned key-acquisition provider. Do not silently re-sign, patch, or modify the WeChat application; do not request root as an automatic prerequisite.
 2. Validate candidate key material against each database independently; never assume one account-wide or global key.
-3. Read the database schema and map contacts, sessions, message shards and media indexes using observed table/column signatures.
+3. Read the database schema and map contacts, sessions, message shards and media indexes using observed table/column signatures. A message shard may contain a separate message table for each conversation; discover these by schema signature rather than assuming one fixed table name.
 4. Decode message content while preserving raw values and explicit unsupported-format gaps.
 5. Add WAL-aware snapshot consistency and incremental change detection.
 6. Add Windows x64 and macOS Intel key-acquisition providers against the same core interfaces.
