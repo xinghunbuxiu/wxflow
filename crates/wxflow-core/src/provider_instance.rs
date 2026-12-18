@@ -81,6 +81,7 @@ impl ProviderInstanceStore {
                 "config_json must be a JSON object".to_owned(),
             ));
         }
+        validate_config_secrets(&config)?;
 
         let id = Uuid::new_v4().to_string();
         sqlx::query(
@@ -159,6 +160,40 @@ impl ProviderInstanceStore {
     }
 }
 
+/// Provider configuration is persisted in SQLite and must never contain credentials.
+/// Secrets belong in the operating-system credential store and are referenced by ID.
+fn validate_config_secrets(value: &serde_json::Value) -> Result<(), ProviderInstanceError> {
+    const FORBIDDEN_KEY_PARTS: &[&str] = &[
+        "token", "password", "passwd", "secret", "apikey", "cookie",
+        "authorization", "authheader", "privatekey", "credential",
+    ];
+
+    match value {
+        serde_json::Value::Object(object) => {
+            for (key, child) in object {
+                let normalized: String = key
+                    .chars()
+                    .filter(|character| character.is_ascii_alphanumeric())
+                    .flat_map(char::to_lowercase)
+                    .collect();
+                if FORBIDDEN_KEY_PARTS.iter().any(|part| normalized.contains(part)) {
+                    return Err(ProviderInstanceError::InvalidInput(format!(
+                        "config_json contains a sensitive field name '{key}'; store secrets in the OS credential store and reference them by ID"
+                    )));
+                }
+                validate_config_secrets(child)?;
+            }
+        }
+        serde_json::Value::Array(items) => {
+            for item in items {
+                validate_config_secrets(item)?;
+            }
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
 type InstanceRow = (String, String, String, String, String, i64, String, Option<String>, String, String, Option<String>);
 
 fn map_row(row: InstanceRow) -> Result<ProviderInstance, ProviderInstanceError> {
@@ -235,6 +270,34 @@ mod tests {
             )"
         ).execute(&pool).await.unwrap();
         ProviderInstanceStore::new(pool)
+    }
+
+    #[tokio::test]
+    async fn config_rejects_sensitive_fields_recursively() {
+        let store = store().await;
+        for config in [
+            r#"{"access_token":"secret"}"#,
+            r#"{"nested":{"api-key":"secret"}}"#,
+            r#"{"items":[{"sessionCookie":"secret"}]}"#,
+            r#"{"AUTHORIZATION":"Bearer secret"}"#,
+        ] {
+            let result = store.create("wxauto", "Unsafe config", ProviderPlatform::Any, config).await;
+            assert!(matches!(result, Err(ProviderInstanceError::InvalidInput(_))));
+        }
+    }
+
+    #[tokio::test]
+    async fn config_accepts_non_secret_settings_and_rejects_non_objects() {
+        let store = store().await;
+        let instance = store.create(
+            "wxauto", "Safe config", ProviderPlatform::Any,
+            r#"{"pollIntervalMs":1500,"windowTitle":"WeChat","options":{"readHistory":true}}"#,
+        ).await.unwrap();
+        assert_eq!(instance.lifecycle_state, "configured");
+        assert!(matches!(
+            store.create("wxauto", "Array config", ProviderPlatform::Any, "[]").await,
+            Err(ProviderInstanceError::InvalidInput(_))
+        ));
     }
 
     #[tokio::test]

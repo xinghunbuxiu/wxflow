@@ -124,6 +124,12 @@ impl std::fmt::Display for ProviderRuntimeError {
     }
 }
 
+impl From<ProviderInstanceError> for ProviderRuntimeError {
+    fn from(error: ProviderInstanceError) -> Self {
+        Self::Store(error)
+    }
+}
+
 impl std::error::Error for ProviderRuntimeError {}
 
 
