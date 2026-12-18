@@ -55,3 +55,16 @@ A plan with quiet hours is deferred until an explicit timezone is available; the
 The native preflight reports whether the WeChat process is present and whether the desktop accessibility API can be used. macOS uses the Accessibility trust check; Windows initializes UI Automation. These checks establish only that UI inspection may be possible, not that WeChat selectors or message receipts are validated. The desktop explicitly continues to report `readyForSending=false`.
 
 The dispatcher is implemented but not yet started by a background worker, and no concrete WeChat transport is registered. The remaining work is the platform-specific WeChat control/receipt implementation, then worker lifecycle and reconciliation UI. Do not interpret a queued item or a successful accessibility preflight as a sent message.
+
+
+## Manual reconciliation
+
+When a transport times out, its receipt is mismatched, or the process exits during submission, the item is quarantined and shown in the desktop UI. The user must inspect the actual WeChat conversation and explicitly choose either “sent” or “not sent”. Choosing “not sent” does not resend automatically; a second explicit action is required to requeue it. Choosing “sent” records a human reconciliation event and moves the queue item to sent. The audit stream records the original uncertain outcome and the later operator decision separately.
+
+The app's local notification poller surfaces new strategy and delivery notifications while wxflow is running. The native OS notification plugin is used; this is not a cloud push service and does not promise notifications while the desktop process is closed.
+
+## Current implementation boundary
+
+The queue dispatcher is available as a core function, but the desktop runtime does not yet start a background dispatch loop. There is still no registered WeChat transport. Therefore the application continues to keep `dispatchEnabled=false` and `readyForSending=false`. The next implementation stage is to use the native accessibility APIs to inspect the actual WeChat window tree, identify stable recipient/input controls, verify outgoing messages, then register the platform adapter and start the worker. The UI inspection preflight alone is not a send implementation.
+
+macOS accessibility implementation reference: [axuielement crate](https://docs.rs/axuielement/latest/axuielement/). Windows implementation reference: [uiautomation crate](https://docs.rs/uiautomation/latest/uiautomation/).
