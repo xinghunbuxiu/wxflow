@@ -14,6 +14,8 @@ pub struct WeChatProcessInfo {
     pub pid: u32,
     pub process_name: String,
     pub executable_path: Option<String>,
+    pub bundle_version: Option<String>,
+    pub binary_architectures: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
@@ -130,10 +132,14 @@ pub fn discover_wechat_processes() -> Result<Vec<WeChatProcessInfo>, String> {
             if !is_primary_wechat_process(name) {
                 continue;
             }
+            let executable_path = path.trim().to_owned();
+            let (bundle_version, binary_architectures) = inspect_macos_executable(&executable_path);
             found.push(WeChatProcessInfo {
                 pid,
                 process_name: name.to_owned(),
-                executable_path: Some(path.trim().to_owned()),
+                executable_path: Some(executable_path),
+                bundle_version,
+                binary_architectures,
             });
         }
         found.sort_by_key(|process| process.pid);
@@ -163,6 +169,8 @@ pub fn discover_wechat_processes() -> Result<Vec<WeChatProcessInfo>, String> {
                     pid,
                     process_name: fields[0].clone(),
                     executable_path: None,
+                    bundle_version: None,
+                    binary_architectures: Vec::new(),
                 });
             }
         }
@@ -174,6 +182,59 @@ pub fn discover_wechat_processes() -> Result<Vec<WeChatProcessInfo>, String> {
     {
         Ok(Vec::new())
     }
+}
+
+
+/// Inspect bundle metadata and the Mach-O file header only. This does not
+/// attach to WeChat or read its process memory.
+#[cfg(target_os = "macos")]
+fn inspect_macos_executable(executable_path: &str) -> (Option<String>, Vec<String>) {
+    let bundle_version = macos_app_bundle_path(executable_path).and_then(|bundle| {
+        let plist = bundle.join("Contents").join("Info.plist");
+        let output = Command::new("/usr/libexec/PlistBuddy")
+            .args(["-c", "Print :CFBundleShortVersionString"])
+            .arg(plist)
+            .output()
+            .ok()?;
+        if !output.status.success() {
+            return None;
+        }
+        let value = String::from_utf8_lossy(&output.stdout).trim().to_owned();
+        (!value.is_empty()).then_some(value)
+    });
+
+    let architectures = Command::new("/usr/bin/file")
+        .args(["-b"])
+        .arg(executable_path)
+        .output()
+        .ok()
+        .filter(|output| output.status.success())
+        .map(|output| architecture_labels(&String::from_utf8_lossy(&output.stdout)))
+        .unwrap_or_default();
+
+    (bundle_version, architectures)
+}
+
+#[cfg(not(target_os = "macos"))]
+fn inspect_macos_executable(_executable_path: &str) -> (Option<String>, Vec<String>) {
+    (None, Vec::new())
+}
+
+#[cfg(target_os = "macos")]
+fn macos_app_bundle_path(executable_path: &str) -> Option<std::path::PathBuf> {
+    let marker = ".app/Contents/MacOS/";
+    let index = executable_path.find(marker)?;
+    Some(std::path::PathBuf::from(&executable_path[..index + ".app".len()]))
+}
+
+fn architecture_labels(file_output: &str) -> Vec<String> {
+    let mut labels = Vec::new();
+    for (needle, label) in [("arm64", "arm64"), ("x86_64", "x86_64")] {
+        if file_output.contains(needle) {
+            labels.push(label.to_owned());
+        }
+    }
+    labels
 }
 
 fn is_primary_wechat_process(name: &str) -> bool {
@@ -214,6 +275,25 @@ mod tests {
         assert!(!is_primary_wechat_process("WeChatAppEx"));
         assert!(!is_primary_wechat_process("WeChat Helper"));
         assert!(!is_primary_wechat_process("crashpad_handler"));
+    }
+
+    #[test]
+    fn architecture_parser_handles_thin_and_universal_binaries() {
+        assert_eq!(architecture_labels("Mach-O 64-bit executable arm64"), vec!["arm64"]);
+        assert_eq!(
+            architecture_labels("Mach-O universal binary x86_64 arm64"),
+            vec!["arm64", "x86_64"]
+        );
+        assert!(architecture_labels("data").is_empty());
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn app_bundle_path_is_extracted_without_breaking_spaces() {
+        let path = macos_app_bundle_path("/Applications/WeChat Beta.app/Contents/MacOS/WeChat")
+            .expect("bundle path");
+        assert_eq!(path.to_string_lossy(), "/Applications/WeChat Beta.app");
+        assert!(macos_app_bundle_path("/usr/local/bin/WeChat").is_none());
     }
 
     #[test]
