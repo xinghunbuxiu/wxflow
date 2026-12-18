@@ -111,9 +111,26 @@ impl SyncStore {
                    (id, account_id, source_conversation_id, conversation_type, title, last_message_at)
                  VALUES (?, ?, ?, ?, ?, ?)
                  ON CONFLICT (account_id, source_conversation_id) DO UPDATE SET
-                   conversation_type = excluded.conversation_type,
-                   title = excluded.title,
-                   last_message_at = excluded.last_message_at,
+                   conversation_type = CASE
+                     WHEN trim(excluded.conversation_type) <> ''
+                       AND lower(trim(excluded.conversation_type)) <> 'unknown'
+                       THEN excluded.conversation_type
+                     ELSE conversation.conversation_type
+                   END,
+                   title = CASE
+                     WHEN excluded.title IS NOT NULL AND trim(excluded.title) <> ''
+                       THEN excluded.title
+                     ELSE conversation.title
+                   END,
+                   last_message_at = CASE
+                     WHEN excluded.last_message_at IS NULL OR trim(excluded.last_message_at) = ''
+                       THEN conversation.last_message_at
+                     WHEN conversation.last_message_at IS NULL OR trim(conversation.last_message_at) = ''
+                       THEN excluded.last_message_at
+                     WHEN julianday(excluded.last_message_at) >= julianday(conversation.last_message_at)
+                       THEN excluded.last_message_at
+                     ELSE conversation.last_message_at
+                   END,
                    updated_at = CURRENT_TIMESTAMP",
             )
             .bind(Uuid::new_v4().to_string())
@@ -447,6 +464,56 @@ mod tests {
             "SELECT cursor FROM sync_checkpoint WHERE account_id=? AND scope_type='messages' AND source_scope_id='conversation-1'"
         ).bind(&account_id).fetch_one(&pool).await.unwrap();
         assert_eq!(cursor.as_deref(), Some("cursor-2"));
+    }
+
+    #[tokio::test]
+    async fn conversation_sync_preserves_known_fields_when_source_is_incomplete() {
+        let (pool, store, account_id) = setup().await;
+        store.upsert_conversations(&account_id, &[SourceConversation {
+            source_conversation_id: "conversation-1".into(),
+            conversation_type: "direct".into(),
+            title: Some("Alice Chen".into()),
+            last_message_at: Some("2026-12-18T12:00:00+08:00".into()),
+        }]).await.unwrap();
+
+        store.upsert_conversations(&account_id, &[SourceConversation {
+            source_conversation_id: "conversation-1".into(),
+            conversation_type: "unknown".into(),
+            title: Some("  ".into()),
+            last_message_at: None,
+        }]).await.unwrap();
+
+        let row: (String, Option<String>, Option<String>) = sqlx::query_as(
+            "SELECT conversation_type, title, last_message_at FROM conversation WHERE account_id=? AND source_conversation_id='conversation-1'"
+        ).bind(&account_id).fetch_one(&pool).await.unwrap();
+        assert_eq!(row.0, "direct");
+        assert_eq!(row.1.as_deref(), Some("Alice Chen"));
+        assert_eq!(row.2.as_deref(), Some("2026-12-18T12:00:00+08:00"));
+    }
+
+    #[tokio::test]
+    async fn conversation_sync_accepts_enrichment_without_regressing_last_message_time() {
+        let (pool, store, account_id) = setup().await;
+        store.upsert_conversations(&account_id, &[SourceConversation {
+            source_conversation_id: "conversation-1".into(),
+            conversation_type: "unknown".into(),
+            title: None,
+            last_message_at: Some("2026-12-18T12:00:00+08:00".into()),
+        }]).await.unwrap();
+
+        store.upsert_conversations(&account_id, &[SourceConversation {
+            source_conversation_id: "conversation-1".into(),
+            conversation_type: "group".into(),
+            title: Some("Project Group".into()),
+            last_message_at: Some("2026-12-18T11:00:00+08:00".into()),
+        }]).await.unwrap();
+
+        let row: (String, Option<String>, Option<String>) = sqlx::query_as(
+            "SELECT conversation_type, title, last_message_at FROM conversation WHERE account_id=? AND source_conversation_id='conversation-1'"
+        ).bind(&account_id).fetch_one(&pool).await.unwrap();
+        assert_eq!(row.0, "group");
+        assert_eq!(row.1.as_deref(), Some("Project Group"));
+        assert_eq!(row.2.as_deref(), Some("2026-12-18T12:00:00+08:00"));
     }
 
     #[tokio::test]
