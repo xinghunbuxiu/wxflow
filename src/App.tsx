@@ -61,6 +61,21 @@ type WeChatAccountDiscovery = {
   databases: WeChatDatabaseFile[];
 };
 
+type NativeWeChatMessage = {
+  tableName: string;
+  conversationRef: string;
+  localId: number | null;
+  serverId: number | null;
+  localType: number | null;
+  sortSeq: number | null;
+  createTime: number | null;
+  realSenderId: number | null;
+  senderUsername: string | null;
+  content: string | null;
+  contentStatus: string;
+  compressionType: number | null;
+};
+
 type DatabaseSchemaReport = {
   relativePath: string;
   databaseRole: string;
@@ -91,6 +106,8 @@ export default function App() {
   const [inspectingDatabase, setInspectingDatabase] = useState<string | null>(null);
   const [schemaReports, setSchemaReports] = useState<Record<string, DatabaseSchemaReport>>({});
   const [schemaErrors, setSchemaErrors] = useState<Record<string, string>>({});
+  const [messagePreviews, setMessagePreviews] = useState<Record<string, NativeWeChatMessage[]>>({});
+  const [messageErrors, setMessageErrors] = useState<Record<string, string>>({});
 
   useEffect(() => {
     Promise.all([
@@ -169,6 +186,28 @@ export default function App() {
       setSchemaReports((current) => ({ ...current, [key]: report }));
     } catch (reason) {
       setSchemaErrors((current) => ({
+        ...current,
+        [key]: reason instanceof Error ? reason.message : String(reason),
+      }));
+    } finally {
+      setInspectingDatabase(null);
+    }
+  };
+
+  const readWechatMessages = async (account: WeChatAccountDiscovery, database: WeChatDatabaseFile) => {
+    const key = `${account.accountPath}::${database.relativePath}`;
+    setInspectingDatabase(key);
+    setMessageErrors((current) => ({ ...current, [key]: "" }));
+    try {
+      const messages = await invoke<NativeWeChatMessage[]>("read_wechat_database_messages", {
+        accountRoot: account.accountPath,
+        relativePath: database.relativePath,
+        keyCandidate: keyCandidate.trim() || null,
+        perTableLimit: 100,
+      });
+      setMessagePreviews((current) => ({ ...current, [key]: messages.slice(0, 20) }));
+    } catch (reason) {
+      setMessageErrors((current) => ({
         ...current,
         [key]: reason instanceof Error ? reason.message : String(reason),
       }));
@@ -360,6 +399,28 @@ export default function App() {
                     </button>
                     {schemaErrors[`${account.accountPath}::${db.relativePath}`] && (
                       <p className="error-text">{schemaErrors[`${account.accountPath}::${db.relativePath}`]}</p>
+                    )}
+                    {db.category === "message" && (
+                      <button
+                        type="button"
+                        disabled={inspectingDatabase !== null}
+                        onClick={() => void readWechatMessages(account, db)}
+                      >
+                        {inspectingDatabase === `${account.accountPath}::${db.relativePath}` ? "读取中…" : "读取前 20 条消息"}
+                      </button>
+                    )}
+                    {messageErrors[`${account.accountPath}::${db.relativePath}`] && (
+                      <p className="error-text">{messageErrors[`${account.accountPath}::${db.relativePath}`]}</p>
+                    )}
+                    {messagePreviews[`${account.accountPath}::${db.relativePath}`] && (
+                      <div className="schema-report">
+                        <strong>读取到 {messagePreviews[`${account.accountPath}::${db.relativePath}`].length} 条预览消息</strong>
+                        {messagePreviews[`${account.accountPath}::${db.relativePath}`].map((message) => (
+                          <small key={`${message.tableName}:${message.localId}`}>
+                            {message.createTime ?? "无时间"} · 类型 {message.localType ?? "未知"} · {message.senderUsername ?? "发送者未解析"} · {message.content ?? `[内容状态：${message.contentStatus}]`}
+                          </small>
+                        ))}
+                      </div>
                     )}
                     {schemaReports[`${account.accountPath}::${db.relativePath}`] && (
                       <div className="schema-report">
