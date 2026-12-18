@@ -27,7 +27,7 @@ pub struct NativeImportReport {
     pub conversations_imported: usize,
     pub messages_without_stable_id: usize,
     pub messages_without_timestamp: usize,
-    pub duplicate_messages_skipped: usize,
+    pub duplicate_messages_replayed: usize,
 }
 
 /// Import messages extracted from selected native WeChat message shards.
@@ -60,7 +60,7 @@ pub async fn import_native_messages(
     let mut grouped = BTreeMap::<String, Vec<SourceMessage>>::new();
     let mut without_id = 0usize;
     let mut without_timestamp = 0usize;
-    let mut duplicate_messages_skipped = 0usize;
+    let mut duplicate_messages_replayed = 0usize;
     let mut seen_message_ids = HashSet::<(String, String)>::new();
 
     for message in &messages {
@@ -119,8 +119,7 @@ pub async fn import_native_messages(
             continue;
         };
         if !seen_message_ids.insert((conversation_id.clone(), stable_id.clone())) {
-            duplicate_messages_skipped += 1;
-            continue;
+            duplicate_messages_replayed += 1;
         }
         let source_message = SourceMessage {
             source_message_id: stable_id,
@@ -161,9 +160,30 @@ pub async fn import_native_messages(
 
     let source_messages_imported = grouped.values().map(Vec::len).sum();
     for (conversation_id, items) in grouped {
-        let page = SourcePage { items, next_cursor: None, has_more: false };
-        store.persist_message_page(&local_account_id, &conversation_id, &page).await
-            .map_err(|error| format!("持久化微信会话 {conversation_id} 的消息失败: {error}"))?;
+        // A provider page may not contain duplicate source IDs. Split before a
+        // repeated ID so changed representations are replayed in a later
+        // transaction and become distinct immutable message observations.
+        let mut page_items = Vec::with_capacity(500);
+        let mut page_ids = HashSet::new();
+        for item in items {
+            if page_items.len() >= 500 || page_ids.contains(&item.source_message_id) {
+                let page = SourcePage {
+                    items: std::mem::take(&mut page_items),
+                    next_cursor: None,
+                    has_more: false,
+                };
+                store.persist_message_page(&local_account_id, &conversation_id, &page).await
+                    .map_err(|error| format!("持久化微信会话 {conversation_id} 的消息失败: {error}"))?;
+                page_ids.clear();
+            }
+            page_ids.insert(item.source_message_id.clone());
+            page_items.push(item);
+        }
+        if !page_items.is_empty() {
+            let page = SourcePage { items: page_items, next_cursor: None, has_more: false };
+            store.persist_message_page(&local_account_id, &conversation_id, &page).await
+                .map_err(|error| format!("持久化微信会话 {conversation_id} 的消息失败: {error}"))?;
+        }
     }
 
     Ok(NativeImportReport {
@@ -174,6 +194,6 @@ pub async fn import_native_messages(
         conversations_imported,
         messages_without_stable_id: without_id,
         messages_without_timestamp: without_timestamp,
-        duplicate_messages_skipped,
+        duplicate_messages_replayed,
     })
 }
