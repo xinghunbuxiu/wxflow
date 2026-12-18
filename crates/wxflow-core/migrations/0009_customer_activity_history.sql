@@ -26,3 +26,15 @@ CREATE TABLE followup_task_history (
 
 CREATE INDEX idx_followup_task_history_task
     ON followup_task_history (task_id, changed_at DESC);
+
+-- Seed a baseline record for rows that predate this migration.
+INSERT INTO customer_event_history
+    (id,event_id,action,previous_status,new_status,note,changed_at)
+SELECT lower(hex(randomblob(16))),id,'created',NULL,status,'Baseline captured during history migration',created_at
+FROM customer_event;
+
+INSERT INTO followup_task_history
+    (id,task_id,action,previous_status,new_status,previous_due_at,new_due_at,note,changed_at)
+SELECT lower(hex(randomblob(16))),id,'created',NULL,status,NULL,due_at,
+       'Baseline captured during history migration',created_at
+FROM followup_task;
