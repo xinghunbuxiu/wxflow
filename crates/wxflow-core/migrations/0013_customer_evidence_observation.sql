@@ -95,3 +95,15 @@ BEFORE DELETE ON customer_event_history
 BEGIN
     SELECT RAISE(ABORT, 'customer event history is retained');
 END;
+
+CREATE TRIGGER prevent_message_observation_update
+BEFORE UPDATE ON message_observation
+BEGIN
+    SELECT RAISE(ABORT, 'provider message observations are immutable');
+END;
+
+CREATE TRIGGER prevent_message_observation_delete
+BEFORE DELETE ON message_observation
+BEGIN
+    SELECT RAISE(ABORT, 'provider message observations are retained as provenance');
+END;
