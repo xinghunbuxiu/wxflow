@@ -84,3 +84,8 @@ The UI-tree diagnostic now matches top-level windows by the actual WeChat proces
 Privacy rule: text-bearing UI controls are redacted. macOS static-text labels and unknown-role titles/descriptions are not emitted; Windows Text and ListItem names are not emitted. AXValue, UIA Value, message body and composer contents are never read. The tree is still a local diagnostic and may contain control labels such as button names or window titles, so users should review it before sharing.
 
 The diagnostic uses the public `axuielement` 0.10 API on macOS and `uiautomation` 0.26 on Windows. This remains read-only; it does not click, type, paste, or submit.
+
+
+## IANA timezone-aware quiet hours
+
+Engagement plans now persist `quiet_hours_timezone`. The MCP plan-creation contract requires a valid IANA timezone whenever quiet-hour start/end values are supplied; a timezone without a quiet-hour window is rejected. The dispatcher evaluates the current local wall-clock time in that timezone, including windows that cross midnight, and defers only while the current time is inside the half-open interval. Existing plans that have quiet-hour values but no timezone remain fail-closed and are deferred until migrated/recreated with an explicit timezone; the dispatcher never assumes the host timezone.
