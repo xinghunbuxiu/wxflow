@@ -687,7 +687,7 @@ export default function App() {
                         <strong>读取到 {messagePreviews[`${account.accountPath}::${db.relativePath}`].length} 条预览消息</strong>
                         {messagePreviews[`${account.accountPath}::${db.relativePath}`].map((message) => (
                           <small key={`${message.tableName}:${message.localId}`}>
-                            {message.createTime ?? "无时间"} · {message.conversationUsername ?? message.conversationRef} · 类型 {message.localType ?? "未知"} · {message.payloadKind} · {message.senderUsername ?? "发送者未解析"} · {message.content ?? `[内容状态：${message.contentStatus}]`}
+                            {message.createTime ?? "无时间"} · {message.conversationUsername ?? message.conversationRef} · 类型 {message.localType ?? "未知"} · {message.payloadKind} · {message.senderUsername ?? "发送者未解析"} · {message.xmlMetadata?.title ? `标题：${message.xmlMetadata.title} · ` : ""}{message.xmlMetadata?.description ? `摘要：${message.xmlMetadata.description} · ` : ""}{message.xmlMetadata?.fileExtension ? `文件：${message.xmlMetadata.fileExtension} · ` : ""}{message.content ?? `[内容状态：${message.contentStatus}]`}
                           </small>
                         ))}
                       </div>
