@@ -66,15 +66,11 @@ impl SyncCoordinator {
             let local_account_id = self.store
                 .upsert_account(adapter.source_type(), &account).await?;
 
-            let contacts = collect_pages(|cursor| {
-                adapter.list_contacts(&account.source_account_id, cursor, PAGE_SIZE)
-            }).await?;
+            let contacts = collect_contacts(adapter.as_ref(), &account.source_account_id).await?;
             self.store.upsert_contacts(&local_account_id, &contacts).await?;
             report.contacts_seen += contacts.len() as u64;
 
-            let conversations = collect_pages(|cursor| {
-                adapter.list_conversations(&account.source_account_id, cursor, PAGE_SIZE)
-            }).await?;
+            let conversations = collect_conversations(adapter.as_ref(), &account.source_account_id).await?;
             self.store.upsert_conversations(&local_account_id, &conversations).await?;
             report.conversations_seen += conversations.len() as u64;
 
@@ -122,35 +118,38 @@ impl SyncCoordinator {
     }
 }
 
-/// Fetches a complete paged collection while guarding against broken providers
-/// that repeat cursors or claim more data without returning a continuation.
-async fn collect_pages<T, F, Fut>(mut fetch: F) -> AdapterResult<Vec<T>>
-where
-    F: FnMut(Option<&str>) -> Fut,
-    Fut: std::future::Future<Output = AdapterResult<crate::source::SourcePage<T>>>,
-{
+async fn collect_contacts(
+    adapter: &dyn SourceAdapter,
+    account_id: &str,
+) -> AdapterResult<Vec<crate::source::SourceContact>> {
     let mut items = Vec::new();
     let mut cursor: Option<String> = None;
-    let mut seen_cursors = HashSet::new();
-    let mut pages = 0_usize;
-
+    let mut seen = HashSet::new();
     loop {
-        pages += 1;
-        if pages > MAX_PAGES_PER_COLLECTION {
-            return Err(invalid("provider pagination exceeded safety limit"));
-        }
-        let page = fetch(cursor.as_deref()).await?;
-        let has_more = page.has_more;
-        let next_cursor = page.next_cursor;
+        let page = adapter.list_contacts(account_id, cursor.as_deref(), PAGE_SIZE).await?;
         items.extend(page.items);
+        if !page.has_more { break; }
+        let next = page.next_cursor.ok_or_else(|| invalid("provider returned has_more=true without contact cursor"))?;
+        if !seen.insert(next.clone()) { return Err(invalid("provider repeated a contact pagination cursor")); }
+        cursor = Some(next);
+    }
+    Ok(items)
+}
 
-        if !has_more { break; }
-        let next = next_cursor.as_deref()
-            .ok_or_else(|| invalid("provider returned has_more=true without next_cursor"))?;
-        if !seen_cursors.insert(next.to_owned()) {
-            return Err(invalid("provider repeated a pagination cursor"));
-        }
-        cursor = next_cursor;
+async fn collect_conversations(
+    adapter: &dyn SourceAdapter,
+    account_id: &str,
+) -> AdapterResult<Vec<crate::source::SourceConversation>> {
+    let mut items = Vec::new();
+    let mut cursor: Option<String> = None;
+    let mut seen = HashSet::new();
+    loop {
+        let page = adapter.list_conversations(account_id, cursor.as_deref(), PAGE_SIZE).await?;
+        items.extend(page.items);
+        if !page.has_more { break; }
+        let next = page.next_cursor.ok_or_else(|| invalid("provider returned has_more=true without conversation cursor"))?;
+        if !seen.insert(next.clone()) { return Err(invalid("provider repeated a conversation pagination cursor")); }
+        cursor = Some(next);
     }
     Ok(items)
 }
