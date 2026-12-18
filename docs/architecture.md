@@ -22,10 +22,19 @@ The first implementation uses a single local application process wherever practi
 ## 2. Technology and boundaries
 
 ### Desktop host
-- Tauri 2 manages windows, tray integration, startup, shutdown, and platform integration.
+- Tauri 2 manages windows, tray integration, startup, shutdown, and platform integration. Required desktop targets are Windows x86_64 and macOS Intel x86_64; Apple Silicon-only binaries or APIs are not acceptable.
 - React + TypeScript + Vite provides the UI.
 - Rust owns application services and access to local data.
 - UI code calls narrowly scoped Tauri commands; it does not access source databases directly.
+
+### Required desktop platform matrix
+
+| Platform | Required target | Validation |
+|---|---|---|
+| Windows 10/11 x64 | `x86_64-pc-windows-msvc` | Native Windows CI build and runtime smoke test |
+| macOS Intel | `x86_64-apple-darwin` | Native Intel macOS CI build and runtime smoke test |
+
+All Rust dependencies must support both targets. Platform-specific behavior belongs behind explicit capability interfaces; the normalized core and MCP contract remain platform-neutral. Do not assume that a Mac development machine means Apple Silicon. Release artifacts must be built for each target independently.
 
 ### Core
 - Domain types and business rules are independent of Tauri UI code.
@@ -40,7 +49,7 @@ The first implementation uses a single local application process wherever practi
 - Exposes capabilities explicitly; unsupported operations must not be advertised.
 - Tracks source cursor/checkpoint for incremental synchronization.
 - Does not write to the upstream WeChat database.
-- Platform support is declared and tested per adapter, not inferred from the desktop shell.
+- Every shipped adapter must declare and pass Windows x64 and macOS Intel x86_64 compatibility checks. If an upstream provider is unavailable on one platform, the adapter must report that platform as unsupported without breaking the desktop app or other adapters.
 
 ### Local MCP service
 - Provides the interface between wxflow and local AI clients.
