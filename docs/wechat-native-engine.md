@@ -96,6 +96,14 @@ The desktop action `导入联系人资料` imports normalized nickname/remark fi
 
 The Tauri command `link_wechat_resources_to_messages` accepts one resource-index database and a bounded list of message database inputs. Each input carries its own optional key candidate. The command opens the resource database and each message shard independently, so a key candidate is never implicitly reused across database files. The desktop database inventory exposes a separate temporary key-candidate field for every database. The cross-database association action passes the resource-store candidate and each message-shard candidate independently; empty candidates are allowed for plaintext SQLite files. These values remain in frontend memory only and are not persisted.
 
+### Persistent message-to-media associations
+
+The `message_resource_attachment` table stores verified resource-to-message associations in the local customer database. The desktop action “保存消息媒体关联到客户库” independently reopens the selected resource index and message shards, runs the exact server/local ID linker, scans account-local media trees, and writes only resources that resolve to one unique imported message. The message lookup uses the same native conversation identity and stable source-message ID used by the message importer.
+
+Image/video references retain their resource MD5 and relative file path; document references retain the validated filename and relative path. Shared media remains marked `shared` rather than being forced into a one-to-one relationship. Ambiguous or unmatched resource rows are counted in the report but are not attached to an arbitrary message. Voice rows are retained as unresolved `voice` attachments only when their local message ID maps uniquely across all supplied shards; their media path is deliberately left empty until the voice payload format and path mapping are verified.
+
+Attachment rows are append-only provenance: re-running the import is idempotent for the same message/resource/path tuple, and rows cannot be updated or deleted. Only relative paths inside the account's scanned media trees are persisted; source WeChat databases and media files are never modified. The image DAT decryption key remains separate from each SQLCipher database key.
+
 ## Format research notes
 
 WeChat's public WCDB project describes a database framework based on SQLite and SQLCipher. Recent WeChat 4.x desktop research describes account-scoped `db_storage` directories, multiple database files, and per-database key material. The parser must therefore treat each database independently and must not assume one key opens every file. Schema details vary by app version; table/column signature inspection and explicit decode gaps are preferred over hard-coded assumptions.
