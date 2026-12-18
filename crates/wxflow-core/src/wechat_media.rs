@@ -430,7 +430,7 @@ mod tests {
 
     #[test]
     fn recognizes_common_image_signatures_and_rejects_unknown_bytes() {
-        assert_eq!(detect_decoded_image_format(b"\\x89PNG\\r\\n\\x1a\\nrest"), Some(DecodedImageFormat::Png));
+        assert_eq!(detect_decoded_image_format(b"\x89PNG\r\n\x1a\nrest"), Some(DecodedImageFormat::Png));
         assert_eq!(detect_decoded_image_format(&[0xff, 0xd8, 0xff, 0]), Some(DecodedImageFormat::Jpeg));
         assert_eq!(detect_decoded_image_format(b"GIF89a"), Some(DecodedImageFormat::Gif));
         assert_eq!(detect_decoded_image_format(b"RIFF0000WEBP"), Some(DecodedImageFormat::Webp));
