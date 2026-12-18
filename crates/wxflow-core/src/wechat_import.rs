@@ -77,14 +77,25 @@ pub async fn import_native_messages(
             .unwrap_or_else(|| format!("native-table:{}", message.conversation_ref));
         let title = message.conversation_username.clone()
             .filter(|value| !value.trim().is_empty());
+        let timestamp_text = match message.create_time {
+            Some(timestamp) => Some(sqlx::query_scalar::<_, String>(
+                "SELECT strftime('%Y-%m-%dT%H:%M:%SZ', ?, 'unixepoch')"
+            )
+            .bind(timestamp)
+            .fetch_one(&pool).await
+            .map_err(|error| format!("转换微信消息时间失败: {error}"))?),
+            None => {
+                without_timestamp += 1;
+                None
+            }
+        };
         conversations.entry(conversation_id.clone())
             .and_modify(|conversation| {
-                if let Some(timestamp) = message.create_time {
-                    let incoming = timestamp;
-                    let current = conversation.last_message_at.as_deref()
-                        .and_then(|value| value.parse::<i64>().ok());
-                    if current.is_none_or(|current| incoming > current) {
-                        conversation.last_message_at = Some(timestamp.to_string());
+                if let Some(incoming) = timestamp_text.as_ref() {
+                    let should_update = conversation.last_message_at.as_ref()
+                        .is_none_or(|current| incoming > current);
+                    if should_update {
+                        conversation.last_message_at = Some(incoming.clone());
                     }
                 }
             })
@@ -92,7 +103,7 @@ pub async fn import_native_messages(
                 source_conversation_id: conversation_id.clone(),
                 conversation_type: "unknown".to_owned(),
                 title,
-                last_message_at: message.create_time.map(|value| value.to_string()),
+                last_message_at: timestamp_text.clone(),
             });
 
         let stable_id = match (message.server_id, message.local_id) {
@@ -101,16 +112,9 @@ pub async fn import_native_messages(
             (None, Some(local)) => format!("{}:local:{local}", message.table_name),
             (None, None) => { without_id += 1; continue; }
         };
-        let Some(timestamp) = message.create_time else {
-            without_timestamp += 1;
+        let Some(timestamp_text) = timestamp_text else {
             continue;
         };
-        let timestamp_text: String = sqlx::query_scalar(
-            "SELECT strftime('%Y-%m-%dT%H:%M:%SZ', ?, 'unixepoch')"
-        )
-        .bind(timestamp)
-        .fetch_one(&pool).await
-        .map_err(|error| format!("转换微信消息时间失败: {error}"))?;
         let source_message = SourceMessage {
             source_message_id: stable_id,
             source_conversation_id: conversation_id.clone(),
