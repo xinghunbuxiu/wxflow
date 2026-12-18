@@ -273,9 +273,8 @@ async fn sync_one_account(
     Ok((contacts.len() as u64, conversations.len() as u64, messages_seen))
 }
 
-/// Incremental providers must return a durable terminal high-watermark.
-/// Otherwise a successful final page could erase the previous checkpoint and
-/// silently turn the next run into a full rescan.
+/// Provider identifiers are stable database keys. Empty or duplicate IDs
+/// make a provider page ambiguous and can cause conflicting upserts.
 fn validate_unique_source_ids<'a>(
     ids: impl IntoIterator<Item = &'a str>,
     entity: &str,
