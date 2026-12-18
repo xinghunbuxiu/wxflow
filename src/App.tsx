@@ -1,4 +1,5 @@
-import { useEffect, useState, type ChangeEvent } from "react";
+import { useEffect, useRef, useState, type ChangeEvent } from "react";
+import { isPermissionGranted, requestPermission, sendNotification } from "@tauri-apps/plugin-notification";
 import { convertFileSrc, invoke } from "@tauri-apps/api/core";
 import "./styles.css";
 
@@ -289,6 +290,7 @@ export default function App() {
   const [engagementPreview, setEngagementPreview] = useState<EngagementPlanPreview | null>(null);
   const [engagementError, setEngagementError] = useState<string | null>(null);
   const [engagementBusy, setEngagementBusy] = useState(false);
+  const knownEngagementNotificationIds = useRef<Set<string> | null>(null);
 
   const [nativeAccounts, setNativeAccounts] = useState<WeChatAccountDiscovery[]>([]);
   const [mediaAccountMetadata, setMediaAccountMetadata] = useState<Record<string, WeChatMediaAccountMetadata>>({});
@@ -349,6 +351,20 @@ export default function App() {
           invoke<PendingEngagementPlan[]>("list_pending_engagement_plans", { limit: 100 }),
         ]);
         if (active) {
+          const known = knownEngagementNotificationIds.current;
+          if (known === null) {
+            knownEngagementNotificationIds.current = new Set(notifications.map((item) => item.notificationId));
+          } else {
+            const fresh = notifications.filter((item) => !known.has(item.notificationId));
+            for (const item of notifications) known.add(item.notificationId);
+            if (fresh.length > 0) {
+              void (async () => {
+                let granted = await isPermissionGranted();
+                if (!granted) granted = (await requestPermission()) === "granted";
+                if (granted) for (const item of fresh) sendNotification({ title: item.title, body: item.body });
+              })();
+            }
+          }
           setEngagementNotifications(notifications);
           setPendingEngagementPlans(plans);
           setEngagementError(null);
