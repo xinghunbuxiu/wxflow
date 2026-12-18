@@ -291,6 +291,7 @@ impl SyncStore {
 
     /// Archive an account without deleting its conversations, messages, customer facts or audit history.
     pub async fn archive_account(&self, local_account_id: &str) -> Result<(), sqlx::Error> {
+        let _account_guard = self.account_sync_lock(local_account_id).await;
         let result = sqlx::query(
             "UPDATE source_account SET archived_at=CURRENT_TIMESTAMP, updated_at=CURRENT_TIMESTAMP WHERE id=? AND archived_at IS NULL"
         ).bind(local_account_id).execute(&self.pool).await?;
@@ -306,6 +307,7 @@ impl SyncStore {
 
     /// Restore an archived account without changing its retained local history.
     pub async fn restore_account(&self, local_account_id: &str) -> Result<(), sqlx::Error> {
+        let _account_guard = self.account_sync_lock(local_account_id).await;
         let result = sqlx::query(
             "UPDATE source_account SET archived_at=NULL, updated_at=CURRENT_TIMESTAMP WHERE id=? AND archived_at IS NOT NULL"
         ).bind(local_account_id).execute(&self.pool).await?;
@@ -660,6 +662,27 @@ mod tests {
         assert_eq!(conversation_count, 2);
         assert_eq!(message_count, 2);
         assert_eq!(checkpoint_count, 2);
+    }
+
+    #[tokio::test]
+    async fn archive_waits_for_inflight_account_sync_lock() {
+        let (pool, store, account_id) = setup().await;
+        let sync_guard = store.account_sync_lock(&account_id).await;
+        let archive_store = store.clone();
+        let archive_account_id = account_id.clone();
+        let archive = tokio::spawn(async move {
+            archive_store.archive_account(&archive_account_id).await.unwrap();
+        });
+
+        tokio::task::yield_now().await;
+        assert!(!archive.is_finished(), "archive must wait until the active account sync releases its lock");
+        drop(sync_guard);
+        archive.await.unwrap();
+
+        let archived_at: Option<String> = sqlx::query_scalar(
+            "SELECT archived_at FROM source_account WHERE id=?"
+        ).bind(&account_id).fetch_one(&pool).await.unwrap();
+        assert!(archived_at.is_some());
     }
 
     #[tokio::test]
