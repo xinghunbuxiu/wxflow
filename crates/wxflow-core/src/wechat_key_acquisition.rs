@@ -208,7 +208,7 @@ fn macos_process_path(pid: u32) -> Option<String> {
     if length <= 0 || length as usize > buffer.len() {
         return None;
     }
-    std::ffi::CStr::from_ptr(buffer.as_ptr().cast())
+    unsafe { std::ffi::CStr::from_ptr(buffer.as_ptr().cast()) }
         .to_str()
         .ok()
         .map(str::to_owned)
