@@ -157,6 +157,7 @@ async fn sync_one_account(
         }
     };
     store.upsert_contacts(local_account_id, &contacts).await?;
+    store.clear_checkpoint_error(local_account_id, "contacts", "__account__").await?;
 
     store.record_sync_stage(local_account_id, "conversations").await?;
     let conversations = match collect_conversations(adapter, &account.source_account_id).await {
@@ -167,6 +168,7 @@ async fn sync_one_account(
         }
     };
     store.upsert_conversations(local_account_id, &conversations).await?;
+    store.clear_checkpoint_error(local_account_id, "conversations", "__account__").await?;
 
     store.record_sync_stage(local_account_id, "messages").await?;
     let mut messages_seen = 0_u64;
