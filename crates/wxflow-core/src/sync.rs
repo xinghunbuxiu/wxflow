@@ -191,6 +191,27 @@ impl SyncStore {
         tx.commit().await?;
         Ok(page.items.len() as u64)
     }
+
+    /// Records synchronization outcome independently for one local source account.
+    pub async fn record_account_sync(
+        &self,
+        local_account_id: &str,
+        succeeded: bool,
+        error: Option<&str>,
+    ) -> Result<(), sqlx::Error> {
+        sqlx::query(
+            "UPDATE source_account
+             SET sync_state = ?, last_sync_at = CURRENT_TIMESTAMP, last_sync_error = ?,
+                 updated_at = CURRENT_TIMESTAMP
+             WHERE id = ?",
+        )
+        .bind(if succeeded { "completed" } else { "failed" })
+        .bind(error)
+        .bind(local_account_id)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
 }
 
 fn direction_name(direction: &MessageDirection) -> &'static str {
