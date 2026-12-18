@@ -5,6 +5,7 @@ pub mod sync_coordinator;
 pub mod sync;
 pub mod status;
 pub mod provider_instance;
+pub mod provider_runtime;
 
 use std::path::Path;
 
