@@ -174,3 +174,9 @@ Tracks backfill and incremental sync jobs.
 5. Inferred facts remain distinguishable from explicit statements.
 6. Customer lifecycle status is derived from events and tasks, not a destructive field on the contact row.
 7. Group conversations must not accidentally become individual customer profiles.
+
+
+### Customer activity history
+- `customer_event_history` records event creation and each status transition.
+- `followup_task_history` records task creation and each status or due-date change.
+- Both histories are append-only through the customer storage API and retain timestamps and prior/new values.
