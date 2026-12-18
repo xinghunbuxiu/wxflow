@@ -23,13 +23,11 @@ pub enum DispatchOutcome {
 
 struct ClaimedItem {
     id: String,
-    plan_id: String,
     account_id: String,
     source_account_id: String,
     contact_id: String,
     source_contact_id: String,
     conversation_id: String,
-    source_conversation_id: String,
     conversation_type: String,
     message_text: String,
     idempotency_key: String,
@@ -104,17 +102,17 @@ pub async fn dispatch_one(
     };
 
     let row = sqlx::query_as::<_,(
-        String,String,String,String,String,String,String,String,String,String,String,
+        String,String,String,String,String,String,String,String,String,
         i64,i64,i64,Option<String>,Option<String>
     )>(
-        "SELECT i.id,i.plan_id,p.account_id,a.source_account_id,c.id,c.source_contact_id,
-                v.id,v.source_conversation_id,v.conversation_type,i.message_text,
-                i.idempotency_key,i.attempt_count,p.max_per_day,p.max_per_hour,
+        "SELECT i.id,p.account_id,a.source_account_id,c.id,c.source_contact_id,
+                v.id,v.conversation_type,i.message_text,i.idempotency_key,
+                i.attempt_count,p.max_per_day,p.max_per_hour,
                 p.quiet_hours_start,p.quiet_hours_end
          FROM engagement_plan_item i
          JOIN engagement_plan p ON p.id=i.plan_id
          JOIN source_account a ON a.id=p.account_id
-         JOIN contact c ON c.id=i.contact_id AND c.account_id=p.account_id
+         JOIN contact c ON c.id=i.contact_id AND c.account_id=p.account_id AND c.contact_type='individual'
          JOIN conversation v ON v.id=i.conversation_id AND v.account_id=p.account_id
          WHERE i.id=? AND i.lease_token=?"
     ).bind(&item_id).bind(&lease).fetch_optional(&mut *tx).await
@@ -129,15 +127,15 @@ pub async fn dispatch_one(
     };
 
     sqlx::query("INSERT INTO engagement_account_dispatch_lock (account_id,item_id,lease_token,lease_expires_at) VALUES (?,?,?,datetime('now','+90 seconds'))")
-        .bind(&row.2).bind(&item_id).bind(&lease).execute(&mut *tx).await
+        .bind(&row.1).bind(&item_id).bind(&lease).execute(&mut *tx).await
         .map_err(|e| format!("acquire account send lock: {e}"))?;
 
     let item = ClaimedItem {
-        id: row.0, plan_id: row.1, account_id: row.2, source_account_id: row.3,
-        contact_id: row.4, source_contact_id: row.5, conversation_id: row.6,
-        source_conversation_id: row.7, conversation_type: row.8, message_text: row.9,
-        idempotency_key: row.10, attempt_no: row.11, max_per_day: row.12,
-        max_per_hour: row.13, quiet_hours_start: row.14, quiet_hours_end: row.15,
+        id: row.0, account_id: row.1, source_account_id: row.2,
+        contact_id: row.3, source_contact_id: row.4, conversation_id: row.5,
+        conversation_type: row.6, message_text: row.7,
+        idempotency_key: row.8, attempt_no: row.9, max_per_day: row.10,
+        max_per_hour: row.11, quiet_hours_start: row.12, quiet_hours_end: row.13,
     };
 
     if item.conversation_type != "direct" {
@@ -183,7 +181,7 @@ pub async fn dispatch_one(
     let still_approved: Option<i64> = sqlx::query_scalar(
         "SELECT 1 FROM engagement_plan p JOIN engagement_plan_item i ON i.plan_id=p.id
          JOIN conversation c ON c.id=i.conversation_id AND c.account_id=p.account_id
-         JOIN contact ct ON ct.id=i.contact_id AND ct.account_id=p.account_id
+         JOIN contact ct ON ct.id=i.contact_id AND ct.account_id=p.account_id AND ct.contact_type='individual'
          WHERE i.id=? AND i.lease_token=? AND i.status='sending'
            AND p.status='approved' AND c.conversation_type='direct'
            AND ct.source_contact_id=?"
