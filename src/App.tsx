@@ -98,6 +98,7 @@ type NativeMessageResourceRead = {
       messageSvrId: string | null;
       resourceMd5: string | null;
     }>;
+    voiceResources: Array<{ tableName: string; localId: string | null; messageId: string | null; dataIndex: string | null; createTime: string | null; duration: string | null; voiceDataBytes: number | null }>;
     details: Array<{
       tableName: string;
       resourceId: string | null;
@@ -740,6 +741,12 @@ export default function App() {
                               );
                             })}
                           </div>
+                        ))}
+                        <strong>语音资源：{resourcePreviews[account.accountPath + "::" + db.relativePath].index.voiceResources.length} 条索引</strong>
+                        {resourcePreviews[account.accountPath + "::" + db.relativePath].index.voiceResources.slice(0, 20).map((voice, index) => (
+                          <small key={voice.localId ?? voice.messageId ?? index}>
+                            {voice.tableName} · 消息 {voice.messageId ?? "未知"} · data_index {voice.dataIndex ?? "未解析"} · 时长 {voice.duration ?? "未知"} · 数据 {voice.voiceDataBytes ?? "未知"} bytes
+                          </small>
                         ))}
                         {resourcePreviews[`${account.accountPath}::${db.relativePath}`].attribution.fileMatches.slice(0, 20).map((match, index) => (
                           <small key={`${match.messageId ?? "unknown"}:${match.requestedFilename}:${index}`}>
