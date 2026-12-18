@@ -10,9 +10,20 @@ type ServiceStatus = {
   mcpEndpoint: string | null;
 };
 
+type SyncAccountResult = {
+  sourceAccountId: string;
+  localAccountId: string | null;
+  displayName: string | null;
+  status: string;
+  error: string | null;
+};
+
 type SyncReport = {
   sourceType: string;
   accountsSeen: number;
+  accountsSucceeded: number;
+  accountsFailed: number;
+  accountResults: SyncAccountResult[];
   contactsSeen: number;
   conversationsSeen: number;
   messagesSeen: number;
@@ -66,8 +77,11 @@ export default function App() {
     try {
       const bundleJson = await file.text();
       const report = await invoke<SyncReport>("import_bundle", { bundleJson });
+      const failedAccounts = report.accountResults
+        .filter((account) => account.status === "failed")
+        .map((account) => account.displayName || account.sourceAccountId);
       setImportMessage(
-        `导入完成：${report.accountsSeen} 个账号、${report.contactsSeen} 位联系人、${report.conversationsSeen} 个会话、${report.messagesSeen} 条消息。`
+        `同步完成：${report.accountsSucceeded}/${report.accountsSeen} 个账号成功，${report.accountsFailed} 个失败；${report.contactsSeen} 位联系人、${report.conversationsSeen} 个会话、${report.messagesSeen} 条消息。${failedAccounts.length ? ` 失败账号：${failedAccounts.join("、")}。` : ""}`
       );
     } catch (reason) {
       setImportError(reason instanceof Error ? reason.message : String(reason));
