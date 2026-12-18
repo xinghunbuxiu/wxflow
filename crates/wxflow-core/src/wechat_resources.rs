@@ -27,7 +27,8 @@ pub struct NativeMessageResourceRecord {
     pub message_local_id: Option<String>,
     pub message_svr_id: Option<String>,
     pub resource_md5: Option<String>,
-    /// Original protobuf bytes retained for future version-specific decoding.
+    /// Original protobuf bytes retained internally for future version-specific decoding.
+    #[serde(skip_serializing)]
     pub packed_info: Vec<u8>,
 }
 
@@ -44,6 +45,7 @@ pub struct NativeMessageResourceDetail {
     /// Only a validated basename is exposed here, never a filesystem path.
     pub filename: Option<String>,
     pub display_name: Option<String>,
+    #[serde(skip_serializing)]
     pub packed_info: Vec<u8>,
 }
 
