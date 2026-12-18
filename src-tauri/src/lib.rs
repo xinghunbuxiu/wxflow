@@ -59,7 +59,8 @@ pub fn run() {
             commands::import_bundle,
             commands::list_accounts,
             commands::list_provider_instances,
-            commands::create_provider_instance
+            commands::create_provider_instance,
+            commands::set_provider_instance_enabled
         ])
         .setup(|app| {
             let app_data_dir = app.path().app_data_dir()?;
