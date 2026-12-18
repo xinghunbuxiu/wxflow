@@ -192,8 +192,6 @@ struct CreateEngagementPlanArgs {
 #[derive(Debug, schemars::JsonSchema, serde::Deserialize)]
 struct EngagementPlanIdArgs { plan_id: String }
 #[derive(Debug, schemars::JsonSchema, serde::Deserialize)]
-struct ReviewEngagementPlanArgs { plan_id: String, decision: String, note: Option<String> }
-#[derive(Debug, schemars::JsonSchema, serde::Deserialize)]
 struct ListEngagementPlansArgs { account_id: Option<String>, status: Option<String>, limit: Option<i64> }
 #[derive(Debug, schemars::JsonSchema, serde::Deserialize)]
 struct ListEngagementNotificationsArgs { limit: Option<i64> }
@@ -894,33 +892,6 @@ impl WxflowMcp {
             recipients.push(serde_json::json!({"itemId":item_id,"contactId":contact_id,"recipientName":display_name,"conversationId":conversation_id,"messageText":message_text,"rationale":item_rationale,"scheduledAt":scheduled_at,"status":status,"evidence":evidence.into_iter().map(|(id,content,created)|serde_json::json!({"messageId":id,"content":content,"createdAt":created})).collect::<Vec<_>>()}));
         }
         Ok(serde_json::json!({"planId":args.plan_id,"accountId":plan.0,"title":plan.1,"objective":plan.2,"rationale":plan.3,"status":plan.4,"recipientCount":plan.5,"maxPerDay":plan.6,"maxPerHour":plan.7,"quietHoursStart":plan.8,"quietHoursEnd":plan.9,"createdAt":plan.10,"approvalInstruction":"Review every recipient and exact draft; approve only if the full plan is correct.","recipients":recipients}).to_string())
-    }
-
-    #[tool(description = "Approve or reject one complete engagement-plan preview. Approval queues its exact recipient drafts under the saved limits; it does not claim delivery.")]
-    async fn review_engagement_plan(&self, Parameters(args): Parameters<ReviewEngagementPlanArgs>) -> Result<String, rmcp::ErrorData> {
-        if !matches!(args.decision.as_str(),"approve"|"reject") { return Err(rmcp::ErrorData::invalid_params("decision must be approve or reject",None)); }
-        if args.note.as_deref().map(|v|v.chars().count()>1000).unwrap_or(false) { return Err(rmcp::ErrorData::invalid_params("note must be at most 1000 characters",None)); }
-        let mut tx=self.pool.begin().await.map_err(db_error)?;
-        let old:Option<(String,i64)>=sqlx::query_as("SELECT status,action_count FROM engagement_plan WHERE id=?")
-            .bind(args.plan_id.trim()).fetch_optional(&mut *tx).await.map_err(db_error)?;
-        let (old_status,count)=old.ok_or_else(||rmcp::ErrorData::invalid_params("plan_id was not found",None))?;
-        if old_status!="pending_approval" { return Err(rmcp::ErrorData::invalid_params("only a pending plan can be approved or rejected",None)); }
-        let new_status=if args.decision=="approve" {"approved"} else {"rejected"};
-        let new_item_status=if args.decision=="approve" {"queued"} else {"cancelled"};
-        sqlx::query("UPDATE engagement_plan SET status=?,approved_at=CASE WHEN ?='approved' THEN CURRENT_TIMESTAMP ELSE approved_at END,updated_at=CURRENT_TIMESTAMP WHERE id=?")
-            .bind(new_status).bind(new_status).bind(args.plan_id.trim()).execute(&mut *tx).await.map_err(db_error)?;
-        sqlx::query("UPDATE engagement_plan_item SET status=?,updated_at=CURRENT_TIMESTAMP WHERE plan_id=? AND status='awaiting_approval'")
-            .bind(new_item_status).bind(args.plan_id.trim()).execute(&mut *tx).await.map_err(db_error)?;
-        sqlx::query("INSERT INTO engagement_plan_history (id,plan_id,action,previous_status,new_status,note) VALUES (lower(hex(randomblob(16))),?,'reviewed',?,?,?)")
-            .bind(args.plan_id.trim()).bind(&old_status).bind(new_status).bind(args.note.as_deref())
-            .execute(&mut *tx).await.map_err(db_error)?;
-        sqlx::query("INSERT INTO app_notification (id,kind,title,body,resource_type,resource_id) VALUES (lower(hex(randomblob(16))),?,?,?,'engagement_plan',?)")
-            .bind(if args.decision=="approve" {"engagement_approved"} else {"engagement_rejected"})
-            .bind(if args.decision=="approve" {"互动策略已确认"} else {"互动策略已拒绝"})
-            .bind(format!("{}：{} 条任务已{}。",args.plan_id,count,if args.decision=="approve" {"进入发送队列"} else {"取消"}))
-            .bind(args.plan_id.trim()).execute(&mut *tx).await.map_err(db_error)?;
-        tx.commit().await.map_err(db_error)?;
-        Ok(serde_json::json!({"planId":args.plan_id,"status":new_status,"queued":if args.decision=="approve" {count} else {0},"cancelled":if args.decision=="reject" {count} else {0},"sent":0,"deliveryClaimed":false}).to_string())
     }
 
     #[tool(description = "List engagement plans with aggregate queue counts; message bodies are excluded.")]
