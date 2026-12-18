@@ -92,7 +92,7 @@ type EngagementNotification = {
   resourceType: string | null; resourceId: string | null; createdAt: string;
 };
 type PendingEngagementPlan = {
-  planId: string; title: string; objective: string; rationale: string; recipientCount: number;
+  planId: string; title: string; objective: string; rationale: string; status: string; recipientCount: number;
   maxPerDay: number; maxPerHour: number; quietHoursStart: string | null; quietHoursEnd: string | null; createdAt: string;
 };
 type EngagementPlanPreview = {
@@ -407,6 +407,23 @@ export default function App() {
     try {
       await invoke("review_engagement_plan", { planId, decision, note: null });
       setEngagementPreview(null);
+      const [notifications, plans, readiness] = await Promise.all([
+        invoke<EngagementNotification[]>("list_engagement_notifications", { limit: 100 }),
+        invoke<PendingEngagementPlan[]>("list_pending_engagement_plans", { limit: 100 }),
+        invoke<EngagementDeliveryReadiness>("get_engagement_delivery_readiness"),
+      ]);
+      setEngagementNotifications(notifications); setPendingEngagementPlans(plans); setEngagementReadiness(readiness);
+    } catch (reason) { setEngagementError(reason instanceof Error ? reason.message : String(reason)); }
+    finally { setEngagementBusy(false); }
+  };
+
+  const controlEngagementPlan = async (planId: string, action: "pause" | "resume" | "cancel") => {
+    const labels = { pause: "暂停", resume: "恢复", cancel: "取消" };
+    if (!window.confirm(`确定要${labels[action]}这项互动策略吗？`)) return;
+    setEngagementBusy(true); setEngagementError(null);
+    try {
+      await invoke("control_engagement_plan", { planId, action, note: null });
+      if (engagementPreview?.planId === planId) setEngagementPreview(null);
       const [notifications, plans, readiness] = await Promise.all([
         invoke<EngagementNotification[]>("list_engagement_notifications", { limit: 100 }),
         invoke<PendingEngagementPlan[]>("list_pending_engagement_plans", { limit: 100 }),
@@ -801,7 +818,13 @@ export default function App() {
           <strong>{plan.title} · {plan.recipientCount.toLocaleString()} 位客户</strong>
           <small>目标：{plan.objective}</small><small>策略依据：{plan.rationale}</small>
           <small>限速：每天 {plan.maxPerDay} 条、每小时 {plan.maxPerHour} 条；免打扰：{plan.quietHoursStart && plan.quietHoursEnd ? plan.quietHoursStart + "-" + plan.quietHoursEnd : "未设置"}</small>
-          <button type="button" disabled={engagementBusy} onClick={() => void openEngagementPreview(plan.planId)}>查看方案抽样与证据</button>
+          <small>当前状态：{plan.status === "pending_approval" ? "待确认" : plan.status === "approved" ? "执行已授权" : "已暂停"}</small>
+          <div className="engagement-actions">
+            <button type="button" disabled={engagementBusy} onClick={() => void openEngagementPreview(plan.planId)}>查看方案抽样与证据</button>
+            {plan.status === "approved" && <button type="button" disabled={engagementBusy} onClick={() => void controlEngagementPlan(plan.planId, "pause")}>暂停</button>}
+            {plan.status === "paused" && <button type="button" disabled={engagementBusy} onClick={() => void controlEngagementPlan(plan.planId, "resume")}>恢复</button>}
+            <button type="button" disabled={engagementBusy} onClick={() => void controlEngagementPlan(plan.planId, "cancel")}>取消策略</button>
+          </div>
         </div>) : <p className="muted">目前没有待确认的互动策略。</p>}
         {engagementPreview && <div className="schema-report engagement-preview">
           <strong>方案预览：{engagementPreview.title}</strong>
