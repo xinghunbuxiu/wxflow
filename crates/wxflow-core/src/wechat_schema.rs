@@ -103,7 +103,7 @@ fn classify_table(schema: &TableSchema) -> TableClassification {
             && has_any(&columns, &["last_timestamp", "last_msg_time", "sort_seq", "unread_count"])
         {
             (TableRole::Session, "strong_signature", &[])
-        } else if name == "name2id"
+        } else if matches!(name.as_str(), "name2id" | "chatname2id" | "sendername2id")
             && has_any(&columns, &["user_name", "username"])
         {
             (TableRole::NameToIdMap, "strong_signature", &[])
