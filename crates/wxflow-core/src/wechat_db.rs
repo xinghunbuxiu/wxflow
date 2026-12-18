@@ -380,6 +380,38 @@ mod tests {
     }
 
     #[test]
+    fn snapshot_rejects_symlink_wal_sidecars() {
+        let root = temp_root();
+        let source = root.join("message.db");
+        fs::write(&source, SQLITE_HEADER).unwrap();
+        #[cfg(unix)]
+        {
+            let target = root.join("real-wal");
+            fs::write(&target, b"wal").unwrap();
+            let wal = wal_path(&source);
+            std::os::unix::fs::symlink(&target, &wal).unwrap();
+            assert!(DatabaseSnapshot::capture(&source, &root.join("cache")).is_err());
+        }
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn snapshot_rejects_symlink_cache_root() {
+        let root = temp_root();
+        let source = root.join("message.db");
+        let actual_cache = root.join("actual-cache");
+        let cache_link = root.join("cache-link");
+        fs::write(&source, SQLITE_HEADER).unwrap();
+        fs::create_dir(&actual_cache).unwrap();
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(&actual_cache, &cache_link).unwrap();
+            assert!(DatabaseSnapshot::capture(&source, &cache_link).is_err());
+        }
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn snapshot_rejects_symlink_sources() {
         let root = temp_root();
         let source = root.join("real.db");
