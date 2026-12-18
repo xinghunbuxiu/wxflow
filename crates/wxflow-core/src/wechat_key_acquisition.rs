@@ -287,7 +287,7 @@ fn parse_macho_architectures(bytes: &[u8]) -> Vec<String> {
             let count = read_u32(&bytes[4..8], little).unwrap_or(0).min(64) as usize;
             for index in 0..count {
                 let offset = 8 + index * 20;
-                let Some(record) = bytes.get(offset..offset + 4) else { break };
+                let Some(record) = bytes.get(offset..offset + 20) else { break };
                 let cpu = read_u32(record, little).unwrap_or(0);
                 push_macho_architecture(&mut result, cpu, CPU_TYPE_ARM64, CPU_TYPE_X86_64);
             }
@@ -297,7 +297,7 @@ fn parse_macho_architectures(bytes: &[u8]) -> Vec<String> {
             let count = read_u32(&bytes[4..8], little).unwrap_or(0).min(64) as usize;
             for index in 0..count {
                 let offset = 8 + index * 32;
-                let Some(record) = bytes.get(offset..offset + 4) else { break };
+                let Some(record) = bytes.get(offset..offset + 32) else { break };
                 let cpu = read_u32(record, little).unwrap_or(0);
                 push_macho_architecture(&mut result, cpu, CPU_TYPE_ARM64, CPU_TYPE_X86_64);
             }
@@ -383,6 +383,23 @@ mod tests {
             fat.extend_from_slice(&[0u8; 16]);
         }
         assert_eq!(parse_macho_architectures(&fat), vec!["x86_64", "arm64"]);
+    }
+
+    #[test]
+    fn parses_little_endian_fat64_header() {
+        let mut fat = vec![0xbf, 0xba, 0xfe, 0xca];
+        fat.extend_from_slice(&1u32.to_le_bytes());
+        fat.extend_from_slice(&0x0100_000cu32.to_le_bytes());
+        fat.extend_from_slice(&[0u8; 28]);
+        assert_eq!(parse_macho_architectures(&fat), vec!["arm64"]);
+    }
+
+    #[test]
+    fn rejects_incomplete_fat_architecture_records() {
+        let mut fat = vec![0xca, 0xfe, 0xba, 0xbe];
+        fat.extend_from_slice(&1u32.to_be_bytes());
+        fat.extend_from_slice(&0x0100_000cu32.to_be_bytes());
+        assert!(parse_macho_architectures(&fat).is_empty());
     }
 
     #[test]
