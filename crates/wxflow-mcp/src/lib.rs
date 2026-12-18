@@ -500,7 +500,7 @@ impl WxflowMcp {
         }
         let id:String=sqlx::query_scalar("SELECT lower(hex(randomblob(16)))").fetch_one(&mut *tx).await.map_err(db_error)?;
         sqlx::query("INSERT INTO customer_insight_candidate (id,contact_id,conversation_id,analysis_run_id,candidate_type,description,confidence) VALUES (?,?,?,?,?,?,?)")
-            .bind(&id).bind(args.contact_id.trim()).bind(conversation_id.as_deref()).bind(args.analysis_run_id.as_deref())
+            .bind(&id).bind(args.contact_id.trim()).bind(args.conversation_id.as_deref()).bind(args.analysis_run_id.as_deref())
             .bind(candidate_type).bind(description).bind(args.confidence).execute(&mut *tx).await.map_err(db_error)?;
         for message_id in &args.evidence_message_ids {
             sqlx::query("INSERT INTO customer_insight_candidate_evidence (candidate_id,message_id,message_observation_id,evidence_role,excerpt) VALUES (?,?,(SELECT id FROM message_observation WHERE message_id=? ORDER BY observed_at DESC,id DESC LIMIT 1),'supporting',(SELECT substr(COALESCE(content_text,''),1,240) FROM message WHERE id=?))")
