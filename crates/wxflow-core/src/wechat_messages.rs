@@ -254,10 +254,10 @@ mod tests {
              );"
         ).unwrap();
 
-        let compressed = zstd::encode_all(Cursor::new("compressed hello".as_bytes()), 1).unwrap();
+        let compressed = zstd::stream::encode_all(Cursor::new("compressed hello".as_bytes()), 1).unwrap();
         connection.execute(
             "INSERT INTO Msg_a1(local_id, server_id, local_type, sort_seq, real_sender_id, create_time, message_content, WCDB_CT_message_content) VALUES (2, 20, 1, 200, 7, 200, ?1, 4)",
-            [&compressed],
+            rusqlite::params![compressed],
         ).unwrap();
         connection.execute(
             "INSERT INTO Msg_a1(local_id, server_id, local_type, sort_seq, real_sender_id, create_time, message_content, WCDB_CT_message_content) VALUES (1, 10, 1, 100, 7, 100, 'plain hello', 0)",
