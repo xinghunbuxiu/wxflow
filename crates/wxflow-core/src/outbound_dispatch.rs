@@ -178,7 +178,7 @@ pub async fn dispatch_one(
                 || receipt.verified_source_account_id != item.source_account_id
                 || receipt.verified_source_contact_id != item.source_contact_id {
                 let reason="transport receipt is empty or account/recipient identity does not match".to_owned();
-                record_unknown(pool,&item,&lease,&reason).await?;
+                record_unknown(pool,&item,&lease,"receipt_identity_mismatch",&reason).await?;
                 return Ok(DispatchOutcome::OutcomeUnknown { item_id, reason });
             }
             let mut tx=pool.begin().await.map_err(|e| format!("begin receipt commit: {e}"))?;
@@ -241,29 +241,27 @@ async fn release_claim(
 ) -> Result<(),String> {
     sqlx::query("UPDATE engagement_plan_item SET status='queued',last_error=?,lease_token=NULL,lease_expires_at=NULL,updated_at=CURRENT_TIMESTAMP WHERE id=? AND lease_token=?")
         .bind(reason).bind(&item.id).bind(lease).execute(&mut **tx).await.map_err(|e|format!("release outbound claim: {e}"))?;
-    sqlx::query("INSERT INTO engagement_delivery_event (id,item_id,attempt_no,event_type,provider_type,detail_code,detail_summary) VALUES (lower(hex(randomblob(16))),?,?, 'lease_expired','wechat',?,?)")
+    sqlx::query("INSERT INTO engagement_delivery_event (id,item_id,attempt_no,event_type,provider_type,detail_code,detail_summary) VALUES (lower(hex(randomblob(16))),?,?, 'deferred','wechat',?,?)")
         .bind(&item.id).bind(item.attempt_no).bind(code).bind(reason).execute(&mut **tx).await.map_err(|e|format!("audit outbound deferral: {e}"))?;
     Ok(())
 }
 
 async fn mark_unknown(pool:&SqlitePool,item:&ClaimedItem,lease:&str,code:&str,reason:&str)->Result<(),String>{
-    record_unknown(pool,item,lease,reason).await?;
+    record_unknown(pool,item,lease,code,reason).await?;
     let mut tx=pool.begin().await.map_err(|e|format!("begin unknown outcome update: {e}"))?;
     sqlx::query("UPDATE engagement_delivery_hold SET resolution='pending',reason=?,updated_at=CURRENT_TIMESTAMP WHERE item_id=?")
         .bind(reason).bind(&item.id).execute(&mut *tx).await.map_err(|e|format!("update unknown delivery hold: {e}"))?;
-    sqlx::query("UPDATE engagement_delivery_event SET detail_code=? WHERE item_id=? AND attempt_no=? AND event_type='outcome_unknown'")
-        .bind(code).bind(&item.id).bind(item.attempt_no).execute(&mut *tx).await.map_err(|e|format!("annotate unknown delivery event: {e}"))?;
     tx.commit().await.map_err(|e|format!("commit unknown outcome: {e}"))
 }
 
-async fn record_unknown(pool:&SqlitePool,item:&ClaimedItem,lease:&str,reason:&str)->Result<(),String>{
+async fn record_unknown(pool:&SqlitePool,item:&ClaimedItem,lease:&str,code:&str,reason:&str)->Result<(),String>{
     let mut tx=pool.begin().await.map_err(|e|format!("begin unknown outcome record: {e}"))?;
     sqlx::query("UPDATE engagement_plan_item SET status='failed',last_error=?,lease_token=NULL,lease_expires_at=NULL,updated_at=CURRENT_TIMESTAMP WHERE id=? AND lease_token=?")
         .bind(format!("OUTCOME_UNKNOWN: {reason}")).bind(&item.id).bind(lease)
         .execute(&mut *tx).await.map_err(|e|format!("quarantine unknown outbound item: {e}"))?;
     sqlx::query("INSERT INTO engagement_delivery_hold (item_id,resolution,reason) VALUES (?,'pending',?) ON CONFLICT(item_id) DO UPDATE SET resolution='pending',reason=excluded.reason,updated_at=CURRENT_TIMESTAMP")
         .bind(&item.id).bind(reason).execute(&mut *tx).await.map_err(|e|format!("create unknown delivery hold: {e}"))?;
-    sqlx::query("INSERT INTO engagement_delivery_event (id,item_id,attempt_no,event_type,provider_type,detail_code,detail_summary) VALUES (lower(hex(randomblob(16))),?,?, 'outcome_unknown','wechat','provider_outcome_unknown',?)")
-        .bind(&item.id).bind(item.attempt_no).bind(reason).execute(&mut *tx).await.map_err(|e|format!("audit unknown outbound outcome: {e}"))?;
+    sqlx::query("INSERT INTO engagement_delivery_event (id,item_id,attempt_no,event_type,provider_type,detail_code,detail_summary) VALUES (lower(hex(randomblob(16))),?,?, 'outcome_unknown','wechat',?,?)")
+        .bind(&item.id).bind(item.attempt_no).bind(code).bind(reason).execute(&mut *tx).await.map_err(|e|format!("audit unknown outbound outcome: {e}"))?;
     tx.commit().await.map_err(|e|format!("commit unknown outcome record: {e}"))
 }
