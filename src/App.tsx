@@ -76,6 +76,33 @@ type NativeWeChatMessage = {
   compressionType: number | null;
 };
 
+type NativeMessageResourceRead = {
+  resources: Array<{
+    tableName: string;
+    messageId: string;
+    chatId: string | null;
+    chatUsername: string | null;
+    messageLocalId: string | null;
+    messageSvrId: string | null;
+    resourceMd5: string | null;
+  }>;
+  details: Array<{
+    tableName: string;
+    resourceId: string | null;
+    messageId: string | null;
+    resourceType: string | null;
+    size: string | null;
+    createTime: string | null;
+    dataIndex: string | null;
+    filename: string | null;
+    displayName: string | null;
+  }>;
+  skippedOversizedRows: number;
+  skippedInvalidRows: number;
+  totalPackedInfoBytes: number;
+  chatNameMapEntries: number;
+};
+
 type DatabaseSchemaReport = {
   relativePath: string;
   databaseRole: string;
@@ -108,6 +135,8 @@ export default function App() {
   const [schemaErrors, setSchemaErrors] = useState<Record<string, string>>({});
   const [messagePreviews, setMessagePreviews] = useState<Record<string, NativeWeChatMessage[]>>({});
   const [messageErrors, setMessageErrors] = useState<Record<string, string>>({});
+  const [resourcePreviews, setResourcePreviews] = useState<Record<string, NativeMessageResourceRead>>({});
+  const [resourceErrors, setResourceErrors] = useState<Record<string, string>>({});
 
   useEffect(() => {
     Promise.all([
@@ -208,6 +237,28 @@ export default function App() {
       setMessagePreviews((current) => ({ ...current, [key]: messages.slice(0, 20) }));
     } catch (reason) {
       setMessageErrors((current) => ({
+        ...current,
+        [key]: reason instanceof Error ? reason.message : String(reason),
+      }));
+    } finally {
+      setInspectingDatabase(null);
+    }
+  };
+
+  const readWechatResources = async (account: WeChatAccountDiscovery, database: WeChatDatabaseFile) => {
+    const key = `${account.accountPath}::${database.relativePath}`;
+    setInspectingDatabase(key);
+    setResourceErrors((current) => ({ ...current, [key]: "" }));
+    try {
+      const report = await invoke<NativeMessageResourceRead>("read_wechat_database_resources", {
+        accountRoot: account.accountPath,
+        relativePath: database.relativePath,
+        keyCandidate: keyCandidate.trim() || null,
+        rowLimit: 500,
+      });
+      setResourcePreviews((current) => ({ ...current, [key]: report }));
+    } catch (reason) {
+      setResourceErrors((current) => ({
         ...current,
         [key]: reason instanceof Error ? reason.message : String(reason),
       }));
@@ -408,6 +459,41 @@ export default function App() {
                       >
                         {inspectingDatabase === `${account.accountPath}::${db.relativePath}` ? "读取中…" : "读取前 20 条消息"}
                       </button>
+                    )}
+                    {db.relativePath.toLowerCase().endsWith("message_resource.db") && (
+                      <button
+                        type="button"
+                        disabled={inspectingDatabase !== null}
+                        onClick={() => void readWechatResources(account, db)}
+                      >
+                        {inspectingDatabase === `${account.accountPath}::${db.relativePath}` ? "读取中…" : "解析媒体资源索引"}
+                      </button>
+                    )}
+                    {resourceErrors[`${account.accountPath}::${db.relativePath}`] && (
+                      <p className="error-text">{resourceErrors[`${account.accountPath}::${db.relativePath}`]}</p>
+                    )}
+                    {resourcePreviews[`${account.accountPath}::${db.relativePath}`] && (
+                      <div className="schema-report">
+                        <strong>
+                          媒体索引：{resourcePreviews[`${account.accountPath}::${db.relativePath}`].resources.length} 条消息资源，
+                          {resourcePreviews[`${account.accountPath}::${db.relativePath}`].details.length} 条资源明细
+                        </strong>
+                        <small>
+                          会话映射 {resourcePreviews[`${account.accountPath}::${db.relativePath}`].chatNameMapEntries} 条；
+                          跳过超限 {resourcePreviews[`${account.accountPath}::${db.relativePath}`].skippedOversizedRows} 条；
+                          无效记录 {resourcePreviews[`${account.accountPath}::${db.relativePath}`].skippedInvalidRows} 条
+                        </small>
+                        {resourcePreviews[`${account.accountPath}::${db.relativePath}`].resources.slice(0, 20).map((resource) => (
+                          <small key={resource.messageId}>
+                            消息 {resource.messageId} · {resource.chatUsername ?? `chat_id ${resource.chatId ?? "未知"}`} · MD5 {resource.resourceMd5 ?? "未解析"}
+                          </small>
+                        ))}
+                        {resourcePreviews[`${account.accountPath}::${db.relativePath}`].details.slice(0, 20).map((detail, index) => (
+                          <small key={`${detail.resourceId ?? "resource"}:${detail.messageId ?? index}`}>
+                            资源 {detail.resourceId ?? "未知"} · 消息 {detail.messageId ?? "未知"} · {detail.filename ?? detail.displayName ?? "文件名未解析"} · {detail.size ?? "大小未知"} bytes
+                          </small>
+                        ))}
+                      </div>
                     )}
                     {messageErrors[`${account.accountPath}::${db.relativePath}`] && (
                       <p className="error-text">{messageErrors[`${account.accountPath}::${db.relativePath}`]}</p>
