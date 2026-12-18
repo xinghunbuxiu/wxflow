@@ -482,16 +482,54 @@ impl WxflowMcp {
         ensure_individual_contact_type(&contact.4)?;
         let facts=sqlx::query_as::<_,(String,String,String,String,f64,String,String)>("SELECT id,fact_key,fact_value,evidence_kind,confidence,review_state,lifecycle_state FROM customer_fact WHERE contact_id=? ORDER BY updated_at DESC")
             .bind(&args.contact_id).fetch_all(&self.pool).await.map_err(db_error)?;
+        let mut fact_items=Vec::new();
+        for (id,key,value,kind,confidence,review,lifecycle) in facts {
+            let evidence=sqlx::query_as::<_,(String,String,Option<String>,Option<String>,Option<String>,Option<String>)>(
+                "SELECT e.message_id,e.evidence_role,e.excerpt,m.source_created_at,e.message_observation_id,m.content_text
+                 FROM customer_fact_evidence e
+                 JOIN message m ON m.id=e.message_id
+                 JOIN conversation v ON v.id=m.conversation_id
+                 WHERE e.fact_id=? AND v.account_id=? AND m.sender_contact_id=?
+                 ORDER BY m.source_created_at,e.message_id"
+            ).bind(&id).bind(&contact.1).bind(&args.contact_id).fetch_all(&self.pool).await.map_err(db_error)?;
+            fact_items.push(serde_json::json!({
+                "id":id,"factKey":key,"factValue":value,"evidenceKind":kind,
+                "confidence":confidence,"reviewState":review,"lifecycleState":lifecycle,
+                "evidence":evidence.into_iter().map(|(message_id,role,excerpt,created_at,observation_id,content)|serde_json::json!({
+                    "messageId":message_id,"messageObservationId":observation_id,
+                    "evidenceRole":role,"excerpt":excerpt,"sourceContent":content,
+                    "sourceCreatedAt":created_at
+                })).collect::<Vec<_>>()
+            }));
+        }
         let events=sqlx::query_as::<_,(String,String,String,String,String)>("SELECT id,event_type,description,occurred_at,status FROM customer_event WHERE contact_id=? ORDER BY occurred_at DESC LIMIT 100")
             .bind(&args.contact_id).fetch_all(&self.pool).await.map_err(db_error)?;
+        let mut event_items=Vec::new();
+        for (id,kind,description,occurred,status) in events {
+            let evidence=sqlx::query_as::<_,(String,Option<String>,Option<String>,Option<String>,Option<String>)>(
+                "SELECT e.message_id,e.excerpt,m.source_created_at,e.message_observation_id,m.content_text
+                 FROM customer_event_evidence e
+                 JOIN message m ON m.id=e.message_id
+                 JOIN conversation v ON v.id=m.conversation_id
+                 WHERE e.event_id=? AND v.account_id=? AND m.sender_contact_id=?
+                 ORDER BY m.source_created_at,e.message_id"
+            ).bind(&id).bind(&contact.1).bind(&args.contact_id).fetch_all(&self.pool).await.map_err(db_error)?;
+            event_items.push(serde_json::json!({
+                "id":id,"eventType":kind,"description":description,"occurredAt":occurred,"status":status,
+                "evidence":evidence.into_iter().map(|(message_id,excerpt,created_at,observation_id,content)|serde_json::json!({
+                    "messageId":message_id,"messageObservationId":observation_id,
+                    "excerpt":excerpt,"sourceContent":content,"sourceCreatedAt":created_at
+                })).collect::<Vec<_>>()
+            }));
+        }
         let tasks=sqlx::query_as::<_,(String,String,String,Option<String>,String)>("SELECT id,title,rationale,due_at,status FROM followup_task WHERE contact_id=? ORDER BY due_at LIMIT 100")
             .bind(&args.contact_id).fetch_all(&self.pool).await.map_err(db_error)?;
         let conversations=sqlx::query_as::<_,(String,String,Option<String>,Option<String>)>("SELECT c.id,c.conversation_type,c.title,c.last_message_at FROM conversation c JOIN message m ON m.conversation_id=c.id WHERE c.account_id=? AND (m.sender_contact_id=? OR c.source_conversation_id=(SELECT source_contact_id FROM contact WHERE id=?)) GROUP BY c.id ORDER BY c.last_message_at DESC LIMIT 50")
             .bind(&contact.1).bind(&args.contact_id).bind(&args.contact_id).fetch_all(&self.pool).await.map_err(db_error)?;
         serde_json::to_string(&serde_json::json!({
             "contact":{"id":contact.0,"accountId":contact.1,"displayName":contact.2,"remark":contact.3,"contactType":contact.4},
-            "facts":facts.into_iter().map(|(id,key,value,kind,confidence,review,lifecycle)|serde_json::json!({"id":id,"factKey":key,"factValue":value,"evidenceKind":kind,"confidence":confidence,"reviewState":review,"lifecycleState":lifecycle})).collect::<Vec<_>>(),
-            "events":events.into_iter().map(|(id,kind,description,occurred,status)|serde_json::json!({"id":id,"eventType":kind,"description":description,"occurredAt":occurred,"status":status})).collect::<Vec<_>>(),
+            "facts":fact_items,
+            "events":event_items,
             "followupTasks":tasks.into_iter().map(|(id,title,rationale,due,status)|serde_json::json!({"id":id,"title":title,"rationale":rationale,"dueAt":due,"status":status})).collect::<Vec<_>>(),
             "conversations":conversations.into_iter().map(|(id,kind,title,last)|serde_json::json!({"id":id,"conversationType":kind,"title":title,"lastMessageAt":last})).collect::<Vec<_>>()
         })).map_err(json_error)
