@@ -14,6 +14,8 @@ use serde::Serialize;
 use crate::wechat_db::TableSchema;
 
 const MAX_MESSAGE_CONTENT_BYTES: usize = 16 * 1024 * 1024;
+const MAX_TOTAL_CONTENT_BYTES: usize = 64 * 1024 * 1024;
+const MAX_MESSAGES_PER_READ: usize = 5_000;
 const ZSTD_MAGIC: &[u8; 4] = &[0x28, 0xb5, 0x2f, 0xfd];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -26,6 +28,7 @@ pub enum MessageContentStatus {
     UnsupportedCompression,
     DecompressionFailed,
     ContentTooLarge,
+    ReadBudgetExceeded,
     BinaryContent,
 }
 
@@ -60,6 +63,7 @@ fn read_content(
     row: &rusqlite::Row<'_>,
     content_index: Option<usize>,
     compression_type: Option<i64>,
+    remaining_content_budget: &mut usize,
 ) -> (Option<String>, MessageContentStatus) {
     let Some(index) = content_index else {
         return (None, MessageContentStatus::Missing);
@@ -77,6 +81,11 @@ fn read_content(
         }
     };
 
+    if *remaining_content_budget == 0 {
+        return (None, MessageContentStatus::ReadBudgetExceeded);
+    }
+
+    let content_limit = MAX_MESSAGE_CONTENT_BYTES.min(*remaining_content_budget);
     let compressed = compression_type == Some(4) || bytes.starts_with(ZSTD_MAGIC);
     if compressed {
         if compression_type.is_some_and(|kind| kind != 4) {
@@ -86,14 +95,22 @@ fn read_content(
             Ok(decoder) => decoder,
             Err(_) => return (None, MessageContentStatus::DecompressionFailed),
         };
-        let mut bounded = decoder.take((MAX_MESSAGE_CONTENT_BYTES + 1) as u64);
+        let mut bounded = decoder.take((content_limit + 1) as u64);
         let mut decoded = Vec::new();
         if bounded.read_to_end(&mut decoded).is_err() {
             return (None, MessageContentStatus::DecompressionFailed);
         }
-        if decoded.len() > MAX_MESSAGE_CONTENT_BYTES {
-            return (None, MessageContentStatus::ContentTooLarge);
+        if decoded.len() > content_limit {
+            return (
+                None,
+                if content_limit < MAX_MESSAGE_CONTENT_BYTES {
+                    MessageContentStatus::ReadBudgetExceeded
+                } else {
+                    MessageContentStatus::ContentTooLarge
+                },
+            );
         }
+        *remaining_content_budget -= decoded.len();
         return match String::from_utf8(decoded) {
             Ok(text) => (Some(text), MessageContentStatus::ZstdDecoded),
             Err(_) => (None, MessageContentStatus::InvalidUtf8),
@@ -103,6 +120,17 @@ fn read_content(
     if compression_type.is_some_and(|kind| kind != 0) {
         return (None, MessageContentStatus::UnsupportedCompression);
     }
+    if bytes.len() > content_limit {
+        return (
+            None,
+            if content_limit < MAX_MESSAGE_CONTENT_BYTES {
+                MessageContentStatus::ReadBudgetExceeded
+            } else {
+                MessageContentStatus::ContentTooLarge
+            },
+        );
+    }
+    *remaining_content_budget -= bytes.len();
     match std::str::from_utf8(bytes) {
         Ok(text) => (Some(text.to_owned()), MessageContentStatus::PlainText),
         Err(_) => (None, MessageContentStatus::InvalidUtf8),
@@ -157,8 +185,13 @@ pub fn read_message_rows(
 
     let senders = sender_map(connection);
     let mut messages = Vec::new();
+    let mut remaining_content_budget = MAX_TOTAL_CONTENT_BYTES;
+    let bounded_per_table_limit = per_table_limit.min(MAX_MESSAGES_PER_READ);
 
     for schema in schemas.iter().filter(|schema| is_message_table(schema)) {
+        if messages.len() >= MAX_MESSAGES_PER_READ {
+            break;
+        }
         let columns: Vec<String> = schema.columns.iter()
             .map(|column| column.name.clone())
             .collect();
@@ -182,10 +215,16 @@ pub fn read_message_rows(
         let mut statement = connection.prepare(&sql)
             .map_err(|error| format!("准备消息表 {} 失败: {error}", schema.name))?;
         let table_name = schema.name.clone();
-        let rows = statement.query_map([per_table_limit as i64], |row| {
+        let table_limit = bounded_per_table_limit.min(MAX_MESSAGES_PER_READ - messages.len());
+        let rows = statement.query_map([table_limit as i64], |row| {
             let sender_id = read_i64(row, real_sender_id);
             let compression_type = read_i64(row, compression);
-            let (content, content_status) = read_content(row, content, compression_type);
+            let (content, content_status) = read_content(
+                row,
+                content,
+                compression_type,
+                &mut remaining_content_budget,
+            );
             Ok(NativeWeChatMessage {
                 conversation_ref: table_name.strip_prefix("Msg_")
                     .or_else(|| table_name.strip_prefix("msg_"))
@@ -205,6 +244,9 @@ pub fn read_message_rows(
         }).map_err(|error| format!("查询消息表 {} 失败: {error}", schema.name))?;
 
         for row in rows {
+            if messages.len() >= MAX_MESSAGES_PER_READ {
+                break;
+            }
             messages.push(row.map_err(|error| format!("读取消息表 {} 失败: {error}", schema.name))?);
         }
     }
