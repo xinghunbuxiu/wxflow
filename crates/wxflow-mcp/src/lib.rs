@@ -163,8 +163,8 @@ impl WxflowMcp {
         Parameters(args): Parameters<AccountListArgs>,
     ) -> Result<String, rmcp::ErrorData> {
         let limit = args.limit.unwrap_or(50).clamp(1, 100);
-        let rows = sqlx::query_as::<_, (String, String, String, String, Option<String>, String, String, Option<String>, Option<String>, Option<String>)>(
-            "SELECT id, source_type, source_instance_id, source_account_id, display_name, status, sync_state, last_sync_at, last_sync_error, archived_at FROM source_account ORDER BY created_at DESC LIMIT ?",
+        let rows = sqlx::query_as::<_, (String, String, String, String, Option<String>, String, String, Option<String>, Option<String>, Option<String>, Option<String>)>(
+            "SELECT id, source_type, source_instance_id, source_account_id, display_name, status, sync_state, sync_stage, last_sync_at, last_sync_error, archived_at FROM source_account ORDER BY created_at DESC LIMIT ?",
         )
         .bind(limit)
         .fetch_all(&self.pool)
@@ -176,7 +176,7 @@ impl WxflowMcp {
 
         let accounts: Vec<serde_json::Value> = rows
             .into_iter()
-            .map(|(id, source_type, source_instance_id, source_account_id, display_name, status, sync_state, last_sync_at, last_sync_error, archived_at)| {
+            .map(|(id, source_type, source_instance_id, source_account_id, display_name, status, sync_state, sync_stage, last_sync_at, last_sync_error, archived_at)| {
                 serde_json::json!({
                     "id": id,
                     "sourceType": source_type,
@@ -185,6 +185,7 @@ impl WxflowMcp {
                     "displayName": display_name,
                     "status": status,
                     "syncState": sync_state,
+                    "syncStage": sync_stage,
                     "lastSyncAt": last_sync_at,
                     "lastSyncError": last_sync_error,
                     "archivedAt": archived_at
