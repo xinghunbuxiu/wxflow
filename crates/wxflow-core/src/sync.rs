@@ -272,6 +272,60 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn identical_provider_ids_remain_isolated_between_accounts() {
+        let (pool, store, first_account_id) = setup().await;
+        let second_account_id = store.upsert_account(
+            "test",
+            &SourceAccount {
+                source_account_id: "account-2".into(),
+                display_name: Some("Second account".into()),
+                status: "ready".into(),
+            },
+        ).await.unwrap();
+
+        let same_contact = |name: &str| crate::source::SourceContact {
+            source_contact_id: "same-contact-id".into(),
+            display_name: name.into(),
+            remark: None,
+            contact_type: "friend".into(),
+        };
+        store.upsert_contacts(&first_account_id, &[same_contact("Alice on account 1")]).await.unwrap();
+        store.upsert_contacts(&second_account_id, &[same_contact("Alice on account 2")]).await.unwrap();
+        store.upsert_conversations(&second_account_id, &[SourceConversation {
+            source_conversation_id: "conversation-1".into(),
+            conversation_type: "direct".into(),
+            title: Some("Alice on account 2".into()),
+            last_message_at: None,
+        }]).await.unwrap();
+
+        let page = SourcePage {
+            items: vec![message("message-1", "conversation-1", "account-specific message")],
+            next_cursor: None,
+            has_more: false,
+        };
+        store.persist_message_page(&first_account_id, "conversation-1", &page).await.unwrap();
+        store.persist_message_page(&second_account_id, "conversation-1", &page).await.unwrap();
+
+        let contact_count: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM contact WHERE source_contact_id = 'same-contact-id'"
+        ).fetch_one(&pool).await.unwrap();
+        let conversation_count: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM conversation WHERE source_conversation_id = 'conversation-1'"
+        ).fetch_one(&pool).await.unwrap();
+        let message_count: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM message WHERE source_message_id = 'message-1'"
+        ).fetch_one(&pool).await.unwrap();
+        let checkpoint_count: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM sync_checkpoint WHERE scope_type = 'messages' AND source_scope_id = 'conversation-1'"
+        ).fetch_one(&pool).await.unwrap();
+
+        assert_eq!(contact_count, 2);
+        assert_eq!(conversation_count, 2);
+        assert_eq!(message_count, 2);
+        assert_eq!(checkpoint_count, 2);
+    }
+
+    #[tokio::test]
     async fn invalid_message_rolls_back_page_and_checkpoint() {
         let (pool, store, account_id) = setup().await;
         let page = SourcePage {
