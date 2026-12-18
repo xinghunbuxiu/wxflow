@@ -316,6 +316,39 @@ mod tests {
     }
 
     #[test]
+    fn enforces_the_shared_content_budget_before_copying_plain_text() {
+        let connection = Connection::open_in_memory().unwrap();
+        connection.execute_batch("CREATE TABLE Msg_budget(local_id INTEGER, create_time INTEGER, message_content TEXT, local_type INTEGER);").unwrap();
+        connection.execute("INSERT INTO Msg_budget VALUES (1, 1, '123456', 1)", []).unwrap();
+        let mut budget = 5;
+        let (content, status) = {
+            let mut statement = connection.prepare("SELECT message_content FROM Msg_budget").unwrap();
+            let mut rows = statement.query([]).unwrap();
+            let row = rows.next().unwrap().unwrap();
+            read_content(row, Some(0), Some(0), &mut budget)
+        };
+        assert_eq!(content, None);
+        assert_eq!(status, MessageContentStatus::ReadBudgetExceeded);
+        assert_eq!(budget, 5);
+    }
+
+    #[test]
+    fn enforces_a_global_message_cap_across_shards() {
+        let connection = Connection::open_in_memory().unwrap();
+        connection.execute_batch(
+            "CREATE TABLE Msg_a(local_id INTEGER PRIMARY KEY, create_time INTEGER, message_content TEXT, local_type INTEGER);
+             CREATE TABLE Msg_b(local_id INTEGER PRIMARY KEY, create_time INTEGER, message_content TEXT, local_type INTEGER);
+             WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM n WHERE x < 2600)
+             INSERT INTO Msg_a SELECT x, x, 'a', 1 FROM n;
+             WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM n WHERE x < 2600)
+             INSERT INTO Msg_b SELECT x, x + 3000, 'b', 1 FROM n;"
+        ).unwrap();
+        let schemas = crate::wechat_db::inspect_schema(&connection).unwrap();
+        let messages = read_message_rows(&connection, &schemas, 100_000).unwrap();
+        assert_eq!(messages.len(), MAX_MESSAGES_PER_READ);
+    }
+
+    #[test]
     fn rejects_unbounded_or_zero_page_sizes() {
         let connection = Connection::open_in_memory().unwrap();
         assert!(read_message_rows(&connection, &[], 0).is_err());
