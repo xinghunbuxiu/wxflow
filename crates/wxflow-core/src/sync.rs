@@ -351,6 +351,27 @@ impl SyncStore {
         Ok(())
     }
 
+    /// Clears a previously recorded error only after the corresponding scope
+    /// has completed successfully. Cursor and last-success metadata are retained.
+    pub async fn clear_checkpoint_error(
+        &self,
+        local_account_id: &str,
+        scope_type: &str,
+        source_scope_id: &str,
+    ) -> Result<(), sqlx::Error> {
+        sqlx::query(
+            "UPDATE sync_checkpoint
+             SET last_error=NULL, updated_at=CURRENT_TIMESTAMP
+             WHERE account_id=? AND scope_type=? AND source_scope_id=? AND last_error IS NOT NULL",
+        )
+        .bind(local_account_id)
+        .bind(scope_type)
+        .bind(source_scope_id)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
     /// Records a failed conversation page while preserving its last committed cursor.
     pub async fn record_checkpoint_error(
         &self,
@@ -461,6 +482,24 @@ mod tests {
             source_created_at: "2026-12-18T10:00:00+08:00".into(),
             raw_metadata: None,
         }
+    }
+
+    #[tokio::test]
+    async fn clearing_checkpoint_error_is_limited_to_the_requested_scope() {
+        let (pool, store, account_id) = setup().await;
+        store.record_checkpoint_error(&account_id, "contacts", "__account__", "old contact error").await.unwrap();
+        store.record_checkpoint_error(&account_id, "messages", "conversation-1", "old message error").await.unwrap();
+
+        store.clear_checkpoint_error(&account_id, "contacts", "__account__").await.unwrap();
+
+        let rows: Vec<(String, String, Option<String>)> = sqlx::query_as(
+            "SELECT scope_type, source_scope_id, last_error FROM sync_checkpoint
+             WHERE account_id=? ORDER BY scope_type",
+        ).bind(&account_id).fetch_all(&pool).await.unwrap();
+        assert_eq!(rows, vec![
+            ("contacts".into(), "__account__".into(), None),
+            ("messages".into(), "conversation-1".into(), Some("old message error".into())),
+        ]);
     }
 
     #[tokio::test]
