@@ -1,5 +1,5 @@
 use serde_json::Value;
-use sqlx::{sqlite::SqliteRow, Row, SqlitePool};
+use sqlx::{sqlite::SqliteRow, Row, SqlitePool, Sqlite, Transaction};
 use uuid::Uuid;
 
 use crate::source::{
@@ -60,8 +60,8 @@ impl SyncStore {
         local_account_id: &str,
         contacts: &[SourceContact],
     ) -> Result<u64, sqlx::Error> {
-        self.ensure_account_active(local_account_id).await?;
         let mut tx = self.pool.begin().await?;
+        ensure_account_active(&mut tx, local_account_id).await?;
         for contact in contacts {
             sqlx::query(
                 "INSERT INTO contact
@@ -93,8 +93,8 @@ impl SyncStore {
         local_account_id: &str,
         conversations: &[SourceConversation],
     ) -> Result<u64, sqlx::Error> {
-        self.ensure_account_active(local_account_id).await?;
         let mut tx = self.pool.begin().await?;
+        ensure_account_active(&mut tx, local_account_id).await?;
         for conversation in conversations {
             sqlx::query(
                 "INSERT INTO conversation
@@ -139,8 +139,8 @@ impl SyncStore {
         source_conversation_id: &str,
         page: &SourcePage<SourceMessage>,
     ) -> Result<u64, sqlx::Error> {
-        self.ensure_account_active(local_account_id).await?;
         let mut tx = self.pool.begin().await?;
+        ensure_account_active(&mut tx, local_account_id).await?;
         let conversation_id: String = sqlx::query_scalar(
             "SELECT id FROM conversation
              WHERE account_id = ? AND source_conversation_id = ?",
@@ -251,17 +251,6 @@ impl SyncStore {
         Ok(())
     }
 
-    async fn ensure_account_active(&self, local_account_id: &str) -> Result<(), sqlx::Error> {
-        let archived: Option<Option<String>> = sqlx::query_scalar(
-            "SELECT archived_at FROM source_account WHERE id=?"
-        ).bind(local_account_id).fetch_optional(&self.pool).await?;
-        match archived {
-            None => Err(sqlx::Error::RowNotFound),
-            Some(Some(_)) => Err(sqlx::Error::Protocol("source account is archived; restore it before synchronization".into())),
-            Some(None) => Ok(()),
-        }
-    }
-
     /// Records synchronization outcome independently for one local source account.
     pub async fn record_account_sync(
         &self,
@@ -281,6 +270,22 @@ impl SyncStore {
         .execute(&self.pool)
         .await?;
         Ok(())
+    }
+}
+
+async fn ensure_account_active(
+    tx: &mut Transaction<'_, Sqlite>,
+    local_account_id: &str,
+) -> Result<(), sqlx::Error> {
+    let archived: Option<Option<String>> = sqlx::query_scalar(
+        "SELECT archived_at FROM source_account WHERE id=?"
+    ).bind(local_account_id).fetch_optional(&mut **tx).await?;
+    match archived {
+        None => Err(sqlx::Error::RowNotFound),
+        Some(Some(_)) => Err(sqlx::Error::Protocol(
+            "source account is archived; restore it before synchronization".into()
+        )),
+        Some(None) => Ok(()),
     }
 }
 
