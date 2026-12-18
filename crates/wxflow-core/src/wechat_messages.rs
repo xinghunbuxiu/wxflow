@@ -217,6 +217,25 @@ pub fn read_message_rows(
     Ok(messages)
 }
 
+/// Read one database file via the same path checks, WAL snapshot and
+/// per-database key validation used by the schema inspector.
+pub fn read_messages_from_database_file(
+    account_root: &std::path::Path,
+    relative_path: &str,
+    cache_root: &std::path::Path,
+    key_candidate: Option<&str>,
+    per_table_limit: usize,
+) -> Result<Vec<NativeWeChatMessage>, String> {
+    let opened = crate::wechat_schema::open_database_file(
+        account_root,
+        relative_path,
+        cache_root,
+        key_candidate,
+    )?;
+    let schemas = crate::wechat_db::inspect_schema(opened.connection())?;
+    read_message_rows(opened.connection(), &schemas, per_table_limit)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -260,4 +279,38 @@ mod tests {
         assert!(read_message_rows(&connection, &[], 0).is_err());
         assert!(read_message_rows(&connection, &[], 100_001).is_err());
     }
+
+    #[test]
+    fn reads_a_message_database_from_a_confined_wal_snapshot() {
+        let root = std::env::temp_dir().join(format!("wxflow-message-file-{}", uuid::Uuid::new_v4()));
+        let account = root.join("wxid_test");
+        let database_dir = account.join("db_storage/message");
+        std::fs::create_dir_all(&database_dir).unwrap();
+        let database_path = database_dir.join("message_0.db");
+        let connection = Connection::open(&database_path).unwrap();
+        connection.execute_batch(
+            "CREATE TABLE Name2Id(rowid INTEGER PRIMARY KEY, user_name TEXT);
+             INSERT INTO Name2Id(rowid, user_name) VALUES (5, 'wxid_alice');
+             CREATE TABLE Msg_abc(
+               local_id INTEGER PRIMARY KEY, server_id INTEGER, local_type INTEGER,
+               sort_seq INTEGER, real_sender_id INTEGER, create_time INTEGER,
+               message_content TEXT, WCDB_CT_message_content INTEGER
+             );
+             INSERT INTO Msg_abc VALUES (1, 10, 1, 100, 5, 100, 'hello from local db', 0);"
+        ).unwrap();
+        drop(connection);
+
+        let messages = read_messages_from_database_file(
+            &account,
+            "db_storage/message/message_0.db",
+            &root.join("cache"),
+            None,
+            100,
+        ).unwrap();
+        assert_eq!(messages.len(), 1);
+        assert_eq!(messages[0].content.as_deref(), Some("hello from local db"));
+        assert_eq!(messages[0].sender_username.as_deref(), Some("wxid_alice"));
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
 }
