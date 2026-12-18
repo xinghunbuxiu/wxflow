@@ -60,6 +60,7 @@ impl SyncStore {
         local_account_id: &str,
         contacts: &[SourceContact],
     ) -> Result<u64, sqlx::Error> {
+        self.ensure_account_active(local_account_id).await?;
         let mut tx = self.pool.begin().await?;
         for contact in contacts {
             sqlx::query(
@@ -92,6 +93,7 @@ impl SyncStore {
         local_account_id: &str,
         conversations: &[SourceConversation],
     ) -> Result<u64, sqlx::Error> {
+        self.ensure_account_active(local_account_id).await?;
         let mut tx = self.pool.begin().await?;
         for conversation in conversations {
             sqlx::query(
@@ -137,6 +139,7 @@ impl SyncStore {
         source_conversation_id: &str,
         page: &SourcePage<SourceMessage>,
     ) -> Result<u64, sqlx::Error> {
+        self.ensure_account_active(local_account_id).await?;
         let mut tx = self.pool.begin().await?;
         let conversation_id: String = sqlx::query_scalar(
             "SELECT id FROM conversation
@@ -218,6 +221,47 @@ impl SyncStore {
         Ok(page.items.len() as u64)
     }
 
+    /// Archive an account without deleting its conversations, messages, customer facts or audit history.
+    pub async fn archive_account(&self, local_account_id: &str) -> Result<(), sqlx::Error> {
+        let result = sqlx::query(
+            "UPDATE source_account SET archived_at=CURRENT_TIMESTAMP, updated_at=CURRENT_TIMESTAMP WHERE id=? AND archived_at IS NULL"
+        ).bind(local_account_id).execute(&self.pool).await?;
+        if result.rows_affected() == 0 {
+            let exists: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM source_account WHERE id=?")
+                .bind(local_account_id).fetch_one(&self.pool).await?;
+            if exists == 0 {
+                return Err(sqlx::Error::RowNotFound);
+            }
+        }
+        Ok(())
+    }
+
+    /// Restore an archived account without changing its retained local history.
+    pub async fn restore_account(&self, local_account_id: &str) -> Result<(), sqlx::Error> {
+        let result = sqlx::query(
+            "UPDATE source_account SET archived_at=NULL, updated_at=CURRENT_TIMESTAMP WHERE id=? AND archived_at IS NOT NULL"
+        ).bind(local_account_id).execute(&self.pool).await?;
+        if result.rows_affected() == 0 {
+            let exists: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM source_account WHERE id=?")
+                .bind(local_account_id).fetch_one(&self.pool).await?;
+            if exists == 0 {
+                return Err(sqlx::Error::RowNotFound);
+            }
+        }
+        Ok(())
+    }
+
+    async fn ensure_account_active(&self, local_account_id: &str) -> Result<(), sqlx::Error> {
+        let archived: Option<Option<String>> = sqlx::query_scalar(
+            "SELECT archived_at FROM source_account WHERE id=?"
+        ).bind(local_account_id).fetch_optional(&self.pool).await?;
+        match archived {
+            None => Err(sqlx::Error::RowNotFound),
+            Some(Some(_)) => Err(sqlx::Error::Protocol("source account is archived; restore it before synchronization".into())),
+            Some(None) => Ok(()),
+        }
+    }
+
     /// Records synchronization outcome independently for one local source account.
     pub async fn record_account_sync(
         &self,
@@ -229,7 +273,7 @@ impl SyncStore {
             "UPDATE source_account
              SET sync_state = ?, last_sync_at = CURRENT_TIMESTAMP, last_sync_error = ?,
                  updated_at = CURRENT_TIMESTAMP
-             WHERE id = ?",
+             WHERE id = ? AND archived_at IS NULL",
         )
         .bind(if succeeded { "completed" } else { "failed" })
         .bind(error)
