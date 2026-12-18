@@ -907,13 +907,14 @@ pub async fn get_engagement_delivery_readiness(
         "supportsIdempotency":caps.supports_idempotency,
         "eligibleForAutomaticSend":caps.is_safe_for_automatic_send()
     })).collect();
-    let counts=sqlx::query_as::<_,(Option<i64>,Option<i64>,Option<i64>,Option<i64>,Option<i64>)>(
+    let counts=sqlx::query_as::<_,(Option<i64>,Option<i64>,Option<i64>,Option<i64>,Option<i64>,Option<i64>)>(
         "SELECT
           SUM(CASE WHEN status='queued' THEN 1 ELSE 0 END),
           SUM(CASE WHEN status='sending' THEN 1 ELSE 0 END),
           SUM(CASE WHEN status='sent' THEN 1 ELSE 0 END),
           SUM(CASE WHEN status='failed' THEN 1 ELSE 0 END),
-          SUM(CASE WHEN status='cancelled' THEN 1 ELSE 0 END)
+          SUM(CASE WHEN status='cancelled' THEN 1 ELSE 0 END),
+          SUM(CASE WHEN EXISTS(SELECT 1 FROM engagement_delivery_hold h WHERE h.item_id=engagement_plan_item.id AND h.resolution='pending') THEN 1 ELSE 0 END)
          FROM engagement_plan_item")
         .fetch_one(&state.database_pool).await
         .map_err(|error|format!("读取发送队列统计失败：{error}"))?;
@@ -924,7 +925,7 @@ pub async fn get_engagement_delivery_readiness(
         "reason":if ready {"A verified transport is registered; dispatch remains disabled until the worker is enabled."} else {"No verified WeChat outbound transport is registered for this platform."},
         "hostPlatform":get_host_platform(),
         "transports":transports,
-        "queue":{"queued":counts.0.unwrap_or(0),"sending":counts.1.unwrap_or(0),"sent":counts.2.unwrap_or(0),"failed":counts.3.unwrap_or(0),"cancelled":counts.4.unwrap_or(0)}
+        "queue":{"queued":counts.0.unwrap_or(0),"sending":counts.1.unwrap_or(0),"sent":counts.2.unwrap_or(0),"failed":counts.3.unwrap_or(0),"cancelled":counts.4.unwrap_or(0),"outcomeUnknown":counts.5.unwrap_or(0)}
     }))
 }
 
