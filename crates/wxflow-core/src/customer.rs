@@ -549,6 +549,20 @@ mod tests {
         let counts: (i64,i64,i64,String) = sqlx::query_as("SELECT (SELECT COUNT(*) FROM customer_event),(SELECT COUNT(*) FROM followup_task WHERE status='planned'),(SELECT COUNT(*) FROM conversation_summary WHERE id=?),(SELECT status FROM customer_event WHERE id=?)")
             .bind(&summary).bind(&event).fetch_one(&db.pool()).await.unwrap();
         assert_eq!(counts,(1,1,1,"resolved".into()));
+        let history_counts: (i64,i64) = sqlx::query_as(
+            "SELECT
+               (SELECT COUNT(*) FROM customer_event_history WHERE event_id=?),
+               (SELECT COUNT(*) FROM followup_task_history WHERE task_id=?)"
+        ).bind(&event).bind(&task).fetch_one(&db.pool()).await.unwrap();
+        assert_eq!(history_counts, (2, 2));
+        let task_history: (Option<String>,String,Option<String>,Option<String>) = sqlx::query_as(
+            "SELECT previous_status,new_status,previous_due_at,new_due_at
+             FROM followup_task_history WHERE task_id=? AND action='updated'"
+        ).bind(&task).fetch_one(&db.pool()).await.unwrap();
+        assert_eq!(task_history, (
+            Some("suggested".into()), "planned".into(), None,
+            Some("2026-12-19T10:00:00+08:00".into())
+        ));
         drop(store); drop(db); let _ = fs::remove_file(path);
     }
 }
