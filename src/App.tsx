@@ -850,6 +850,17 @@ export default function App() {
                             {attachment.resourceIdentifier && <small>标识：{attachment.resourceIdentifier}</small>}
                             {attachment.fileSizeBytes !== null && <small>{attachment.fileSizeBytes.toLocaleString()} bytes</small>}
                             {attachment.resourceKind === "voice" && <small>语音格式尚未确认，暂不播放；保留原始索引和关联证据。</small>}
+                            {attachment.relativePath && nativeAccount && attachment.resourceKind !== "voice" && (
+                              <button
+                                type="button"
+                                onClick={() => void invoke("open_local_wechat_attachment", {
+                                  accountRoot: nativeAccount.accountPath,
+                                  relativePath: attachment.relativePath,
+                                }).catch((reason: unknown) => setTimelineError(reason instanceof Error ? reason.message : String(reason)))}
+                              >
+                                在系统中打开原文件
+                              </button>
+                            )}
                             {attachment.resourceKind === "image" && !mediaMetadata && nativeAccount && <small>先在下方“本机微信数据发现”中点击“发现图片解码参数”，再返回此处预览。</small>}
                             {previewButtons}
                           </div>
