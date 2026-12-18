@@ -147,3 +147,41 @@ footer { padding: 32px 0 0; color: #637187; text-align: center; font-size: 11px;
 @media (max-width: 680px) {
   .import-panel { padding: 20px; }
 }
+
+
+.account-list {
+  display: grid;
+  gap: 10px;
+  margin-top: 16px;
+}
+.account-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 8px 16px;
+  align-items: center;
+  padding: 14px 16px;
+  border: 1px solid var(--border, #e5e7eb);
+  border-radius: 12px;
+  background: var(--surface, rgba(255,255,255,.45));
+}
+.account-main {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+}
+.account-main strong {
+  overflow-wrap: anywhere;
+}
+.account-main span {
+  color: var(--muted, #737373);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+.account-state {
+  color: var(--muted, #737373);
+  font-size: 12px;
+  white-space: nowrap;
+}
+.account-state.complete { color: #16834a; }
+.account-state.failed { color: #c43d3d; }
+.account-error { grid-column: 1 / -1; margin: 0; overflow-wrap: anywhere; }
