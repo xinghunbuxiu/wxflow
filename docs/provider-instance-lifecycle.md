@@ -126,9 +126,11 @@ The source adapter registry is keyed by the composite identity
 `(source_type, source_instance_id)`. This permits migration-era
 `legacy-default` IDs to coexist for different provider families while keeping
 new UUID instance IDs stable. Normal account queries continue to filter by
-local wxflow account ID. Provider credentials and process secrets must never
-be stored in `config_json`; a future runtime integration must use the OS
-credential store.
+local wxflow account ID. Provider configuration validation now rejects sensitive field names
+recursively before persistence. This is a guardrail, not a credential store:
+there is not yet an OS keychain integration. Future runtime integrations must
+store secret values in the platform credential store and persist only opaque
+credential references in `config_json`.
 
 ## Acceptance tests
 

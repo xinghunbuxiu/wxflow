@@ -174,7 +174,7 @@ external provider/export converter must map source data into this format.
 
 ## Provider instances
 
-See [Provider instance lifecycle](provider-instance-lifecycle.md) for the required three-level identity model, independent lifecycle transitions, sidecar supervision, platform split, and acceptance tests. This contract is not yet implemented: the current database still identifies accounts by `(source_type, source_account_id)`. The migration that introduces durable `source_instance_id` and replaces that uniqueness constraint is a prerequisite for claiming multiple independent runtime instances.
+See [Provider instance lifecycle](provider-instance-lifecycle.md) for the implemented three-level identity model, durable instance registry, runtime orchestration boundary, platform split, and acceptance tests. Migration `0004_source_instance_identity.sql` adds durable `source_instance_id` to account identity; migration `0005_provider_instance.sql` creates the provider-instance registry. `SourceRegistry` and `SyncCoordinator` resolve adapters by `(source_type, source_instance_id)`. The runtime manager currently has fake-runtime tests only; live sidecar supervision and platform provider implementations remain unimplemented. The Windows process protocol is specified in [Sidecar protocol](sidecar-protocol.md).
 
 
 ## Stable instance identity
