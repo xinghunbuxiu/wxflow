@@ -148,6 +148,17 @@ type WeChatMessageLinkInspection = {
   }>;
 };
 
+type KeyAcquisitionReadiness = {
+  platform: string;
+  strategy: string;
+  backendImplemented: boolean;
+  requiresElevatedPermission: boolean;
+  requiresWechatRestart: boolean;
+  processes: Array<{ pid: number; processName: string; executablePath: string | null }>;
+  message: string;
+  limitations: string[];
+};
+
 type DatabaseSchemaReport = {
   relativePath: string;
   databaseRole: string;
@@ -174,6 +185,9 @@ export default function App() {
   const [nativeAccounts, setNativeAccounts] = useState<WeChatAccountDiscovery[]>([]);
   const [discovering, setDiscovering] = useState(false);
   const [discoveryError, setDiscoveryError] = useState<string | null>(null);
+  const [keyReadiness, setKeyReadiness] = useState<KeyAcquisitionReadiness | null>(null);
+  const [keyReadinessError, setKeyReadinessError] = useState<string | null>(null);
+  const [checkingKeyReadiness, setCheckingKeyReadiness] = useState(false);
   const [databaseKeyCandidates, setDatabaseKeyCandidates] = useState<Record<string, string>>({});
   const [messageLinkPreviews, setMessageLinkPreviews] = useState<Record<string, WeChatMessageLinkInspection>>({});
   const [messageLinkErrors, setMessageLinkErrors] = useState<Record<string, string>>({});
@@ -246,6 +260,18 @@ export default function App() {
       setDiscoveryError(reason instanceof Error ? reason.message : String(reason));
     } finally {
       setDiscovering(false);
+    }
+  };
+
+  const checkKeyAcquisitionReadiness = async () => {
+    setCheckingKeyReadiness(true);
+    setKeyReadinessError(null);
+    try {
+      setKeyReadiness(await invoke<KeyAcquisitionReadiness>("get_wechat_key_acquisition_readiness"));
+    } catch (reason) {
+      setKeyReadinessError(reason instanceof Error ? reason.message : String(reason));
+    } finally {
+      setCheckingKeyReadiness(false);
     }
   };
 
@@ -471,11 +497,24 @@ export default function App() {
           <button type="button" disabled={discovering} onClick={scanWechatData}>
             {discovering ? "扫描中…" : "重新扫描"}
           </button>
+          <button type="button" disabled={checkingKeyReadiness} onClick={() => void checkKeyAcquisitionReadiness()}>
+            {checkingKeyReadiness ? "检测中…" : "检测密钥获取环境"}
+          </button>
         </div>
         <p className="import-description">
           wxflow 直接发现本机微信数据。结构检查会先复制数据库和 WAL 到本地私有缓存，再只读打开快照；不会写入微信原始目录。
         </p>
         {discoveryError && <p className="error-text">{discoveryError}</p>}
+        {keyReadinessError && <p className="error-text">{keyReadinessError}</p>}
+        {keyReadiness && (
+          <div className="schema-report">
+            <strong>密钥获取环境：{keyReadiness.platform} · {keyReadiness.strategy}</strong>
+            <span>{keyReadiness.message}</span>
+            <small>自动捕获后端：{keyReadiness.backendImplemented ? "已实现" : "尚未实现"}；权限要求：{keyReadiness.requiresElevatedPermission ? "需要用户授权" : "无特殊权限要求"}；是否需要重启微信：{keyReadiness.requiresWechatRestart ? "需要" : "不需要"}</small>
+            <small>检测到的微信主进程：{keyReadiness.processes.length ? keyReadiness.processes.map((process) => process.processName + " (PID " + process.pid + ")").join("、") : "未发现"}</small>
+            {keyReadiness.limitations.map((item) => <small key={item}>{item}</small>)}
+          </div>
+        )}
         <p className="import-description">
           加密数据库的密钥候选按数据库分别填写；不同数据库的盐值不同，不会共用同一密钥。候选只在本次应用内存中使用，不保存到配置。
         </p>
@@ -523,7 +562,7 @@ export default function App() {
                           ...current,
                           [`${account.accountPath}::${db.relativePath}`]: event.currentTarget.value,
                         }))}
-                        placeholder="96 位十六进制 key + salt；明文 SQLite 可留空"
+                        placeholder="64 位原始密钥，或 96 位密钥 + salt；明文 SQLite 留空"
                       />
                     </label>
                     <button
@@ -663,7 +702,7 @@ export default function App() {
           <h3>连接微信数据源</h3>
           <p>自研数据引擎已具备账号发现、数据库快照、SQLCipher 只读打开和结构指纹识别。下一阶段接入平台密钥获取并解析联系人、会话与消息分片。</p>
         </div>
-        <span className="coming-soon">密钥获取待接入</span>
+        <span className="coming-soon">密钥捕获后端开发中</span>
       </section>
 
       <footer>数据默认保存在此设备 · 无需注册 · 不会自动发送消息</footer>
