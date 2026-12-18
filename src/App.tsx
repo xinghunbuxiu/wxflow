@@ -187,6 +187,16 @@ type WeChatMessageLinkInspection = {
     } | null;
   }>;
 };
+type WeChatResourcePersistenceReport = {
+  resourceRows: number;
+  matchedMessages: number;
+  ambiguousResources: number;
+  unmatchedResources: number;
+  attachmentCandidates: number;
+  attachmentsSaved: number;
+  shardErrors: string[];
+};
+
 
 type KeyAcquisitionReadiness = {
   platform: string;
@@ -235,6 +245,9 @@ export default function App() {
   const [databaseKeyCandidates, setDatabaseKeyCandidates] = useState<Record<string, string>>({});
   const [messageLinkPreviews, setMessageLinkPreviews] = useState<Record<string, WeChatMessageLinkInspection>>({});
   const [messageLinkErrors, setMessageLinkErrors] = useState<Record<string, string>>({});
+  const [resourcePersistenceReports, setResourcePersistenceReports] = useState<Record<string, WeChatResourcePersistenceReport>>({});
+  const [resourcePersistenceErrors, setResourcePersistenceErrors] = useState<Record<string, string>>({});
+
   const [inspectingDatabase, setInspectingDatabase] = useState<string | null>(null);
   const [schemaReports, setSchemaReports] = useState<Record<string, DatabaseSchemaReport>>({});
   const [schemaErrors, setSchemaErrors] = useState<Record<string, string>>({});
@@ -515,6 +528,34 @@ export default function App() {
       setMessageLinkPreviews((current) => ({ ...current, [key]: report }));
     } catch (reason) {
       setMessageLinkErrors((current) => ({
+        ...current,
+        [key]: reason instanceof Error ? reason.message : String(reason),
+      }));
+    } finally {
+      setInspectingDatabase(null);
+    }
+  };
+
+
+  const persistWechatMessageResources = async (account: WeChatAccountDiscovery, resourceDatabase: WeChatDatabaseFile) => {
+    const key = `${account.accountPath}::${resourceDatabase.relativePath}`;
+    const messageDatabases = account.databases.filter((database) => database.category === "message");
+    setInspectingDatabase(key);
+    setResourcePersistenceErrors((current) => ({ ...current, [key]: "" }));
+    try {
+      const report = await invoke<WeChatResourcePersistenceReport>("persist_wechat_message_resources", {
+        accountRoot: account.accountPath,
+        sourceAccountId: account.accountId,
+        resourceRelativePath: resourceDatabase.relativePath,
+        resourceKeyCandidate: databaseKeyCandidates[key]?.trim() || null,
+        messageDatabases: messageDatabases.map((database) => ({
+          relativePath: database.relativePath,
+          keyCandidate: databaseKeyCandidates[`${account.accountPath}::${database.relativePath}`]?.trim() || null,
+        })),
+      });
+      setResourcePersistenceReports((current) => ({ ...current, [key]: report }));
+    } catch (reason) {
+      setResourcePersistenceErrors((current) => ({
         ...current,
         [key]: reason instanceof Error ? reason.message : String(reason),
       }));
@@ -817,6 +858,36 @@ export default function App() {
                       >
                         {inspectingDatabase === `${account.accountPath}::${db.relativePath}` ? "关联中…" : "关联消息分片"}
                       </button>
+                    )}
+
+                    {db.relativePath.toLowerCase().endsWith("message_resource.db") && (
+                      <button
+                        type="button"
+                        disabled={inspectingDatabase !== null || !account.databases.some((item) => item.category === "message")}
+                        onClick={() => void persistWechatMessageResources(account, db)}
+                      >
+                        {inspectingDatabase === `${account.accountPath}::${db.relativePath}` ? "保存资源关联中…" : "保存消息媒体关联到客户库"}
+                      </button>
+                    )}
+                    {resourcePersistenceErrors[`${account.accountPath}::${db.relativePath}`] && (
+                      <p className="error-text">{resourcePersistenceErrors[`${account.accountPath}::${db.relativePath}`]}</p>
+                    )}
+                    {resourcePersistenceReports[`${account.accountPath}::${db.relativePath}`] && (
+                      <div className="schema-report">
+                        <strong>已持久化 {resourcePersistenceReports[`${account.accountPath}::${db.relativePath}`].attachmentsSaved} 条消息资源关联</strong>
+                        <small>
+                          资源行 {resourcePersistenceReports[`${account.accountPath}::${db.relativePath}`].resourceRows}；
+                          匹配消息 {resourcePersistenceReports[`${account.accountPath}::${db.relativePath}`].matchedMessages}；
+                          待保存候选 {resourcePersistenceReports[`${account.accountPath}::${db.relativePath}`].attachmentCandidates}
+                        </small>
+                        <small>
+                          歧义 {resourcePersistenceReports[`${account.accountPath}::${db.relativePath}`].ambiguousResources}；
+                          未匹配 {resourcePersistenceReports[`${account.accountPath}::${db.relativePath}`].unmatchedResources}
+                        </small>
+                        {resourcePersistenceReports[`${account.accountPath}::${db.relativePath}`].shardErrors.map((failure) => (
+                          <small className="error-text" key={failure}>分片跳过：{failure}</small>
+                        ))}
+                      </div>
                     )}
                     {messageLinkErrors[`${account.accountPath}::${db.relativePath}`] && (
                       <p className="error-text">{messageLinkErrors[`${account.accountPath}::${db.relativePath}`]}</p>
