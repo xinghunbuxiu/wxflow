@@ -259,17 +259,21 @@ async fn sync_one_account(
                 }
             }
 
-            messages_seen += match store.persist_message_page(
+            let newly_seen = page.items.iter()
+                .filter(|item| seen_message_ids.insert(item.source_message_id.clone()))
+                .count() as u64;
+            if let Err(error) = store.persist_message_page(
                 local_account_id,
                 &conversation.source_conversation_id,
                 &page,
             ).await {
-                Ok(count) => count,
-                Err(error) => {
-                    store.record_checkpoint_error(local_account_id, &conversation.source_conversation_id, &error.to_string()).await?;
-                    return Err(Box::new(error));
-                }
-            };
+                store.record_checkpoint_error(
+                    local_account_id, "messages", &conversation.source_conversation_id,
+                    &error.to_string()
+                ).await?;
+                return Err(Box::new(error));
+            }
+            messages_seen += newly_seen;
 
             if !has_more { break; }
             cursor = next_cursor;
