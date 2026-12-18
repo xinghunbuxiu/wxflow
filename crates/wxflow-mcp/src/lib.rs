@@ -693,13 +693,13 @@ impl WxflowMcp {
             return Err(rmcp::ErrorData::invalid_params("message_ids must be non-empty and unique",None));
         }
         let mut tx=self.pool.begin().await.map_err(db_error)?;
-        let candidate=sqlx::query_as::<_,(String,String,String)>("SELECT c.contact_id,ct.account_id,c.review_status FROM customer_insight_candidate c JOIN contact ct ON ct.id=c.contact_id WHERE c.id=?")
+        let candidate=sqlx::query_as::<_,(String,String,String,String)>("SELECT c.contact_id,ct.account_id,c.review_status,ct.contact_type FROM customer_insight_candidate c JOIN contact ct ON ct.id=c.contact_id WHERE c.id=?")
             .bind(args.candidate_id.trim()).fetch_optional(&mut *tx).await.map_err(db_error)?
             .ok_or_else(||rmcp::ErrorData::invalid_params("candidate_id was not found",None))?;
         if candidate.2!="pending" && candidate.2!="deferred" {
             return Err(rmcp::ErrorData::invalid_params("evidence can only be appended while candidate is pending or deferred",None));
         }
-        ensure_individual_contact(&self.pool,&candidate.0).await?;
+        ensure_individual_contact_type(&candidate.3)?;
         for message_id in &args.message_ids {
             let valid:Option<i64>=sqlx::query_scalar("SELECT 1 FROM message m JOIN conversation c ON c.id=m.conversation_id WHERE m.id=? AND c.account_id=? AND c.conversation_type='direct' AND c.source_conversation_id=(SELECT source_contact_id FROM contact WHERE id=?)")
                 .bind(message_id.trim()).bind(&candidate.1).bind(&candidate.0).fetch_optional(&mut *tx).await.map_err(db_error)?;
@@ -710,11 +710,11 @@ impl WxflowMcp {
         let mut added=0usize;
         let mut duplicates=0usize;
         for message_id in &args.message_ids {
-            let existing_role:Option<String>=sqlx::query_scalar("SELECT evidence_role FROM customer_insight_candidate_evidence WHERE candidate_id=? AND message_id=? ORDER BY evidence_role LIMIT 1")
+            let existing_roles:Option<(String,String)>=sqlx::query_as("SELECT MIN(evidence_role),MAX(evidence_role) FROM customer_insight_candidate_evidence WHERE candidate_id=? AND message_id=?")
                 .bind(args.candidate_id.trim()).bind(message_id.trim()).fetch_optional(&mut *tx).await.map_err(db_error)?;
-            if let Some(existing_role)=existing_role {
-                if existing_role!=role {
-                    return Err(rmcp::ErrorData::invalid_params("message already exists on this candidate with a different evidence role; evidence roles are immutable",None));
+            if let Some((min_role,max_role))=existing_roles {
+                if min_role!=max_role || min_role!=role {
+                    return Err(rmcp::ErrorData::invalid_params("message already exists on this candidate with a different or conflicting evidence role; evidence roles are immutable",None));
                 }
                 duplicates+=1;
                 continue;
