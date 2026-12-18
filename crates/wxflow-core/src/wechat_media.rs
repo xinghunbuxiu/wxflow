@@ -286,7 +286,7 @@ pub enum DecodedImageFormat {
 /// Validate common image signatures only. This is not a full decoder and does
 /// not establish that the file belongs to a particular message.
 pub fn detect_decoded_image_format(bytes: &[u8]) -> Option<DecodedImageFormat> {
-    if bytes.starts_with(b"\\x89PNG\\r\\n\\x1a\\n") {
+    if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
         Some(DecodedImageFormat::Png)
     } else if bytes.starts_with(&[0xff, 0xd8, 0xff]) {
         Some(DecodedImageFormat::Jpeg)
