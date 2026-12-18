@@ -272,6 +272,8 @@ pub async fn dispatch_one(
     match send_result {
         Ok(Ok(receipt)) => {
             if receipt.provider_message_id.trim().is_empty()
+                || receipt.provider_message_id.chars().count()>256
+                || chrono::DateTime::parse_from_rfc3339(&receipt.accepted_at).is_err()
                 || receipt.verified_source_account_id != item.source_account_id
                 || receipt.verified_source_contact_id != item.source_contact_id
                 || receipt.verified_source_conversation_id != item.source_conversation_id {
