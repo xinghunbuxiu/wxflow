@@ -1,4 +1,4 @@
-import { useEffect, useState, type ChangeEvent, type FormEvent } from "react";
+import { useEffect, useState, type ChangeEvent } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import "./styles.css";
 
@@ -46,24 +46,19 @@ type McpConnectionInfo = {
   token: string;
 };
 
-type WeFlowSyncResult = {
-  provider: ProviderInstance;
-  report: SyncReport;
+type WeChatDatabaseFile = {
+  relativePath: string;
+  category: string;
+  sizeBytes: number;
+  modifiedUnixSeconds: number | null;
+  format: "plain_sqlite" | "encrypted_or_unknown" | "unreadable";
 };
 
-type ProviderPlatform = "windows-x64" | "macos-intel" | "macos-arm64" | "any";
-type ProviderInstance = {
-  id: string;
-  sourceType: string;
-  displayName: string;
-  platform: ProviderPlatform;
-  lifecycleState: string;
-  enabled: boolean;
-  configJson: string;
-  lastError: string | null;
-  createdAt: string;
-  updatedAt: string;
-  lastStartedAt: string | null;
+type WeChatAccountDiscovery = {
+  accountId: string;
+  accountPath: string;
+  dbStoragePath: string;
+  databases: WeChatDatabaseFile[];
 };
 
 export default function App() {
@@ -75,31 +70,22 @@ export default function App() {
   const [importMessage, setImportMessage] = useState<string | null>(null);
   const [importError, setImportError] = useState<string | null>(null);
   const [accounts, setAccounts] = useState<AccountSummary[]>([]);
-  const [providers, setProviders] = useState<ProviderInstance[]>([]);
-  const [providerType, setProviderType] = useState("weflow-cli");
-  const [weflowEndpoint, setWeFlowEndpoint] = useState("http://127.0.0.1:18108");
-  const [weflowAccountId, setWeFlowAccountId] = useState("");
-  const [weflowTokens, setWeFlowTokens] = useState<Record<string, string>>({});
-  const [providerName, setProviderName] = useState("");
-  const [providerPlatform, setProviderPlatform] = useState<ProviderPlatform>("any");
-  const [providerBusy, setProviderBusy] = useState(false);
-  const [providerError, setProviderError] = useState<string | null>(null);
-  const [providerMessage, setProviderMessage] = useState<string | null>(null);
+  const [nativeAccounts, setNativeAccounts] = useState<WeChatAccountDiscovery[]>([]);
+  const [discovering, setDiscovering] = useState(false);
+  const [discoveryError, setDiscoveryError] = useState<string | null>(null);
 
   useEffect(() => {
     Promise.all([
       invoke<ServiceStatus>("get_service_status"),
       invoke<McpConnectionInfo>("get_mcp_connection_info"),
       invoke<AccountSummary[]>("list_accounts"),
-      invoke<ProviderInstance[]>("list_provider_instances"),
-      invoke<ProviderPlatform>("get_host_platform"),
+      invoke<WeChatAccountDiscovery[]>("discover_wechat_accounts"),
     ])
-      .then(([nextStatus, nextConnection, nextAccounts, nextProviders, hostPlatform]) => {
+      .then(([nextStatus, nextConnection, nextAccounts, discoveredAccounts]) => {
         setStatus(nextStatus);
         setConnection(nextConnection);
         setAccounts(nextAccounts);
-        setProviders(nextProviders);
-        setProviderPlatform(hostPlatform);
+        setNativeAccounts(discoveredAccounts);
       })
       .catch((reason: unknown) => {
         setError(reason instanceof Error ? reason.message : String(reason));
@@ -127,7 +113,6 @@ export default function App() {
       const bundleJson = await file.text();
       const report = await invoke<SyncReport>("import_bundle", { bundleJson });
       setAccounts(await invoke<AccountSummary[]>("list_accounts"));
-      setProviders(await invoke<ProviderInstance[]>("list_provider_instances"));
       const failedAccounts = report.accountResults
         .filter((account) => account.status === "failed")
         .map((account) => account.displayName || account.sourceAccountId);
@@ -141,75 +126,15 @@ export default function App() {
     }
   };
 
-  const createProvider = async (event: FormEvent<HTMLFormElement>) => {
-    event.preventDefault();
-    setProviderBusy(true);
-    setProviderError(null);
-    setProviderMessage(null);
+  const scanWechatData = async () => {
+    setDiscovering(true);
+    setDiscoveryError(null);
     try {
-      await invoke<ProviderInstance>("create_provider_instance", {
-        sourceType: providerType.trim(),
-        displayName: providerName.trim(),
-        platform: providerPlatform,
-        configJson: providerType.trim() === "weflow-cli"
-          ? JSON.stringify({ endpoint: weflowEndpoint.trim(), account_id: weflowAccountId.trim() })
-          : "{}",
-      });
-      setProviders(await invoke<ProviderInstance[]>("list_provider_instances"));
-      setProviderName("");
-      setProviderMessage(providerType.trim() === "weflow-cli"
-        ? "WeFlow 实例配置已保存。填入该实例的本地 API Token 后即可执行只读同步。"
-        : "数据源实例配置已保存；该类型目前仅登记配置，尚未接入运行时。");
+      setNativeAccounts(await invoke<WeChatAccountDiscovery[]>("discover_wechat_accounts"));
     } catch (reason) {
-      setProviderError(reason instanceof Error ? reason.message : String(reason));
+      setDiscoveryError(reason instanceof Error ? reason.message : String(reason));
     } finally {
-      setProviderBusy(false);
-    }
-  };
-
-  const toggleProvider = async (provider: ProviderInstance) => {
-    setProviderBusy(true);
-    setProviderError(null);
-    setProviderMessage(null);
-    try {
-      await invoke<ProviderInstance>("set_provider_instance_enabled", {
-        sourceType: provider.sourceType,
-        id: provider.id,
-        enabled: !provider.enabled,
-      });
-      setProviders(await invoke<ProviderInstance[]>("list_provider_instances"));
-      setProviderMessage("实例启用状态已更新。");
-    } catch (reason) {
-      setProviderError(reason instanceof Error ? reason.message : String(reason));
-    } finally {
-      setProviderBusy(false);
-    }
-  };
-
-
-  const syncWeFlow = async (provider: ProviderInstance) => {
-    const apiToken = (weflowTokens[provider.id] || "").trim();
-    if (!apiToken) {
-      setProviderError("请先输入该 WeFlow 实例的 API Token。");
-      return;
-    }
-    setProviderBusy(true);
-    setProviderError(null);
-    setProviderMessage(null);
-    try {
-      const result = await invoke<WeFlowSyncResult>("sync_weflow_provider", {
-        sourceInstanceId: provider.id,
-        apiToken,
-      });
-      setProviders(await invoke<ProviderInstance[]>("list_provider_instances"));
-      setAccounts(await invoke<AccountSummary[]>("list_accounts"));
-      const report = result.report;
-      setProviderMessage(`WeFlow 同步完成：${report.accountsSucceeded}/${report.accountsSeen} 个账号成功，${report.accountsFailed} 个失败；${report.contactsSeen} 位联系人、${report.conversationsSeen} 个会话、${report.messagesSeen} 条消息。`);
-    } catch (reason) {
-      setProviderError(reason instanceof Error ? reason.message : String(reason));
-      setProviders(await invoke<ProviderInstance[]>("list_provider_instances"));
-    } finally {
-      setProviderBusy(false);
+      setDiscovering(false);
     }
   };
 
@@ -334,84 +259,54 @@ export default function App() {
 
       <section className="status-panel providers-panel">
         <div className="section-heading">
-          <div><p className="eyebrow">SOURCE PROVIDERS</p><h2>数据源实例</h2></div>
-          <span className="connection-state">{providers.length} 个实例</span>
+          <div><p className="eyebrow">NATIVE WECHAT ENGINE</p><h2>本机微信数据发现</h2></div>
+          <button type="button" disabled={discovering} onClick={scanWechatData}>
+            {discovering ? "扫描中…" : "重新扫描"}
+          </button>
         </div>
         <p className="import-description">
-          WeFlow CLI 实例可连接本机只读 API 并同步消息；每个微信账号建议使用独立 WeFlow profile 和端口。其他 Provider 目前仍只登记配置。
+          wxflow 正在直接识别本机微信账号目录和数据库文件。当前阶段只做文件发现与只读清点，不读取密钥、不修改微信数据。
         </p>
-        <form className="provider-form" onSubmit={createProvider}>
-          <label>
-            <span>数据源类型</span>
-            <input value={providerType} onChange={(event) => setProviderType(event.target.value)} required maxLength={64} placeholder="例如 wxauto" />
-          </label>
-          <label>
-            <span>实例名称</span>
-            <input value={providerName} onChange={(event) => setProviderName(event.target.value)} required maxLength={100} placeholder="例如 微信工作号" />
-          </label>
-          {providerType.trim() === "weflow-cli" && (
-            <>
-              <label>
-                <span>WeFlow API 地址</span>
-                <input value={weflowEndpoint} onChange={(event) => setWeFlowEndpoint(event.target.value)} required placeholder="http://127.0.0.1:18108" />
-              </label>
-              <label>
-                <span>微信 wxid</span>
-                <input value={weflowAccountId} onChange={(event) => setWeFlowAccountId(event.target.value)} required placeholder="wxid_..." />
-              </label>
-              <p className="muted">先在 WeFlow CLI 启动本地 API：weflow serve --api-only --host 127.0.0.1 --port 18108 --api-token …。Token 只在本次运行中使用，不写入 wxflow 数据库。</p>
-            </>
-          )}
-          <label>
-            <span>目标平台</span>
-            <select value={providerPlatform} onChange={(event) => setProviderPlatform(event.target.value as ProviderPlatform)}>
-              <option value="windows-x64">Windows x64</option>
-              <option value="macos-intel">macOS Intel</option>
-              <option value="macos-arm64">macOS Apple Silicon</option>
-              <option value="any">跨平台 / 文件导入</option>
-            </select>
-          </label>
-          <button type="submit" disabled={providerBusy || !providerType.trim() || !providerName.trim() || (providerType.trim() === "weflow-cli" && (!weflowEndpoint.trim() || !weflowAccountId.trim()))}>
-            {providerBusy ? "处理中…" : "添加数据源实例"}
-          </button>
-        </form>
-        {providerMessage && <p className="import-success">{providerMessage}</p>}
-        {providerError && <p className="error-text">{providerError}</p>}
-        {providers.length === 0 ? (
-          <p className="muted">尚未登记独立数据源实例。导入历史账号时也会自动建立对应的 legacy 实例记录。</p>
+        {discoveryError && <p className="error-text">{discoveryError}</p>}
+        {nativeAccounts.length === 0 ? (
+          <p className="muted">暂未发现标准位置下的微信数据目录。请确认微信已安装并登录。</p>
         ) : (
           <div className="provider-list">
-            {providers.map((provider) => (
-              <article className="provider-row" key={provider.sourceType + "/" + provider.id}>
+            {nativeAccounts.map((account) => (
+              <article className="provider-row" key={account.accountPath}>
                 <div className="provider-main">
-                  <strong>{provider.displayName}</strong>
-                  <span>{provider.sourceType} · {provider.platform} · {provider.id}</span>
-                  {provider.lastError && <small className="error-text">{provider.lastError}</small>}
-                  {provider.sourceType === "weflow-cli" && (
-                    <input
-                      type="password"
-                      aria-label={provider.displayName + " WeFlow API Token"}
-                      placeholder="输入本地 WeFlow API Token（仅保存在当前界面内存）"
-                      value={weflowTokens[provider.id] || ""}
-                      onChange={(event) => setWeFlowTokens((current) => ({ ...current, [provider.id]: event.target.value }))}
-                    />
-                  )}
+                  <strong>{account.accountId}</strong>
+                  <span>{account.databases.length} 个数据库文件</span>
+                  <small>{account.dbStoragePath}</small>
+                  <small>
+                    {account.databases.filter((db) => db.format === "plain_sqlite").length} 个明文 SQLite；
+                    {account.databases.filter((db) => db.format === "encrypted_or_unknown").length} 个加密或未知格式；
+                    {account.databases.filter((db) => db.format === "unreadable").length} 个不可读取
+                  </small>
                 </div>
                 <div className="provider-meta">
-                  <span className={provider.enabled ? "provider-enabled" : "provider-disabled"}>{provider.enabled ? "已启用" : "已禁用"}</span>
-                  <span>{provider.lifecycleState}</span>
-                  {provider.sourceType === "weflow-cli" && (
-                    <button type="button" disabled={providerBusy || !provider.enabled || !(weflowTokens[provider.id] || "").trim()} onClick={() => syncWeFlow(provider)}>
-                      {providerBusy ? "同步中…" : "只读同步"}
-                    </button>
-                  )}
-                  <button type="button" disabled={providerBusy} onClick={() => toggleProvider(provider)}>
-                    {provider.enabled ? "禁用配置" : "启用配置"}
-                  </button>
+                  <span className="provider-enabled">已发现</span>
+                  <span>待接入解密引擎</span>
                 </div>
               </article>
             ))}
           </div>
+        )}
+        {nativeAccounts.some((account) => account.databases.length > 0) && (
+          <details className="database-inventory">
+            <summary>查看数据库清单</summary>
+            {nativeAccounts.map((account) => (
+              <div key={account.accountPath}>
+                <strong>{account.accountId}</strong>
+                {account.databases.map((db) => (
+                  <div className="connection-field" key={db.relativePath}>
+                    <span>{db.category}</span>
+                    <code>{db.relativePath} · {db.format} · {db.sizeBytes.toLocaleString()} bytes</code>
+                  </div>
+                ))}
+              </div>
+            ))}
+          </details>
         )}
       </section>
 
@@ -419,7 +314,7 @@ export default function App() {
         <div className="next-icon">01</div>
         <div>
           <h3>连接微信数据源</h3>
-          <p>WeFlow CLI 本地只读 API 已有适配器；需在本机先启动 WeFlow 服务。Windows wxauto 独立 Provider 仍待接入。</p>
+          <p>自研数据引擎第一阶段已开始：本机账号目录发现与数据库清点。下一阶段实现密钥获取、只读解密和表结构识别。</p>
         </div>
         <span className="coming-soon">待接入</span>
       </section>
