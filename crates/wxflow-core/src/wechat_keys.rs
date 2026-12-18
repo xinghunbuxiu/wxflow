@@ -12,6 +12,7 @@ use std::{
 };
 
 use crate::wechat_db::DatabaseKey;
+use zeroize::Zeroize;
 
 pub struct DatabaseKeyCandidate {
     key: DatabaseKey,
