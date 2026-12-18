@@ -1,4 +1,5 @@
 mod commands;
+mod automation_readiness;
 
 use std::{
     fs,
@@ -62,6 +63,7 @@ pub fn run() {
             commands::list_accounts,
             commands::list_local_conversations,
             commands::get_engagement_delivery_readiness,
+            commands::get_wechat_automation_readiness,
             commands::control_engagement_plan,
             commands::list_engagement_notifications,
             commands::mark_engagement_notification_read,
