@@ -55,6 +55,14 @@ struct MessageListArgs {
     limit: Option<i64>,
 }
 #[derive(Debug, schemars::JsonSchema, serde::Deserialize)]
+struct MessageResourceArgs {
+    /// Stable local wxflow message ID.
+    message_id: String,
+    /// Maximum number of attachment records to return (1-100).
+    limit: Option<i64>,
+}
+
+#[derive(Debug, schemars::JsonSchema, serde::Deserialize)]
 struct MessageSearchArgs {
     /// Text to search for in locally stored message bodies.
     query: String,
@@ -248,6 +256,47 @@ impl WxflowMcp {
         let items:Vec<serde_json::Value>=rows.into_iter().map(|(id,account_id,direction,message_type,content_text,created_at)|serde_json::json!({
             "id":id,"accountId":account_id,"direction":direction,"messageType":message_type,"contentText":content_text,"createdAt":created_at
         })).collect();
+        serde_json::to_string(&items).map_err(json_error)
+    }
+
+    #[tool(description = "List immutable local media/file/voice resource associations for one stored message. Returns source identifiers, match status, relative path and metadata only; it never reads or opens files.")]
+    async fn list_message_resources(&self, Parameters(args): Parameters<MessageResourceArgs>) -> Result<String, rmcp::ErrorData> {
+        let message_id = args.message_id.trim();
+        if message_id.is_empty() {
+            return Err(rmcp::ErrorData::invalid_params("message_id must not be empty", None));
+        }
+        let limit = args.limit.unwrap_or(50).clamp(1, 100);
+        let rows = sqlx::query_as::<_, (String, String, String, String, Option<String>, Option<String>, Option<i64>, Option<String>, String, String)>(
+            "SELECT r.id,r.source_type,r.source_resource_id,r.resource_kind,r.relative_path,r.resource_identifier,r.file_size_bytes,r.metadata_json,r.match_status,r.observed_at
+             FROM message_resource_attachment r
+             JOIN message m ON m.id=r.message_id
+             WHERE r.message_id=?
+             ORDER BY r.observed_at DESC,r.id
+             LIMIT ?"
+        )
+        .bind(message_id)
+        .bind(limit)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(db_error)?;
+        let items: Vec<serde_json::Value> = rows.into_iter().map(
+            |(id, source_type, source_resource_id, resource_kind, relative_path, resource_identifier, file_size_bytes, metadata_json, match_status, observed_at)| {
+                let metadata = metadata_json.as_deref()
+                    .and_then(|value| serde_json::from_str::<serde_json::Value>(value).ok());
+                serde_json::json!({
+                    "id": id,
+                    "sourceType": source_type,
+                    "sourceResourceId": source_resource_id,
+                    "resourceKind": resource_kind,
+                    "relativePath": relative_path,
+                    "resourceIdentifier": resource_identifier,
+                    "fileSizeBytes": file_size_bytes,
+                    "matchStatus": match_status,
+                    "metadata": metadata,
+                    "observedAt": observed_at
+                })
+            }
+        ).collect();
         serde_json::to_string(&items).map_err(json_error)
     }
 
