@@ -817,6 +817,39 @@ mod tests {
         assert_eq!(value["format"], "text");
     }
 
+    #[tokio::test]
+    async fn distinct_message_observations_are_retained_and_exact_replays_are_idempotent() {
+        let (pool, store, account_id) = setup().await;
+        let first = message("observed-history", "conversation-1", "original body");
+        store.persist_message_page(&account_id, "conversation-1", &SourcePage {
+            items: vec![first.clone()], next_cursor: None, has_more: false,
+        }).await.unwrap();
+        store.persist_message_page(&account_id, "conversation-1", &SourcePage {
+            items: vec![first.clone()], next_cursor: None, has_more: false,
+        }).await.unwrap();
+
+        let mut changed = first;
+        changed.content_text = Some("updated source body".into());
+        changed.raw_metadata = Some(serde_json::json!({"revision": 2}));
+        store.persist_message_page(&account_id, "conversation-1", &SourcePage {
+            items: vec![changed], next_cursor: None, has_more: false,
+        }).await.unwrap();
+
+        let observations: Vec<Option<String>> = sqlx::query_scalar(
+            "SELECT content_text FROM message_observation
+             WHERE message_id=(SELECT id FROM message WHERE source_message_id='observed-history')
+             ORDER BY rowid"
+        ).fetch_all(&pool).await.unwrap();
+        assert_eq!(observations, vec![
+            Some("original body".into()),
+            Some("updated source body".into()),
+        ]);
+        let current: String = sqlx::query_scalar(
+            "SELECT content_text FROM message WHERE source_message_id='observed-history'"
+        ).fetch_one(&pool).await.unwrap();
+        assert_eq!(current, "updated source body");
+    }
+
     #[test]
     fn metadata_merge_preserves_existing_values_and_accepts_new_fields() {
         let existing = serde_json::json!({"a":{"b":1},"stable":true});
