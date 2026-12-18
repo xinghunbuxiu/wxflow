@@ -47,11 +47,7 @@ fn macos_node(
     }
     // Titles/descriptions are omitted for static text and unknown roles because
     // some WeChat versions expose message contents as accessibility labels.
-    let safe_label_role=matches!(role.as_deref(),Some(
-        "AXApplication"|"AXWindow"|"AXButton"|"AXTextField"|"AXComboBox"|
-        "AXTabGroup"|"AXTab"|"AXToolbar"|"AXMenuButton"|"AXCheckBox"|
-        "AXRadioButton"|"AXPopUpButton"|"AXOutline"|"AXTable"|"AXScrollArea"
-    ));
+    let safe_label_role=macos_role_may_expose_label(role.as_deref());
     if safe_label_role {
         if let Some(value)=read("AXTitle") { node.insert("title".to_owned(),serde_json::Value::String(value)); }
         if let Some(value)=read("AXDescription") { node.insert("description".to_owned(),serde_json::Value::String(value)); }
@@ -119,9 +115,7 @@ fn windows_node(
     if *remaining==0 { return serde_json::json!({"truncated":true}); }
     *remaining-=1;
     let control_type=element.get_control_type().ok().map(|v|format!("{v:?}")).unwrap_or_default();
-    let safe_label=matches!(control_type.as_str(),
-        "Window"|"Button"|"Edit"|"ComboBox"|"Tab"|"TabItem"|"MenuItem"|
-        "CheckBox"|"RadioButton"|"ToolBar"|"StatusBar"|"MenuBar"|"TitleBar");
+    let safe_label=windows_control_type_may_expose_name(&control_type);
     let mut node=serde_json::json!({
         "controlType":control_type,
         "className":element.get_classname().unwrap_or_default().chars().take(120).collect::<String>(),
@@ -154,4 +148,53 @@ fn windows_node(
 #[cfg(not(any(target_os = "macos",target_os = "windows")))]
 pub fn inspect_tree() -> Result<serde_json::Value,String> {
     Err("当前平台不支持微信桌面辅助功能树读取".to_owned())
+}
+
+
+#[cfg(target_os = "macos")]
+fn macos_role_may_expose_label(role:Option<&str>)->bool {
+    matches!(role,Some(
+        "AXApplication"|"AXWindow"|"AXButton"|"AXTextField"|"AXComboBox"|
+        "AXTabGroup"|"AXTab"|"AXToolbar"|"AXMenuButton"|"AXCheckBox"|
+        "AXRadioButton"|"AXPopUpButton"|"AXOutline"|"AXTable"|"AXScrollArea"
+    ))
+}
+
+#[cfg(target_os = "windows")]
+fn windows_control_type_may_expose_name(control_type:&str)->bool {
+    matches!(control_type,
+        "Window"|"Button"|"Edit"|"ComboBox"|"Tab"|"TabItem"|"MenuItem"|
+        "CheckBox"|"RadioButton"|"ToolBar"|"StatusBar"|"MenuBar"|"TitleBar")
+}
+
+#[cfg(all(test,target_os = "macos"))]
+mod macos_privacy_tests {
+    use super::macos_role_may_expose_label;
+    #[test]
+    fn static_text_and_unknown_roles_never_expose_labels() {
+        assert!(!macos_role_may_expose_label(Some("AXStaticText")));
+        assert!(!macos_role_may_expose_label(Some("AXGroup")));
+        assert!(!macos_role_may_expose_label(None));
+    }
+    #[test]
+    fn button_and_window_labels_remain_useful_for_calibration() {
+        assert!(macos_role_may_expose_label(Some("AXButton")));
+        assert!(macos_role_may_expose_label(Some("AXWindow")));
+    }
+}
+
+#[cfg(all(test,target_os = "windows"))]
+mod windows_privacy_tests {
+    use super::windows_control_type_may_expose_name;
+    #[test]
+    fn text_and_list_item_names_are_redacted() {
+        assert!(!windows_control_type_may_expose_name("Text"));
+        assert!(!windows_control_type_may_expose_name("ListItem"));
+        assert!(!windows_control_type_may_expose_name("Document"));
+    }
+    #[test]
+    fn action_control_names_remain_available_for_calibration() {
+        assert!(windows_control_type_may_expose_name("Button"));
+        assert!(windows_control_type_may_expose_name("Edit"));
+    }
 }
