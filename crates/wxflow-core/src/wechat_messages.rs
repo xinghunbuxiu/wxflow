@@ -242,13 +242,15 @@ fn is_message_table(schema: &TableSchema) -> bool {
     let columns: Vec<String> = schema.columns.iter()
         .map(|column| column.name.to_ascii_lowercase())
         .collect();
-    ["local_id", "message_content"]
+    ["local_id", "message_local_id", "msg_local_id", "meslocalid"]
         .iter()
-        .all(|required| columns.iter().any(|column| column == required))
-        && ["create_time", "createtime"].iter()
-            .any(|candidate| columns.iter().any(|column| column == candidate))
-        && ["local_type", "type"].iter()
-            .any(|candidate| columns.iter().any(|column| column == candidate))
+        .any(|candidate| columns.iter().any(|column| column == candidate))
+        && ["message_content", "msg_content", "content", "content_", "message_data", "msg_data", "message"]
+            .iter().any(|candidate| columns.iter().any(|column| column == candidate))
+        && ["create_time", "createtime", "message_create_time", "msg_create_time", "create_timestamp", "timestamp", "timestamp_"]
+            .iter().any(|candidate| columns.iter().any(|column| column == candidate))
+        && ["local_type", "message_local_type", "msg_type", "message_type", "type", "type_"]
+            .iter().any(|candidate| columns.iter().any(|column| column == candidate))
 }
 
 fn quote_identifier(identifier: &str) -> String {
@@ -287,14 +289,14 @@ pub fn read_message_rows(
         let columns: Vec<String> = schema.columns.iter()
             .map(|column| column.name.clone())
             .collect();
-        let local_id = column_index(&columns, &["local_id"]);
-        let server_id = column_index(&columns, &["server_id", "serverid", "msg_svr_id", "svr_id"]);
-        let local_type = column_index(&columns, &["local_type", "type"]);
-        let sort_seq = column_index(&columns, &["sort_seq", "sortseq"]);
-        let create_time = column_index(&columns, &["create_time", "createtime"]);
-        let real_sender_id = column_index(&columns, &["real_sender_id", "sender_id", "real_sender"]);
-        let content = column_index(&columns, &["message_content", "message"]);
-        let compression = column_index(&columns, &["WCDB_CT_message_content", "wcdb_ct_message"]);
+        let local_id = column_index(&columns, &["local_id", "message_local_id", "msg_local_id", "meslocalid"]);
+        let server_id = column_index(&columns, &["server_id", "serverid", "msg_svr_id", "svr_id", "message_svr_id", "msg_server_id", "messvrid", "svrid"]);
+        let local_type = column_index(&columns, &["local_type", "message_local_type", "msg_type", "message_type", "type", "type_"]);
+        let sort_seq = column_index(&columns, &["sort_seq", "sortseq", "sort_sequence", "sequence"]);
+        let create_time = column_index(&columns, &["create_time", "createtime", "message_create_time", "msg_create_time", "create_timestamp", "timestamp", "timestamp_"]);
+        let real_sender_id = column_index(&columns, &["real_sender_id", "sender_id", "real_sender", "from_id", "from_user_id"]);
+        let content = column_index(&columns, &["message_content", "msg_content", "content", "content_", "message_data", "msg_data", "message"]);
+        let compression = column_index(&columns, &["WCDB_CT_message_content", "wcdb_ct_message_content", "wcdb_ct_message", "compression_type"]);
 
         let order_column = sort_seq.map(|index| columns[index].as_str())
             .or_else(|| create_time.map(|index| columns[index].as_str()))
