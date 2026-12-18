@@ -104,6 +104,6 @@ The workflow is plan-based, not one-confirmation-per-message:
 5. Every item has a unique idempotency key and immutable evidence links. Delivery attempts and provider receipts must be audited; timeouts must be reconciled before retry.
 6. list_engagement_plans, list_engagement_notifications and mark_engagement_notification_read expose state.
 
-MCP tools added: create_engagement_plan, review_engagement_plan, list_engagement_plans, list_engagement_notifications and mark_engagement_notification_read.
+MCP tools added: create_engagement_plan, get_engagement_plan_preview, review_engagement_plan, list_engagement_plans, list_engagement_notifications and mark_engagement_notification_read. The complete preview is available before approval, and recipient identity, draft text, schedule and evidence are immutable after plan creation.
 
 Important boundary: these changes add durable plans, batch approval, in-app notifications and an outbound queue model. They do not claim that a WeChat provider can send messages yet. Delivery remains disabled until a separately validated, platform-compatible adapter can send through the user's logged-in client and return a verifiable provider receipt. An approved queue must never be reported as sent.
