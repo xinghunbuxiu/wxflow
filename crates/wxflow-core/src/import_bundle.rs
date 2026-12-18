@@ -16,6 +16,10 @@ const PAGE_LIMIT_MAX: u32 = 500;
 pub struct ImportBundleV1 {
     pub schema_version: u32,
     pub source_type: String,
+    /// Stable identity of the import source instance. Older v1 bundles map to
+    /// the migration-compatible legacy instance.
+    #[serde(default = "default_instance_id")]
+    pub source_instance_id: String,
     pub exported_at: String,
     pub accounts: Vec<ImportAccount>,
 }
@@ -62,13 +66,14 @@ pub struct ImportMessage {
 }
 
 fn default_status() -> String { "imported".to_owned() }
+fn default_instance_id() -> String { "legacy-default".to_owned() }
 
 impl ImportBundleV1 {
     pub fn validate(&self) -> AdapterResult<()> {
         if self.schema_version != 1 {
             return Err(invalid(format!("unsupported import schema version {}", self.schema_version)));
         }
-        if self.source_type.trim().is_empty() || self.exported_at.trim().is_empty() {
+        if self.source_type.trim().is_empty() || self.source_instance_id.trim().is_empty() || self.exported_at.trim().is_empty() {
             return Err(invalid("source_type and exported_at are required"));
         }
 
@@ -148,6 +153,8 @@ impl ImportBundleAdapter {
 #[async_trait::async_trait]
 impl SourceAdapter for ImportBundleAdapter {
     fn source_type(&self) -> &str { &self.bundle.source_type }
+
+    fn source_instance_id(&self) -> &str { &self.bundle.source_instance_id }
 
     fn capabilities(&self) -> SourceCapabilities { Self::declared_capabilities() }
 
@@ -262,6 +269,7 @@ mod tests {
         let bundle = ImportBundleV1 {
             schema_version: 1,
             source_type: "wxauto".into(),
+            source_instance_id: "legacy-default".into(),
             exported_at: "2026-12-18T12:00:00+08:00".into(),
             accounts: vec![ImportAccount {
                 source_account_id: "me".into(), display_name: None, status: "imported".into(),
