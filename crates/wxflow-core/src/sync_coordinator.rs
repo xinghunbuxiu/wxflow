@@ -322,6 +322,97 @@ mod tests {
         let _ = fs::remove_file(path);
     }
 
+    struct OneAccountFailsAdapter;
+
+    #[async_trait::async_trait]
+    impl SourceAdapter for OneAccountFailsAdapter {
+        fn source_type(&self) -> &str { "multi_test" }
+
+        fn capabilities(&self) -> crate::source::SourceCapabilities {
+            crate::source::SourceCapabilities {
+                supported_platforms: vec![SourcePlatform::Any],
+                supports_accounts: true,
+                supports_contacts: true,
+                supports_conversations: true,
+                supports_messages: true,
+                supports_search: true,
+                supports_import: false,
+                supports_incremental_sync: false,
+                supports_live_events: false,
+            }
+        }
+
+        async fn list_accounts(&self) -> crate::source::AdapterResult<Vec<crate::source::SourceAccount>> {
+            Ok(vec![
+                crate::source::SourceAccount {
+                    source_account_id: "broken".into(),
+                    display_name: Some("Broken account".into()),
+                    status: "ready".into(),
+                },
+                crate::source::SourceAccount {
+                    source_account_id: "healthy".into(),
+                    display_name: Some("Healthy account".into()),
+                    status: "ready".into(),
+                },
+            ])
+        }
+
+        async fn list_contacts(
+            &self, account_id: &str, _cursor: Option<&str>, _limit: u32,
+        ) -> crate::source::AdapterResult<crate::source::SourcePage<crate::source::SourceContact>> {
+            if account_id == "broken" {
+                return Err(Box::new(std::io::Error::new(
+                    std::io::ErrorKind::Other, "simulated account read failure"
+                )));
+            }
+            Ok(crate::source::SourcePage { items: vec![], next_cursor: None, has_more: false })
+        }
+
+        async fn list_conversations(
+            &self, _account_id: &str, _cursor: Option<&str>, _limit: u32,
+        ) -> crate::source::AdapterResult<crate::source::SourcePage<crate::source::SourceConversation>> {
+            Ok(crate::source::SourcePage { items: vec![], next_cursor: None, has_more: false })
+        }
+
+        async fn list_messages(
+            &self, _account_id: &str, _conversation_id: &str, _cursor: Option<&str>, _limit: u32,
+        ) -> crate::source::AdapterResult<crate::source::SourcePage<crate::source::SourceMessage>> {
+            Ok(crate::source::SourcePage { items: vec![], next_cursor: None, has_more: false })
+        }
+
+        async fn search_messages(
+            &self, _account_id: &str, _query: &str, _cursor: Option<&str>, _limit: u32,
+        ) -> crate::source::AdapterResult<crate::source::SourcePage<crate::source::SourceMessage>> {
+            Ok(crate::source::SourcePage { items: vec![], next_cursor: None, has_more: false })
+        }
+    }
+
+    #[tokio::test]
+    async fn one_account_failure_does_not_block_other_accounts() {
+        let path = std::env::temp_dir().join(format!("wxflow-multi-sync-{}.sqlite", Uuid::new_v4()));
+        let db = LocalDatabase::connect(&path).await.unwrap();
+        let coordinator = SyncCoordinator::new(SyncStore::new(db.pool()));
+        let report = coordinator.sync_adapter(Arc::new(OneAccountFailsAdapter)).await.unwrap();
+
+        assert_eq!(report.accounts_seen, 2);
+        assert_eq!(report.accounts_succeeded, 1);
+        assert_eq!(report.accounts_failed, 1);
+        assert_eq!(report.account_results[0].status, "failed");
+        assert_eq!(report.account_results[1].status, "completed");
+
+        let states: Vec<(String, String)> = sqlx::query_as(
+            "SELECT source_account_id, sync_state FROM source_account ORDER BY source_account_id"
+        ).fetch_all(&db.pool()).await.unwrap();
+        assert_eq!(states, vec![
+            ("broken".to_owned(), "failed".to_owned()),
+            ("healthy".to_owned(), "completed".to_owned()),
+        ]);
+
+        drop(coordinator);
+        drop(db);
+        let _ = fs::remove_file(path);
+    }
+
     #[test]
     fn import_provider_is_platform_neutral_and_non_live() {
         let caps = ImportBundleAdapter::declared_capabilities();
