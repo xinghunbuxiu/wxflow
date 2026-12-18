@@ -20,6 +20,10 @@ Discovery skips symlinks, bounds recursion depth and file count, and does not in
 
 The database reader does not acquire keys itself. The observed desktop format uses a distinct raw key per database, with the database salt embedded in the file header; a candidate must be matched to that exact file rather than reused account-wide. A parser for the observed 96-hex key-plus-salt candidate format is implemented in `wechat_keys`, but the platform-specific acquisition provider is not yet implemented. No key is written to wxflow's SQLite database or configuration files.
 
+Do not confuse the database credential with the UIN-derived media-cache key. Research on macOS WeChat 4.1.x indicates that the database path uses a 32-byte passphrase available during database key derivation, then PBKDF2-HMAC-SHA512 with each database's 16-byte header salt and 256,000 iterations to derive that database's 32-byte encryption key. Earlier 4.0.x builds have been observed exposing a raw key-plus-salt representation instead. The acquisition provider must identify the client version/path and validate each candidate against the database page HMAC; it must not derive a database key from `wxid` or UIN.
+
+A separate media-cache scheme has been reported for WeChat 4.1.9 V2 image DAT files: `MD5(decimal_UIN + account_name).hexdigest()[:16]` as 16 ASCII bytes for AES-128, with `UIN & 0xff` as the XOR byte. The account name is not necessarily the full account-directory name when a suffix is present. Emoticon cache derivation is separate again and appends `EMOTICON`. This media scheme is version-specific research and is not a database unlock mechanism; it must be implemented as a separate media adapter and accepted only after full-file validation against the matching message/resource digest.
+
 Before SQLCipher access, `DatabaseSnapshot` copies the database and its `-wal` sidecar into a wxflow-owned private cache directory and checks source file metadata for stability. SQLite may create its `-shm` file only inside that cache. This is necessary because current message data can remain in WAL pages; reading only the main database can silently omit recent messages. Snapshot acquisition retries when the source changes during copying.
 
 ### 3. Schema fingerprinting and message decoding
@@ -28,7 +32,7 @@ Before SQLCipher access, `DatabaseSnapshot` copies the database and its `-wal` s
 
 `wxflow_core::wechat_messages` reads bounded pages from each recognized message table. It extracts local/server IDs, message type, sort sequence, timestamp, sender row ID, and content. The `Name2Id` sender map is read from the same database file only; row IDs are never reused across shards. The `Msg_<hash>` suffix remains an opaque conversation reference until a verified session mapping exists.
 
-Content decoding uses the `WCDB_CT_message_content` marker. Marker 0 or an unmarked UTF-8 value is treated as plain text; marker 4 or the Zstandard frame magic selects bounded Zstandard decompression. Output is capped at 16 MiB per message. Unsupported markers, invalid UTF-8, oversized content, and decompression errors are explicit statuses, not guessed text. Each table query has a configurable hard limit and results are sorted by timestamp/local ID.
+Content decoding uses the `WCDB_CT_message_content` marker. Marker 0 or an unmarked UTF-8 value is treated as plain text; marker 4 or the Zstandard frame magic selects bounded Zstandard decompression. Output is capped at 16 MiB per message, 64 MiB of decoded content per read, and 5,000 messages across all shards. Unsupported markers, invalid UTF-8, oversized content, exhausted read budgets, and decompression errors are explicit statuses, not guessed text. Each table query has a configurable hard limit and results are sorted by timestamp/local ID.
 
 The desktop UI exposes structural inspection and an explicit first-20-message preview. A temporary key candidate can be entered for development verification; it is passed only to the current native command and is not stored in SQLite or configuration.
 
@@ -37,9 +41,10 @@ The desktop UI exposes structural inspection and an explicit first-20-message pr
 1. macOS Apple Silicon: discover the running WeChat process and implement an explicit, permission-aware, versioned key-acquisition provider. Do not silently re-sign, patch, or modify the WeChat application; do not request root as an automatic prerequisite.
 2. Validate candidate key material against each database independently; never assume one account-wide or global key.
 3. Read the database schema and map contacts, sessions, message shards and media indexes using observed table/column signatures. A message shard may contain a separate message table for each conversation; discover these by schema signature rather than assuming one fixed table name.
-4. Expand message decoding for structured XML, group sender prefixes, rich-message protobuf metadata, and media references while preserving unsupported-format gaps.
-5. Add stronger WAL-aware snapshot consistency and incremental change detection.
-6. Add Windows x64 and macOS Intel key-acquisition providers against the same core interfaces.
+4. Add a separate media adapter: discover UIN candidates from account-local metadata, normalize the account name independently from the directory suffix, and validate the reported V2 DAT AES/XOR derivation against complete image payloads and message-linked digests. Add the separate emoticon path only with its own fixtures.
+5. Expand message decoding for structured XML, group sender prefixes, rich-message protobuf metadata, and media references while preserving unsupported-format gaps.
+6. Add stronger WAL-aware snapshot consistency and incremental change detection.
+7. Add Windows x64 and macOS Intel key-acquisition providers against the same core interfaces.
 
 ## Format research notes
 
