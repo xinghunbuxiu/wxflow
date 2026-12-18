@@ -22,5 +22,23 @@ fn main() {
         fs::write(&icon_path, PNG).expect("failed to write placeholder Tauri icon");
     }
 
+    // Windows resource compilation requires an ICO even when bundle icons
+    // are disabled. A one-entry ICO can embed the same tiny PNG payload.
+    let ico_path = icon_dir.join("icon.ico");
+    if !ico_path.exists() {
+        const ICO_HEADER: [u8; 6] = [0, 0, 1, 0, 1, 0];
+        let mut ico = Vec::with_capacity(22 + PNG.len());
+        ico.extend_from_slice(&ICO_HEADER);
+        ico.extend_from_slice(&[
+            1, 1, 0, 0, // 1x1 image
+            1, 0,       // one color plane
+            32, 0,      // 32 bits per pixel
+        ]);
+        ico.extend_from_slice(&(PNG.len() as u32).to_le_bytes());
+        ico.extend_from_slice(&22_u32.to_le_bytes());
+        ico.extend_from_slice(PNG);
+        fs::write(&ico_path, ico).expect("failed to write placeholder Windows icon");
+    }
+
     tauri_build::build()
 }
