@@ -98,8 +98,10 @@ type PendingEngagementPlan = {
 type EngagementPlanPreview = {
   planId: string; title: string; objective: string; rationale: string; status: string;
   recipientCount: number; maxPerDay: number; maxPerHour: number; quietHoursStart: string | null;
-  quietHoursEnd: string | null; sampleSize: number; approvalScope: string;
-  sample: Array<{ itemId: string; contactId: string; recipientName: string; conversationId: string;
+  quietHoursEnd: string | null; offset: number; limit: number; totalMatching: number; hasMore: boolean;
+  recipientQuery: string | null; approvalScope: string;
+  summary: { matchedRecipients: number; awaitingApproval: number; queued: number; sent: number; scheduled: number; withEvidence: number };
+  items: Array<{ itemId: string; contactId: string; recipientName: string; conversationId: string;
     messageText: string; rationale: string; scheduledAt: string | null; status: string;
     evidence: Array<{ messageId: string; content: string | null; createdAt: string }> }>;
 };
@@ -304,6 +306,7 @@ export default function App() {
   const [engagementPreview, setEngagementPreview] = useState<EngagementPlanPreview | null>(null);
   const [engagementError, setEngagementError] = useState<string | null>(null);
   const [engagementBusy, setEngagementBusy] = useState(false);
+  const [engagementRecipientQuery, setEngagementRecipientQuery] = useState("");
   const knownEngagementNotificationIds = useRef<Set<string> | null>(null);
 
   const [nativeAccounts, setNativeAccounts] = useState<WeChatAccountDiscovery[]>([]);
@@ -394,10 +397,13 @@ export default function App() {
     return () => { active = false; window.clearInterval(timer); };
   }, []);
 
-  const openEngagementPreview = async (planId: string) => {
+  const openEngagementPreview = async (planId: string, offset = 0, recipientQuery = engagementRecipientQuery) => {
     setEngagementBusy(true); setEngagementError(null);
-    try { setEngagementPreview(await invoke<EngagementPlanPreview>("get_engagement_plan_preview", { planId })); }
-    catch (reason) { setEngagementError(reason instanceof Error ? reason.message : String(reason)); }
+    try {
+      setEngagementPreview(await invoke<EngagementPlanPreview>("get_engagement_plan_preview", {
+        planId, offset, limit: 20, recipientQuery: recipientQuery.trim() || null,
+      }));
+    } catch (reason) { setEngagementError(reason instanceof Error ? reason.message : String(reason)); }
     finally { setEngagementBusy(false); }
   };
 
@@ -828,17 +834,28 @@ export default function App() {
         </div>) : <p className="muted">目前没有待确认的互动策略。</p>}
         {engagementPreview && <div className="schema-report engagement-preview">
           <strong>方案预览：{engagementPreview.title}</strong>
-          <small>本批共 {engagementPreview.recipientCount.toLocaleString()} 位客户；当前展示 {engagementPreview.sampleSize} 条抽样消息。</small>
+          <small>整批 {engagementPreview.recipientCount.toLocaleString()} 位客户；当前筛选 {engagementPreview.totalMatching.toLocaleString()} 位。</small>
+          <small>全量汇总：待确认 {engagementPreview.summary.awaitingApproval} · 待发送 {engagementPreview.summary.queued} · 已确认发送 {engagementPreview.summary.sent} · 已预约 {engagementPreview.summary.scheduled} · 有证据 {engagementPreview.summary.withEvidence}</small>
           <small>{engagementPreview.approvalScope}</small>
-          {engagementPreview.sample.map((item) => <div className="engagement-draft" key={item.itemId}>
+          <div className="engagement-actions">
+            <input aria-label="按客户名称或备注筛选" placeholder="筛选客户名称 / 备注" value={engagementRecipientQuery} onChange={(event) => setEngagementRecipientQuery(event.target.value)} />
+            <button type="button" disabled={engagementBusy} onClick={() => void openEngagementPreview(engagementPreview.planId, 0)}>筛选</button>
+          </div>
+          {engagementPreview.items.map((item) => <div className="engagement-draft" key={item.itemId}>
             <strong>{item.recipientName}</strong><small>{item.rationale}</small><p>{item.messageText}</p>
+            <small>状态：{item.status} · 预约：{item.scheduledAt ?? "未预约"}</small>
             {item.evidence.map((evidence) => <small key={evidence.messageId}>依据：{evidence.content ?? "非文本消息"} · {evidence.createdAt}</small>)}
           </div>)}
+          <div className="engagement-actions">
+            <button type="button" disabled={engagementBusy || engagementPreview.offset===0} onClick={() => void openEngagementPreview(engagementPreview.planId, Math.max(0,engagementPreview.offset-engagementPreview.limit))}>上一页</button>
+            <small>{engagementPreview.totalMatching===0 ? 0 : engagementPreview.offset+1}–{Math.min(engagementPreview.offset+engagementPreview.items.length,engagementPreview.totalMatching)} / {engagementPreview.totalMatching}</small>
+            <button type="button" disabled={engagementBusy || !engagementPreview.hasMore} onClick={() => void openEngagementPreview(engagementPreview.planId,engagementPreview.offset+engagementPreview.limit)}>下一页</button>
+          </div>
           <div className="engagement-actions">
             <button type="button" disabled={engagementBusy} onClick={() => void reviewEngagementPlan(engagementPreview.planId, "approve")}>确认整批策略并排队</button>
             <button type="button" disabled={engagementBusy} onClick={() => void reviewEngagementPlan(engagementPreview.planId, "reject")}>拒绝整批策略</button>
           </div>
-          <small>确认的是整批不可变方案，不是只确认抽样的 20 条。发送执行器与微信发送适配器尚未接通，当前不会实际发送。</small>
+          <small>确认范围是整批不可变方案，不是当前页。发送执行器与微信发送适配器尚未接通，当前不会实际发送。</small>
         </div>}
       </section>
 
