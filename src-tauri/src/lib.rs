@@ -63,6 +63,7 @@ pub fn run() {
             commands::set_provider_instance_enabled,
             commands::get_host_platform,
             commands::discover_wechat_accounts,
+            commands::get_wechat_key_acquisition_readiness,
             commands::inspect_wechat_database,
             commands::read_wechat_database_messages,
             commands::read_wechat_database_resources,
