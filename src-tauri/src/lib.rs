@@ -16,6 +16,7 @@ pub struct RuntimeState {
     shutdown: Mutex<Option<oneshot::Sender<()>>>,
     sync_store: wxflow_core::sync::SyncStore,
     database_pool: sqlx::SqlitePool,
+    outbound_transports: wxflow_core::outbound::OutboundTransportRegistry,
 }
 
 impl RuntimeState {
@@ -108,6 +109,7 @@ pub fn run() {
                 shutdown: Mutex::new(Some(shutdown)),
                 sync_store: wxflow_core::sync::SyncStore::new(database.pool()),
                 database_pool: database.pool(),
+                outbound_transports: wxflow_core::outbound::OutboundTransportRegistry::new(),
             });
 
             Ok(())
