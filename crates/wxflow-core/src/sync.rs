@@ -1228,24 +1228,38 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn interrupted_sync_can_be_taken_over_and_resumed() {
+    async fn interrupted_sync_can_be_taken_over_without_losing_committed_cursor() {
         let (pool, store, account_id) = setup().await;
         store.begin_account_sync(&account_id).await.unwrap();
-        let running: (String, Option<String>) = sqlx::query_as(
-            "SELECT sync_state, last_sync_error FROM source_account WHERE id=?"
-        ).bind(&account_id).fetch_one(&pool).await.unwrap();
-        assert_eq!(running, ("running".to_owned(), None));
 
-        // Simulate process termination after a committed page: the next run
-        // starts again from the durable checkpoint and takes over the state.
+        // Simulate a page committed before the process was terminated.
+        store.persist_message_page(&account_id, "conversation-1", &SourcePage {
+            items: vec![message("before-crash", "conversation-1", "durable page")],
+            next_cursor: Some("durable-high-watermark".into()),
+            has_more: false,
+        }).await.unwrap();
+
         sqlx::query(
-            "UPDATE source_account SET sync_state='running', last_sync_error='stale process' WHERE id=?"
+            "UPDATE source_account SET sync_state='running', sync_stage='messages',
+             last_sync_error='stale process' WHERE id=?"
         ).bind(&account_id).execute(&pool).await.unwrap();
+
+        // The next run takes over the stale running marker, but must resume
+        // from the last transactionally committed conversation checkpoint.
         store.begin_account_sync(&account_id).await.unwrap();
         let resumed: (String, Option<String>) = sqlx::query_as(
             "SELECT sync_state, last_sync_error FROM source_account WHERE id=?"
         ).bind(&account_id).fetch_one(&pool).await.unwrap();
         assert_eq!(resumed, ("running".to_owned(), None));
+
+        let cursor = store.get_checkpoint_cursor(&account_id, "messages", "conversation-1")
+            .await.unwrap();
+        assert_eq!(cursor.as_deref(), Some("durable-high-watermark"));
+
+        let message_count: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM message WHERE source_message_id='before-crash'"
+        ).fetch_one(&pool).await.unwrap();
+        assert_eq!(message_count, 1);
     }
 
 
