@@ -301,6 +301,30 @@ pub fn detect_decoded_image_format(bytes: &[u8]) -> Option<DecodedImageFormat> {
     }
 }
 
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DecodedMediaImage {
+    pub format: DecodedImageFormat,
+    pub bytes: Vec<u8>,
+}
+
+/// Decode and require a recognized image signature. Message/resource ownership
+/// still needs an independent digest or index match before exposing the image.
+pub fn decode_validated_image_dat_v2(
+    bytes: &[u8],
+    key: &MediaCacheKey,
+    xor_byte: u8,
+) -> Result<DecodedMediaImage, String> {
+    let mut decoded = decode_image_dat_v2(bytes, key, xor_byte)?;
+    match detect_decoded_image_format(&decoded) {
+        Some(format) => Ok(DecodedMediaImage { format, bytes: decoded }),
+        None => {
+            decoded.zeroize();
+            Err("DAT 解码结果不匹配支持的图片签名".to_owned())
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -412,6 +436,26 @@ mod tests {
         assert_eq!(detect_decoded_image_format(b"RIFF0000WEBP"), Some(DecodedImageFormat::Webp));
         assert_eq!(detect_decoded_image_format(b"BMxx"), Some(DecodedImageFormat::Bmp));
         assert_eq!(detect_decoded_image_format(b"not an image"), None);
+    }
+
+
+    #[test]
+    fn validated_decoder_rejects_non_image_plaintext() {
+        use aes::Aes128;
+        use aes::cipher::{BlockEncrypt, KeyInit, generic_array::GenericArray};
+
+        let key = derive_image_dat_v2_key("123456", "wxid_demo").unwrap();
+        let mut padded = b"not an image".to_vec();
+        let pad = 16 - padded.len() % 16;
+        padded.extend(std::iter::repeat(pad as u8).take(pad));
+        let cipher = Aes128::new_from_slice(key.as_bytes()).unwrap();
+        for block in padded.chunks_exact_mut(16) {
+            cipher.encrypt_block(GenericArray::from_mut_slice(block));
+        }
+        let mut encoded = vec![0u8; 15];
+        encoded[..6].copy_from_slice(&[0x07, 0x08, b'V', b'2', 0x08, 0x07]);
+        encoded.extend(padded);
+        assert!(decode_validated_image_dat_v2(&encoded, &key, 0).is_err());
     }
 
     #[test]
