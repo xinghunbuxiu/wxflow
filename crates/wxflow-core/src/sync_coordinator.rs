@@ -168,9 +168,13 @@ async fn sync_one_account(
 
             let has_more = page.has_more;
             let next_cursor = page.next_cursor.clone();
+            validate_message_page_cursor(
+                supports_incremental_sync,
+                has_more,
+                next_cursor.as_deref(),
+            )?;
             if has_more {
-                let next = next_cursor.as_deref()
-                    .ok_or_else(|| invalid("provider returned has_more=true without next_cursor"))?;
+                let next = next_cursor.as_deref().expect("validated continuation cursor");
                 if !seen_cursors.insert(next.to_owned()) {
                     return Err(invalid("provider repeated a message pagination cursor"));
                 }
@@ -188,6 +192,24 @@ async fn sync_one_account(
     }
 
     Ok((contacts.len() as u64, conversations.len() as u64, messages_seen))
+}
+
+/// Incremental providers must return a durable terminal high-watermark.
+/// Otherwise a successful final page could erase the previous checkpoint and
+/// silently turn the next run into a full rescan.
+fn validate_message_page_cursor(
+    supports_incremental_sync: bool,
+    has_more: bool,
+    next_cursor: Option<&str>,
+) -> AdapterResult<()> {
+    let has_nonempty_cursor = next_cursor.is_some_and(|cursor| !cursor.is_empty());
+    if has_more && !has_nonempty_cursor {
+        return Err(invalid("provider returned has_more=true without a non-empty next_cursor"));
+    }
+    if supports_incremental_sync && !has_more && !has_nonempty_cursor {
+        return Err(invalid("incremental provider returned a terminal message page without a durable high-watermark cursor"));
+    }
+    Ok(())
 }
 
 async fn collect_contacts(
@@ -287,6 +309,16 @@ mod tests {
                 }],
             }],
         }
+    }
+
+    #[test]
+    fn incremental_terminal_page_requires_durable_high_watermark() {
+        assert!(validate_message_page_cursor(true, false, None).is_err());
+        assert!(validate_message_page_cursor(true, false, Some("")).is_err());
+        assert!(validate_message_page_cursor(true, false, Some("opaque-watermark")).is_ok());
+        assert!(validate_message_page_cursor(false, false, None).is_ok());
+        assert!(validate_message_page_cursor(true, true, Some("next-page")).is_ok());
+        assert!(validate_message_page_cursor(true, true, None).is_err());
     }
 
     #[tokio::test]
