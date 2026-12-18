@@ -54,3 +54,30 @@ pub struct McpConnectionInfo {
     pub endpoint: String,
     pub token: String,
 }
+
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AccountSummary {
+    pub id: String,
+    pub source_type: String,
+    pub source_account_id: String,
+    pub display_name: Option<String>,
+    pub status: String,
+    pub sync_state: String,
+    pub last_sync_at: Option<String>,
+    pub last_sync_error: Option<String>,
+}
+
+#[tauri::command]
+pub async fn list_accounts(state: State<'_, RuntimeState>) -> Result<Vec<AccountSummary>, String> {
+    sqlx::query_as::<_, (String, String, String, Option<String>, String, String, Option<String>, Option<String>)>(
+        "SELECT id, source_type, source_account_id, display_name, status, sync_state, last_sync_at, last_sync_error FROM source_account ORDER BY created_at DESC"
+    )
+    .fetch_all(&state.database_pool)
+    .await
+    .map(|rows| rows.into_iter().map(|(id, source_type, source_account_id, display_name, status, sync_state, last_sync_at, last_sync_error)| AccountSummary {
+        id, source_type, source_account_id, display_name, status, sync_state, last_sync_at, last_sync_error
+    }).collect())
+    .map_err(|error| format!("读取账号列表失败：{error}"))
+}
