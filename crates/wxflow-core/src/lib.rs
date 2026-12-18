@@ -10,6 +10,7 @@ pub mod customer;
 pub mod wechat;
 pub mod wechat_db;
 pub mod wechat_keys;
+pub mod wechat_key_acquisition;
 pub mod wechat_schema;
 pub mod wechat_messages;
 pub mod wechat_message_link;
