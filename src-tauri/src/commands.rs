@@ -346,7 +346,7 @@ pub async fn persist_wechat_message_resources(
     );
     let media = wxflow_core::wechat_media_index::attribute_media_files(account_path, &resource_index)?;
     let local_account_id = {
-        let store = wxflow_core::sync::SyncStore::new(state.database_pool.clone());
+        let store = state.sync_store.clone();
         let account = wxflow_core::source::SourceAccount {
             source_account_id: source_account_id.clone(),
             display_name: Some(source_account_id.clone()),
