@@ -154,7 +154,7 @@ type KeyAcquisitionReadiness = {
   backendImplemented: boolean;
   requiresElevatedPermission: boolean;
   requiresWechatRestart: boolean;
-  processes: Array<{ pid: number; processName: string; executablePath: string | null; bundleVersion: string | null; binaryArchitectures: string[] }>;
+  processes: Array<{ pid: number; processName: string; executablePath: string | null; bundleVersion: string | null; binaryArchitectures: string[]; targetHasGetTaskAllow: boolean | null; targetHardenedRuntime: boolean | null }>;
   message: string;
   limitations: string[];
 };
@@ -512,8 +512,11 @@ export default function App() {
             <span>{keyReadiness.message}</span>
             <small>自动捕获后端：{keyReadiness.backendImplemented ? "已实现" : "尚未实现"}；权限要求：{keyReadiness.requiresElevatedPermission ? "需要用户授权" : "无特殊权限要求"}；是否需要重启微信：{keyReadiness.requiresWechatRestart ? "需要" : "不需要"}</small>
             <small>检测到的微信主进程：{keyReadiness.processes.length ? keyReadiness.processes.map((process) => process.processName + " (PID " + process.pid + ")" + (process.bundleVersion ? " · 版本 " + process.bundleVersion : "") + (process.binaryArchitectures.length ? " · 架构 " + process.binaryArchitectures.join("/") : "")).join("；") : "未发现"}</small>
-            {keyReadiness.processes.map((process) => process.executablePath && (
-              <small key={process.pid}>可执行文件：{process.executablePath}</small>
+            {keyReadiness.processes.map((process) => (
+              <div key={process.pid}>
+                {process.executablePath && <small>可执行文件：{process.executablePath}</small>}
+                <small>目标签名：get-task-allow {process.targetHasGetTaskAllow === true ? "已启用" : process.targetHasGetTaskAllow === false ? "未启用" : "无法判定"}；Hardened Runtime {process.targetHardenedRuntime === true ? "已启用" : process.targetHardenedRuntime === false ? "未启用" : "无法判定"}</small>
+              </div>
             ))}
             {keyReadiness.limitations.map((item) => <small key={item}>{item}</small>)}
           </div>
