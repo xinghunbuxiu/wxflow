@@ -39,8 +39,16 @@ impl SyncStore {
             "INSERT INTO source_account (id, source_type, source_instance_id, source_account_id, display_name, status)
              VALUES (?, ?, ?, ?, ?, ?)
              ON CONFLICT (source_type, source_instance_id, source_account_id) DO UPDATE SET
-               display_name = excluded.display_name,
-               status = excluded.status,
+               display_name = CASE
+                 WHEN excluded.display_name IS NOT NULL AND trim(excluded.display_name) <> ''
+                   THEN excluded.display_name
+                 ELSE source_account.display_name
+               END,
+               status = CASE
+                 WHEN trim(excluded.status) <> '' AND lower(trim(excluded.status)) <> 'unknown'
+                   THEN excluded.status
+                 ELSE source_account.status
+               END,
                updated_at = CURRENT_TIMESTAMP
              RETURNING id",
         )
@@ -383,6 +391,26 @@ mod tests {
             source_created_at: "2026-12-18T10:00:00+08:00".into(),
             raw_metadata: None,
         }
+    }
+
+    #[tokio::test]
+    async fn account_sync_does_not_erase_known_identity_with_unknown_values() {
+        let (pool, store, account_id) = setup().await;
+        let returned_id = store.upsert_account(
+            "test",
+            "instance-one",
+            &SourceAccount {
+                source_account_id: "account-1".into(),
+                display_name: None,
+                status: "unknown".into(),
+            },
+        ).await.unwrap();
+        assert_eq!(returned_id, account_id);
+        let row: (Option<String>, String) = sqlx::query_as(
+            "SELECT display_name, status FROM source_account WHERE id=?"
+        ).bind(&account_id).fetch_one(&pool).await.unwrap();
+        assert_eq!(row.0.as_deref(), Some("Test account"));
+        assert_eq!(row.1, "ready");
     }
 
     #[tokio::test]
