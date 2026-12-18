@@ -4,8 +4,9 @@
 #[cfg(target_os = "macos")]
 pub fn inspect() -> serde_json::Value {
     let trusted=axuielement::prelude::is_process_trusted();
-    let process=std::process::Command::new("pgrep").args(["-x","WeChat"]).output()
-        .map(|output|output.status.success()).unwrap_or(false);
+    let process=["WeChat","Weixin"].iter().any(|name|
+        std::process::Command::new("pgrep").args(["-x",name]).output()
+            .map(|output|output.status.success()).unwrap_or(false));
     serde_json::json!({
         "platform":"macos",
         "accessibilityPermission":trusted,
