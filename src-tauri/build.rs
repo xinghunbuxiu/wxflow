@@ -1,8 +1,8 @@
 use std::{fs, path::Path};
 
 fn main() {
-    // Tauri's context generator expects a PNG path, and Windows resource
-    // compilation additionally requires an ICO file.
+    // Shared placeholder image bytes are function-scoped so both platform
+    // asset writers can use them regardless of whether PNG already exists.
     const PNG: &[u8] = &[
         0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a,
         0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52,
@@ -25,7 +25,6 @@ fn main() {
 
     let ico_path = icon_dir.join("icon.ico");
     if !ico_path.exists() {
-        // ICO header + one directory entry + embedded PNG data.
         let mut ico = Vec::with_capacity(22 + PNG.len());
         ico.extend_from_slice(&[0, 0, 1, 0, 1, 0]);
         ico.extend_from_slice(&[
