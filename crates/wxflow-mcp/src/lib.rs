@@ -132,6 +132,15 @@ struct ListCustomerInsightCandidatesArgs {
 #[derive(Debug, schemars::JsonSchema, serde::Deserialize)]
 struct CustomerInsightCandidateIdArgs { candidate_id: String }
 #[derive(Debug, schemars::JsonSchema, serde::Deserialize)]
+struct AddCustomerInsightEvidenceArgs {
+    /// Existing candidate ID.
+    candidate_id: String,
+    /// Message IDs to append as evidence.
+    message_ids: Vec<String>,
+    /// supporting, contradicting, or context.
+    evidence_role: String,
+}
+#[derive(Debug, schemars::JsonSchema, serde::Deserialize)]
 struct ReviewCustomerInsightCandidateArgs {
     candidate_id: String,
     /// accepted, rejected, or deferred. Acceptance does not create a customer fact or event.
@@ -601,6 +610,44 @@ impl WxflowMcp {
         }
         tx.commit().await.map_err(db_error)?;
         Ok(serde_json::json!({"candidateId":args.candidate_id,"reviewStatus":args.decision,"updated":old_status!=args.decision,"confirmedFactCreated":false}).to_string())
+    }
+
+    #[tool(description = "Append additional immutable evidence to an existing pending or deferred customer insight candidate. Evidence must come from the same contact's direct conversation and account. Existing evidence is never edited or deleted.")]
+    async fn add_customer_insight_evidence(&self, Parameters(args): Parameters<AddCustomerInsightEvidenceArgs>) -> Result<String, rmcp::ErrorData> {
+        let role=args.evidence_role.trim();
+        if !matches!(role,"supporting"|"contradicting"|"context") {
+            return Err(rmcp::ErrorData::invalid_params("evidence_role must be supporting, contradicting, or context",None));
+        }
+        if args.message_ids.is_empty() || args.message_ids.len()>50 {
+            return Err(rmcp::ErrorData::invalid_params("provide 1-50 message_ids",None));
+        }
+        let mut seen=std::collections::HashSet::new();
+        if args.message_ids.iter().any(|id|id.trim().is_empty() || !seen.insert(id.trim().to_string())) {
+            return Err(rmcp::ErrorData::invalid_params("message_ids must be non-empty and unique",None));
+        }
+        let mut tx=self.pool.begin().await.map_err(db_error)?;
+        let candidate=sqlx::query_as::<_,(String,String,String)>("SELECT c.contact_id,ct.account_id,c.review_status FROM customer_insight_candidate c JOIN contact ct ON ct.id=c.contact_id WHERE c.id=?")
+            .bind(args.candidate_id.trim()).fetch_optional(&mut *tx).await.map_err(db_error)?
+            .ok_or_else(||rmcp::ErrorData::invalid_params("candidate_id was not found",None))?;
+        if candidate.2!="pending" && candidate.2!="deferred" {
+            return Err(rmcp::ErrorData::invalid_params("evidence can only be appended while candidate is pending or deferred",None));
+        }
+        ensure_individual_contact(&self.pool,&candidate.0).await?;
+        for message_id in &args.message_ids {
+            let valid:Option<i64>=sqlx::query_scalar("SELECT 1 FROM message m JOIN conversation c ON c.id=m.conversation_id WHERE m.id=? AND c.account_id=? AND c.conversation_type='direct' AND c.source_conversation_id=(SELECT source_contact_id FROM contact WHERE id=?)")
+                .bind(message_id.trim()).bind(&candidate.1).bind(&candidate.0).fetch_optional(&mut *tx).await.map_err(db_error)?;
+            if valid.is_none() {
+                return Err(rmcp::ErrorData::invalid_params("every evidence message must belong to this candidate contact's direct conversation in the same account",None));
+            }
+        }
+        let mut added=0usize;
+        for message_id in &args.message_ids {
+            let result=sqlx::query("INSERT INTO customer_insight_candidate_evidence (candidate_id,message_id,message_observation_id,evidence_role,excerpt) VALUES (?,?,(SELECT id FROM message_observation WHERE message_id=? ORDER BY observed_at DESC,id DESC LIMIT 1),?,(SELECT substr(COALESCE(content_text,''),1,240) FROM message WHERE id=?)) ON CONFLICT(candidate_id,message_id,evidence_role) DO NOTHING")
+                .bind(args.candidate_id.trim()).bind(message_id.trim()).bind(message_id.trim()).bind(role).bind(message_id.trim()).execute(&mut *tx).await.map_err(db_error)?;
+            added+=result.rows_affected() as usize;
+        }
+        tx.commit().await.map_err(db_error)?;
+        Ok(serde_json::json!({"candidateId":args.candidate_id,"evidenceRole":role,"requested":args.message_ids.len(),"added":added,"duplicates":args.message_ids.len()-added,"appendOnly":true}).to_string())
     }
 
     #[tool(description = "List the append-only review history for a customer insight candidate, including each decision and reviewer note.")]
