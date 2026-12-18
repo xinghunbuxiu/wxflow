@@ -17,5 +17,6 @@ tauri = { version = "2" }
 wxflow-core = { path = "../crates/wxflow-core" }
 wxflow-mcp = { path = "../crates/wxflow-mcp" }
 serde = { version = "1", features = ["derive"] }
+serde_json = "1"
 tokio = { version = "1", features = ["sync"] }
 uuid = { version = "1", features = ["v4"] }
