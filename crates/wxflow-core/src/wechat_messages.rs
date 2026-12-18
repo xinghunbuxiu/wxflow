@@ -33,6 +33,32 @@ pub enum MessageContentStatus {
     BinaryContent,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MessagePayloadKind {
+    Text,
+    Xml,
+    Json,
+    UnknownText,
+    BinaryOrUnavailable,
+}
+
+fn classify_payload(content: Option<&str>, status: MessageContentStatus) -> MessagePayloadKind {
+    let Some(value) = content else { return MessagePayloadKind::BinaryOrUnavailable };
+    let trimmed = value.trim_start();
+    if trimmed.starts_with("<?xml") || trimmed.starts_with("<msg") || trimmed.starts_with("<appmsg")
+        || trimmed.starts_with("<sysmsg") || trimmed.starts_with("<voip")
+    {
+        MessagePayloadKind::Xml
+    } else if trimmed.starts_with('{') || trimmed.starts_with('[') {
+        MessagePayloadKind::Json
+    } else if status == MessageContentStatus::PlainText || status == MessageContentStatus::ZstdDecoded {
+        MessagePayloadKind::Text
+    } else {
+        MessagePayloadKind::UnknownText
+    }
+}
+
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct NativeWeChatMessage {
@@ -51,6 +77,7 @@ pub struct NativeWeChatMessage {
     pub real_sender_id: Option<i64>,
     pub sender_username: Option<String>,
     pub content: Option<String>,
+    pub payload_kind: MessagePayloadKind,
     pub content_status: MessageContentStatus,
     pub compression_type: Option<i64>,
 }
@@ -326,6 +353,7 @@ pub fn read_message_rows(
             let is_group = conversation_username.as_deref().is_some_and(|name| name.ends_with("@chatroom"));
             let mut content = content;
             let prefix_sender = extract_group_sender_prefix(&mut content, is_group);
+            let payload_kind = classify_payload(content.as_deref(), content_status);
             Ok(NativeWeChatMessage {
                 conversation_ref: table_name.strip_prefix("Msg_")
                     .or_else(|| table_name.strip_prefix("msg_"))
@@ -340,6 +368,7 @@ pub fn read_message_rows(
                 real_sender_id: sender_id,
                 sender_username: sender_id.and_then(|id| senders.get(&id).cloned()).or(prefix_sender),
                 content,
+                payload_kind,
                 content_status,
                 compression_type,
             })
