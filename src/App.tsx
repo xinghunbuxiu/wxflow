@@ -372,7 +372,7 @@ export default function App() {
     let active = true;
     const refresh = async () => {
       try {
-        const [notifications, plans, readiness] = await Promise.all([
+        const [notifications, plans, readiness, automationReadiness] = await Promise.all([
           invoke<EngagementNotification[]>("list_engagement_notifications", { limit: 100 }),
           invoke<PendingEngagementPlan[]>("list_pending_engagement_plans", { limit: 100 }),
           invoke<EngagementDeliveryReadiness>("get_engagement_delivery_readiness"),
@@ -396,7 +396,7 @@ export default function App() {
           setEngagementNotifications(notifications);
           setPendingEngagementPlans(plans);
           setEngagementReadiness(readiness);
-          setWechatAutomationReadiness(await invoke<WeChatAutomationReadiness>("get_wechat_automation_readiness"));
+          setWechatAutomationReadiness(automationReadiness);
           setEngagementError(null);
         }
       } catch (reason) {
