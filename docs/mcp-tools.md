@@ -100,7 +100,7 @@ The workflow is plan-based, not one-confirmation-per-message:
 1. The local AI client creates an engagement plan with one personalized draft per direct conversation, rationale and source-message evidence. One plan supports up to 5,000 recipients, with one draft per conversation.
 2. The plan is persisted as pending approval and creates an in-app notification. No message is sent and no item enters the outbound queue before approval.
 3. The user reviews the exact recipient/draft preview, objective, evidence, rate limits and quiet hours. A single approval applies only to that exact plan. Rejection cancels all items.
-4. Daily/hourly limits and quiet hours are persisted with the approval. When quiet hours are set, `quiet_hours_timezone` is required and must be a valid IANA timezone such as `Asia/Shanghai` or `Asia/Tokyo`. A future delivery worker must enforce them at execution time.
+4. Daily/hourly limits and quiet hours are persisted with the approval. When quiet hours are set, `quiet_hours_timezone` is required and must be a valid IANA timezone such as `Asia/Shanghai` or `Asia/Tokyo`. The queue dispatcher enforces them at execution time; the background worker is not yet enabled.
 5. Every item has a unique idempotency key and immutable evidence links. Delivery attempts and provider receipts must be audited; timeouts must be reconciled before retry.
 6. list_engagement_plans, list_engagement_notifications and mark_engagement_notification_read expose state.
 
