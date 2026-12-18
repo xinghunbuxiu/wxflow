@@ -1,0 +1,23 @@
+[package]
+name = "wxflow-desktop"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+name = "wxflow_desktop_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2" }
+png = "0.17"
+
+[dependencies]
+tauri = { version = "2" }
+wxflow-core = { path = "../crates/wxflow-core" }
+wxflow-mcp = { path = "../crates/wxflow-mcp" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sqlx = { version = "0.8", features = ["sqlite"] }
+tokio = { version = "1", features = ["sync"] }
+uuid = { version = "1", features = ["v4"] }
