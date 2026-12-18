@@ -81,6 +81,7 @@ type NativeContactImportReport = {
   databasesRead: number;
   contactsRead: number;
   contactsImported: number;
+  sourceObservationsSaved: number;
   skippedInvalidRows: number;
   skippedOversizedFields: number;
   shardErrors: string[];
@@ -708,7 +709,7 @@ export default function App() {
                       <small>
                         联系人库 {nativeContactImportReports[account.accountPath].databasesRead} 个；
                         读取 {nativeContactImportReports[account.accountPath].contactsRead} 个；
-                        写入 {nativeContactImportReports[account.accountPath].contactsImported} 个联系人。
+                        写入 {nativeContactImportReports[account.accountPath].contactsImported} 个联系人；保存 {nativeContactImportReports[account.accountPath].sourceObservationsSaved} 份原始资料快照。
                       </small>
                       <small>
                         无效行 {nativeContactImportReports[account.accountPath].skippedInvalidRows}；
