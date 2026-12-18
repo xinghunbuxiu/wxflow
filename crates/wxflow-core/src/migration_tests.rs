@@ -202,6 +202,10 @@ async fn outbound_delivery_migrations_create_safe_dispatch_state() {
         assert_eq!(exists,1,"missing outbound delivery table {table}");
     }
 
+    let audit_index:i64=sqlx::query_scalar("SELECT COUNT(*) FROM sqlite_master WHERE type='index' AND name='idx_engagement_delivery_event_item'")
+        .fetch_one(&pool).await.unwrap();
+    assert_eq!(audit_index,1,"delivery audit index must survive table rebuild migrations");
+
     sqlx::query("INSERT INTO source_account (id,source_type,source_account_id) VALUES ('dispatch-account','wxauto','wxid-self')")
         .execute(&pool).await.unwrap();
     sqlx::query("INSERT INTO contact (id,account_id,source_contact_id,display_name,contact_type) VALUES ('dispatch-contact','dispatch-account','wxid-customer','Customer','individual')")
