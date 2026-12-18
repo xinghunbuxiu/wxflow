@@ -202,7 +202,7 @@ async fn outbound_delivery_migrations_create_safe_dispatch_state() {
         assert_eq!(exists,1,"missing outbound delivery table {table}");
     }
 
-    sqlx::query("INSERT INTO source_account (id,source_type,source_account_id) VALUES ('dispatch-account','wechat','wxid-self')")
+    sqlx::query("INSERT INTO source_account (id,source_type,source_account_id) VALUES ('dispatch-account','wxauto','wxid-self')")
         .execute(&pool).await.unwrap();
     sqlx::query("INSERT INTO contact (id,account_id,source_contact_id,display_name,contact_type) VALUES ('dispatch-contact','dispatch-account','wxid-customer','Customer','individual')")
         .execute(&pool).await.unwrap();
