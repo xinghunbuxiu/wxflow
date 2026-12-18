@@ -125,6 +125,42 @@ impl SyncStore {
         Ok(contacts.len() as u64)
     }
 
+    /// Append the full native provider contact row as immutable provenance.
+    /// Normalized display fields remain in the contact table; version-specific fields
+    /// such as alias, mobile, signature and avatar metadata stay source-scoped.
+    pub async fn append_contact_source_observations(
+        &self,
+        local_account_id: &str,
+        source_type: &str,
+        observations: &[(String, Value)],
+    ) -> Result<u64, sqlx::Error> {
+        let mut tx = self.pool.begin().await?;
+        ensure_account_active(&mut tx, local_account_id).await?;
+        for (source_contact_id, metadata) in observations {
+            let contact_id: String = sqlx::query_scalar(
+                "SELECT id FROM contact WHERE account_id=? AND source_contact_id=?"
+            )
+            .bind(local_account_id)
+            .bind(source_contact_id)
+            .fetch_one(&mut *tx)
+            .await?;
+            let metadata_json = serde_json::to_string(metadata)
+                .map_err(|error| sqlx::Error::Protocol(error.to_string()))?;
+            sqlx::query(
+                "INSERT INTO contact_source_observation (id, contact_id, source_type, metadata_json)
+                 VALUES (?, ?, ?, ?)"
+            )
+            .bind(Uuid::new_v4().to_string())
+            .bind(contact_id)
+            .bind(source_type)
+            .bind(metadata_json)
+            .execute(&mut *tx)
+            .await?;
+        }
+        tx.commit().await?;
+        Ok(observations.len() as u64)
+    }
+
     pub async fn upsert_conversations(
         &self,
         local_account_id: &str,
