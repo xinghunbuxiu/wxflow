@@ -477,8 +477,8 @@ impl WxflowMcp {
             .bind(args.contact_id.trim()).fetch_one(&mut *tx).await.map_err(db_error)?;
         ensure_individual_contact_type(&contact_type)?;
         if let Some(conversation_id)=args.conversation_id.as_deref() {
-            let valid: Option<i64>=sqlx::query_scalar("SELECT 1 FROM conversation c JOIN contact p ON p.id=? WHERE c.id=? AND c.account_id=p.account_id AND c.conversation_type='direct' AND c.source_conversation_id=p.source_contact_id")
-                .bind(args.contact_id.trim()).bind(conversation_id.trim()).fetch_optional(&mut *tx).await.map_err(db_error)?;
+            let valid: Option<i64>=sqlx::query_scalar("SELECT 1 FROM conversation c WHERE c.id=? AND c.account_id=? AND c.conversation_type='direct' AND c.source_conversation_id=(SELECT source_contact_id FROM contact WHERE id=?)")
+                .bind(conversation_id.trim()).bind(&account_id).bind(args.contact_id.trim()).fetch_optional(&mut *tx).await.map_err(db_error)?;
             if valid.is_none() { return Err(rmcp::ErrorData::invalid_params("conversation_id must be the direct conversation with this contact",None)); }
         }
         if let Some(run_id)=args.analysis_run_id.as_deref() {
@@ -487,8 +487,8 @@ impl WxflowMcp {
             if valid.is_none() { return Err(rmcp::ErrorData::invalid_params("analysis_run_id must be scoped to this contact or supplied conversation",None)); }
         }
         for message_id in &args.evidence_message_ids {
-            let valid: Option<i64>=sqlx::query_scalar("SELECT 1 FROM message m JOIN conversation c ON c.id=m.conversation_id JOIN contact p ON p.id=? WHERE m.id=? AND c.account_id=p.account_id AND c.conversation_type='direct' AND c.source_conversation_id=p.source_contact_id")
-                .bind(args.contact_id.trim()).bind(message_id.trim()).fetch_optional(&mut *tx).await.map_err(db_error)?;
+            let valid: Option<i64>=sqlx::query_scalar("SELECT 1 FROM message m JOIN conversation c ON c.id=m.conversation_id WHERE m.id=? AND c.account_id=? AND c.conversation_type='direct' AND c.source_conversation_id=(SELECT source_contact_id FROM contact WHERE id=?)")
+                .bind(message_id.trim()).bind(&account_id).bind(args.contact_id.trim()).fetch_optional(&mut *tx).await.map_err(db_error)?;
             if valid.is_none() { return Err(rmcp::ErrorData::invalid_params("every evidence message must belong to this contact's direct conversation in the same account",None)); }
             if let Some(conversation_id)=args.conversation_id.as_deref() {
                 let matches: Option<i64>=sqlx::query_scalar("SELECT 1 FROM message WHERE id=? AND conversation_id=?")
