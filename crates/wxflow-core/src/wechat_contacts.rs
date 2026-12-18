@@ -33,7 +33,7 @@ pub struct NativeWeChatContactRead {
 }
 
 fn quote_identifier(value: &str) -> String {
-    format!("\\\"{}\\\"", value.replace('"', "\\\"\\\""))
+    format!("\"{}\"", value.replace('"', "\"\""))
 }
 
 fn column<'a>(schema: &'a TableSchema, aliases: &[&str]) -> Option<&'a str> {
