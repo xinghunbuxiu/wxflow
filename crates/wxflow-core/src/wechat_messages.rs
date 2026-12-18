@@ -216,8 +216,16 @@ pub fn read_message_rows(
     let mut messages = Vec::new();
     let mut remaining_content_budget = MAX_TOTAL_CONTENT_BYTES;
     let bounded_per_table_limit = per_table_limit.min(MAX_MESSAGES_PER_READ);
+    // Allocate the global row budget across shards before reading any one
+    // shard, so alphabetically early Msg_* tables cannot starve later shards.
+    let message_tables: Vec<&TableSchema> = schemas.iter()
+        .filter(|schema| is_message_table(schema))
+        .collect();
+    let table_count = message_tables.len();
+    let base_quota = if table_count == 0 { 0 } else { MAX_MESSAGES_PER_READ / table_count };
+    let extra_quota = if table_count == 0 { 0 } else { MAX_MESSAGES_PER_READ % table_count };
 
-    for schema in schemas.iter().filter(|schema| is_message_table(schema)) {
+    for (table_index, schema) in message_tables.into_iter().enumerate() {
         if messages.len() >= MAX_MESSAGES_PER_READ {
             break;
         }
@@ -246,7 +254,8 @@ pub fn read_message_rows(
         let mut statement = connection.prepare(&sql)
             .map_err(|error| format!("准备消息表 {} 失败: {error}", schema.name))?;
         let table_name = schema.name.clone();
-        let table_limit = bounded_per_table_limit.min(MAX_MESSAGES_PER_READ - messages.len());
+        let fair_share = base_quota + usize::from(table_index < extra_quota);
+        let table_limit = bounded_per_table_limit.min(fair_share);
         let rows = statement.query_map([table_limit as i64], |row| {
             let sender_id = read_i64(row, real_sender_id);
             let compression_type = read_i64(row, compression);
