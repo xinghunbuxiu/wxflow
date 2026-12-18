@@ -573,6 +573,19 @@ mod tests {
         assert_eq!(evidence_count, 1);
         assert_eq!(event_count, 0);
         assert_eq!(task_count, 0);
+
+        let summary = store.save_conversation_summary(
+            "v1", "Summary for account one", None, None, Some("local-ai"), Some("test-model"),
+        ).await.unwrap();
+        let source_count: i64 = sqlx::query_scalar(
+            "SELECT source_message_count FROM conversation_summary WHERE id=?"
+        ).bind(&summary).fetch_one(&db.pool()).await.unwrap();
+        assert_eq!(source_count, 1);
+        let summary_conversation: String = sqlx::query_scalar(
+            "SELECT conversation_id FROM conversation_summary WHERE id=?"
+        ).bind(&summary).fetch_one(&db.pool()).await.unwrap();
+        assert_eq!(summary_conversation, "v1");
+
         drop(store); drop(db); let _ = fs::remove_file(path);
     }
 
