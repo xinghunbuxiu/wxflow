@@ -203,8 +203,9 @@ pub async fn dispatch_one(
         idempotency_key:item.idempotency_key.clone(),
     };
 
-    match transport.send_text(request).await {
-        Ok(receipt) => {
+    let send_result=tokio::time::timeout(std::time::Duration::from_secs(60),transport.send_text(request)).await;
+    match send_result {
+        Ok(Ok(receipt)) => {
             if receipt.provider_message_id.trim().is_empty()
                 || receipt.verified_source_account_id != item.source_account_id
                 || receipt.verified_source_contact_id != item.source_contact_id {
@@ -229,30 +230,35 @@ pub async fn dispatch_one(
             tx.commit().await.map_err(|e| format!("commit verified delivery receipt: {e}"))?;
             Ok(DispatchOutcome::Sent { item_id, provider_message_id: receipt.provider_message_id })
         }
-        Err(OutboundSendError::NotReady(reason)) => {
+        Ok(Err(OutboundSendError::NotReady(reason))) => {
             let mut tx=pool.begin().await.map_err(|e| format!("begin transport deferral: {e}"))?;
             release_claim(&mut tx,&item,&lease,"transport_not_ready",&reason).await?;
             tx.commit().await.map_err(|e| format!("commit transport deferral: {e}"))?;
             Ok(DispatchOutcome::Deferred(reason))
         }
-        Err(OutboundSendError::DefiniteFailure(reason)) => {
+        Ok(Err(OutboundSendError::DefiniteFailure(reason))) => {
             let mut tx=pool.begin().await.map_err(|e| format!("begin definite failure: {e}"))?;
             mark_failed(&mut tx,&item,&lease,"provider_rejected",&reason).await?;
             tx.commit().await.map_err(|e| format!("commit definite failure: {e}"))?;
             Ok(DispatchOutcome::Failed { item_id, reason })
         }
-        Err(OutboundSendError::AccountMismatch) => {
+        Ok(Err(OutboundSendError::AccountMismatch)) => {
             let reason="active WeChat account does not match the approved account".to_owned();
             mark_unknown(pool,&item,&lease,"account_mismatch",&reason).await?;
             Ok(DispatchOutcome::OutcomeUnknown { item_id, reason })
         }
-        Err(OutboundSendError::RecipientMismatch) => {
+        Ok(Err(OutboundSendError::RecipientMismatch)) => {
             let reason="active WeChat conversation does not match the approved recipient".to_owned();
             mark_unknown(pool,&item,&lease,"recipient_mismatch",&reason).await?;
             Ok(DispatchOutcome::OutcomeUnknown { item_id, reason })
         }
-        Err(OutboundSendError::OutcomeUnknown(reason)) => {
+        Ok(Err(OutboundSendError::OutcomeUnknown(reason))) => {
             mark_unknown(pool,&item,&lease,"provider_outcome_unknown",&reason).await?;
+            Ok(DispatchOutcome::OutcomeUnknown { item_id, reason })
+        }
+        Err(_) => {
+            let reason="transport did not return within 60 seconds; submission outcome is unknown".to_owned();
+            mark_unknown(pool,&item,&lease,"transport_timeout",&reason).await?;
             Ok(DispatchOutcome::OutcomeUnknown { item_id, reason })
         }
     }
