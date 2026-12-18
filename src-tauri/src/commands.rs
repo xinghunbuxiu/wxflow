@@ -888,6 +888,42 @@ pub async fn list_accounts(state: State<'_, RuntimeState>) -> Result<Vec<Account
 }
 
 #[tauri::command]
+pub async fn get_engagement_delivery_readiness(
+    state: State<'_, RuntimeState>,
+) -> Result<serde_json::Value, String> {
+    let registered=state.outbound_transports.available()
+        .map_err(|error|format!("读取发送适配器状态失败：{error}"))?;
+    let transports:Vec<serde_json::Value>=registered.into_iter().map(|(kind,id,caps)|serde_json::json!({
+        "transportType":kind,"instanceId":id,
+        "supportedPlatforms":caps.supported_platforms.iter().map(|platform|format!("{platform:?}")).collect::<Vec<_>>(),
+        "supportsAccountVerification":caps.supports_account_verification,
+        "supportsRecipientVerification":caps.supports_recipient_verification,
+        "supportsDeliveryReceipts":caps.supports_delivery_receipts,
+        "supportsIdempotency":caps.supports_idempotency,
+        "eligibleForAutomaticSend":caps.is_safe_for_automatic_send()
+    })).collect();
+    let counts=sqlx::query_as::<_,(Option<i64>,Option<i64>,Option<i64>,Option<i64>,Option<i64>)>(
+        "SELECT
+          SUM(CASE WHEN status='queued' THEN 1 ELSE 0 END),
+          SUM(CASE WHEN status='sending' THEN 1 ELSE 0 END),
+          SUM(CASE WHEN status='sent' THEN 1 ELSE 0 END),
+          SUM(CASE WHEN status='failed' THEN 1 ELSE 0 END),
+          SUM(CASE WHEN status='cancelled' THEN 1 ELSE 0 END)
+         FROM engagement_plan_item")
+        .fetch_one(&state.database_pool).await
+        .map_err(|error|format!("读取发送队列统计失败：{error}"))?;
+    let ready=transports.iter().any(|item|item["eligibleForAutomaticSend"]==true);
+    Ok(serde_json::json!({
+        "automaticSendReady":ready,
+        "dispatchEnabled":false,
+        "reason":if ready {"A verified transport is registered; dispatch remains disabled until the worker is enabled."} else {"No verified WeChat outbound transport is registered for this platform."},
+        "hostPlatform":get_host_platform(),
+        "transports":transports,
+        "queue":{"queued":counts.0.unwrap_or(0),"sending":counts.1.unwrap_or(0),"sent":counts.2.unwrap_or(0),"failed":counts.3.unwrap_or(0),"cancelled":counts.4.unwrap_or(0)}
+    }))
+}
+
+#[tauri::command]
 pub async fn list_engagement_notifications(
     limit: Option<i64>,
     state: State<'_, RuntimeState>,
