@@ -53,9 +53,11 @@ impl DatabaseKeyCandidate {
         let mut salt = [0u8; 16];
         salt.copy_from_slice(&decoded[32..]);
         decoded.fill(0);
+        let database_key = DatabaseKey::from_bytes(key);
+        key.zeroize();
 
         Ok(Self {
-            key: DatabaseKey::from_bytes(key),
+            key: database_key,
             salt,
         })
     }
