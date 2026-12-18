@@ -6,7 +6,7 @@
 //! and must return the 32-byte pre-KDF passphrase, not a derived SQLCipher key.
 
 use serde::Serialize;
-use std::process::Command;
+use std::{io::Read, process::Command};
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -232,13 +232,13 @@ fn inspect_macos_executable(executable_path: &str) -> (Option<String>, Vec<Strin
         (!value.is_empty()).then_some(value)
     });
 
-    let architectures = Command::new("/usr/bin/file")
-        .args(["-b"])
-        .arg(executable_path)
-        .output()
-        .ok()
-        .filter(|output| output.status.success())
-        .map(|output| architecture_labels(&String::from_utf8_lossy(&output.stdout)))
+    let architectures = std::fs::File::open(executable_path)
+        .and_then(|mut file| {
+            let mut header = vec![0_u8; 4096];
+            let count = file.read(&mut header)?;
+            header.truncate(count);
+            Ok(parse_macho_architectures(&header))
+        })
         .unwrap_or_default();
 
     (bundle_version, architectures)
@@ -256,14 +256,63 @@ fn macos_app_bundle_path(executable_path: &str) -> Option<std::path::PathBuf> {
     Some(std::path::PathBuf::from(&executable_path[..index + ".app".len()]))
 }
 
-fn architecture_labels(file_output: &str) -> Vec<String> {
-    let mut labels = Vec::new();
-    for (needle, label) in [("arm64", "arm64"), ("x86_64", "x86_64")] {
-        if file_output.contains(needle) {
-            labels.push(label.to_owned());
+/// Parse thin and universal Mach-O headers without invoking external tools.
+fn parse_macho_architectures(bytes: &[u8]) -> Vec<String> {
+    const CPU_TYPE_X86_64: u32 = 0x0100_0007;
+    const CPU_TYPE_ARM64: u32 = 0x0100_000c;
+    if bytes.len() < 8 { return Vec::new(); }
+
+    let magic = u32::from_be_bytes(bytes[0..4].try_into().expect("four bytes"));
+    let mut result = Vec::new();
+
+    match magic {
+        0xcffa_edfe => {
+            let cpu = u32::from_le_bytes(bytes[4..8].try_into().expect("four bytes"));
+            push_macho_architecture(&mut result, cpu, CPU_TYPE_ARM64, CPU_TYPE_X86_64);
         }
+        0xfeed_facf => {
+            let cpu = u32::from_be_bytes(bytes[4..8].try_into().expect("four bytes"));
+            push_macho_architecture(&mut result, cpu, CPU_TYPE_ARM64, CPU_TYPE_X86_64);
+        }
+        0xcafe_babe | 0xbeba_feca => {
+            let little = magic == 0xbeba_feca;
+            let count = read_u32(&bytes[4..8], little).unwrap_or(0).min(64) as usize;
+            for index in 0..count {
+                let offset = 8 + index * 20;
+                let Some(record) = bytes.get(offset..offset + 4) else { break };
+                let cpu = read_u32(record, little).unwrap_or(0);
+                push_macho_architecture(&mut result, cpu, CPU_TYPE_ARM64, CPU_TYPE_X86_64);
+            }
+        }
+        0xcafe_babf | 0xbfba_feca => {
+            let little = magic == 0xbfba_feca;
+            let count = read_u32(&bytes[4..8], little).unwrap_or(0).min(64) as usize;
+            for index in 0..count {
+                let offset = 8 + index * 32;
+                let Some(record) = bytes.get(offset..offset + 4) else { break };
+                let cpu = read_u32(record, little).unwrap_or(0);
+                push_macho_architecture(&mut result, cpu, CPU_TYPE_ARM64, CPU_TYPE_X86_64);
+            }
+        }
+        _ => {}
     }
-    labels
+    result
+}
+
+fn read_u32(bytes: &[u8], little_endian: bool) -> Option<u32> {
+    let value: [u8; 4] = bytes.get(..4)?.try_into().ok()?;
+    Some(if little_endian { u32::from_le_bytes(value) } else { u32::from_be_bytes(value) })
+}
+
+fn push_macho_architecture(result: &mut Vec<String>, cpu_type: u32, arm64: u32, x86_64: u32) {
+    let label = match cpu_type {
+        value if value == arm64 => "arm64",
+        value if value == x86_64 => "x86_64",
+        _ => return,
+    };
+    if !result.iter().any(|existing| existing == label) {
+        result.push(label.to_owned());
+    }
 }
 
 fn is_primary_wechat_process(name: &str) -> bool {
@@ -307,13 +356,31 @@ mod tests {
     }
 
     #[test]
-    fn architecture_parser_handles_thin_and_universal_binaries() {
-        assert_eq!(architecture_labels("Mach-O 64-bit executable arm64"), vec!["arm64".to_owned()]);
-        assert_eq!(
-            architecture_labels("Mach-O universal binary x86_64 arm64"),
-            vec!["arm64".to_owned(), "x86_64".to_owned()]
-        );
-        assert!(architecture_labels("data").is_empty());
+    fn parses_thin_arm64_and_x86_64_macho_headers() {
+        let mut arm64 = vec![0xcf, 0xfa, 0xed, 0xfe];
+        arm64.extend_from_slice(&0x0100_000cu32.to_le_bytes());
+        assert_eq!(parse_macho_architectures(&arm64), vec!["arm64"]);
+
+        let mut x86 = vec![0xcf, 0xfa, 0xed, 0xfe];
+        x86.extend_from_slice(&0x0100_0007u32.to_le_bytes());
+        assert_eq!(parse_macho_architectures(&x86), vec!["x86_64"]);
+    }
+
+    #[test]
+    fn parses_universal_macho_architecture_table() {
+        let mut fat = vec![0xca, 0xfe, 0xba, 0xbe];
+        fat.extend_from_slice(&2u32.to_be_bytes());
+        for cpu in [0x0100_0007u32, 0x0100_000cu32] {
+            fat.extend_from_slice(&cpu.to_be_bytes());
+            fat.extend_from_slice(&[0u8; 16]);
+        }
+        assert_eq!(parse_macho_architectures(&fat), vec!["x86_64", "arm64"]);
+    }
+
+    #[test]
+    fn rejects_truncated_and_unknown_macho_headers() {
+        assert!(parse_macho_architectures(&[0xcf, 0xfa, 0xed]).is_empty());
+        assert!(parse_macho_architectures(b"not a macho file").is_empty());
     }
 
     #[cfg(target_os = "macos")]
