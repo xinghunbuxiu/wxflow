@@ -654,7 +654,7 @@ impl WxflowMcp {
                 .ok_or_else(||rmcp::ErrorData::invalid_params("no direct conversation is available for this contact",None))?
         };
         let limit=args.message_limit.unwrap_or(100).clamp(1,200);
-        let messages=sqlx::query_as::<_,(String,String,String,Option<String>,String,Option<String>,Option<String>,Option<String>,Option<String>)>(
+        let messages=sqlx::query_as::<_,(String,String,String,String,Option<String>,Option<String>,Option<String>,Option<String>,Option<String>)>(
             "SELECT m.id,m.direction,m.message_type,m.source_created_at,m.sender_contact_id,
                     (SELECT o.id FROM message_observation o WHERE o.message_id=m.id ORDER BY o.observed_at DESC,o.id DESC LIMIT 1),
                     COALESCE((SELECT o.content_text FROM message_observation o WHERE o.message_id=m.id ORDER BY o.observed_at DESC,o.id DESC LIMIT 1),m.content_text),
