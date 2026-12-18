@@ -95,3 +95,21 @@ client's delivery and reconnect semantics have been verified.
   service by wxflow itself.
 - Do not implement message sending in this initial adapter.
 - Verify the source client's platform compatibility and licensing before selecting or distributing a concrete adapter. The product's required targets are Windows x64 and macOS Intel x86_64.
+
+
+## Runtime source registry
+
+The core exposes a SourceRegistry for optional providers:
+
+- Providers register under a stable source_type; duplicate registration is an error.
+- The registry exposes only providers whose declared platform list includes the
+  current native target or the explicitly platform-neutral Any target.
+- A platform mismatch is reported as an adapter capability error. It does not
+  prevent wxflow from opening its database or starting MCP.
+- Registry availability is not proof that a provider is connected or licensed.
+  Provider initialization must perform its own dependency, activation, and
+  connection checks before synchronization is offered.
+
+The registry is transport-neutral. A Windows-only Python bridge may be one
+optional provider implementation, but it must not become a runtime dependency
+of the Tauri host or the macOS Intel build.
