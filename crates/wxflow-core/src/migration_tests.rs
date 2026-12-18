@@ -44,6 +44,8 @@ async fn source_instance_migration_preserves_existing_graph_and_foreign_keys() {
         .execute(&pool).await.unwrap();
     sqlx::raw_sql(include_str!("../migrations/0007_customer_memory.sql"))
         .execute(&pool).await.unwrap();
+    sqlx::raw_sql(include_str!("../migrations/0008_customer_event_evidence_excerpt.sql"))
+        .execute(&pool).await.unwrap();
 
     let seeded_instances: i64 = sqlx::query_scalar(
         "SELECT COUNT(*) FROM source_instance WHERE source_type = 'wxauto' AND id = 'legacy-default'"
