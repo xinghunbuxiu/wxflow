@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useState, type ChangeEvent } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import "./styles.css";
 
@@ -10,7 +10,7 @@ type ServiceStatus = {
   mcpEndpoint: string | null;
 };
 
-type McpConnectionInfo = {
+type SyncReport = {\n  sourceType: string;\n  accountsSeen: number;\n  contactsSeen: number;\n  conversationsSeen: number;\n  messagesSeen: number;\n};\n\ntype McpConnectionInfo = {
   endpoint: string;
   token: string;
 };
@@ -19,7 +19,7 @@ export default function App() {
   const [status, setStatus] = useState<ServiceStatus | null>(null);
   const [connection, setConnection] = useState<McpConnectionInfo | null>(null);
   const [tokenVisible, setTokenVisible] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);\n  const [importing, setImporting] = useState(false);\n  const [importMessage, setImportMessage] = useState<string | null>(null);\n  const [importError, setImportError] = useState<string | null>(null);
 
   useEffect(() => {
     Promise.all([
@@ -34,6 +34,36 @@ export default function App() {
         setError(reason instanceof Error ? reason.message : String(reason));
       });
   }, []);
+
+  const handleImport = async (event: ChangeEvent<HTMLInputElement>) => {
+    const file = event.currentTarget.files?.[0];
+    event.currentTarget.value = "";
+    if (!file) return;
+
+    if (!file.name.toLowerCase().endsWith(".json")) {
+      setImportError("请选择 JSON 导入文件。");
+      return;
+    }
+    if (file.size > 100 * 1024 * 1024) {
+      setImportError("导入文件超过 100 MB 限制。");
+      return;
+    }
+
+    setImporting(true);
+    setImportError(null);
+    setImportMessage(null);
+    try {
+      const bundleJson = await file.text();
+      const report = await invoke<SyncReport>("import_bundle", { bundleJson });
+      setImportMessage(
+        `导入完成：${report.accountsSeen} 个账号、${report.contactsSeen} 位联系人、${report.conversationsSeen} 个会话、${report.messagesSeen} 条消息。`
+      );
+    } catch (reason) {
+      setImportError(reason instanceof Error ? reason.message : String(reason));
+    } finally {
+      setImporting(false);
+    }
+  };
 
   const copyToken = async () => {
     if (!connection) return;
@@ -112,11 +142,30 @@ export default function App() {
         </section>
       )}
 
+      <section className="import-panel">
+        <div className="section-heading">
+          <div>
+            <p className="eyebrow">LOCAL DATA INGESTION</p>
+            <h2>导入微信会话</h2>
+          </div>
+          <span className="connection-state">本地处理</span>
+        </div>
+        <p className="import-description">
+          选择符合 wxflow JSON Bundle v1 格式的文件。数据会先校验，再写入本机 SQLite；不会上传到云端，也不会修改微信。
+        </p>
+        <label className={importing ? "import-button disabled" : "import-button"}>
+          {importing ? "正在导入…" : "选择 JSON 文件"}
+          <input type="file" accept=".json,application/json" disabled={importing} onChange={handleImport} />
+        </label>
+        {importMessage && <p className="import-success">{importMessage}</p>}
+        {importError && <p className="error-text">{importError}</p>}
+      </section>
+
       <section className="next-step">
         <div className="next-icon">01</div>
         <div>
           <h3>连接微信数据源</h3>
-          <p>数据适配器尚未接入。确认平台能力后，再启用安全、可追溯的本地读取。</p>
+          <p>JSON 导入已可用。Windows 微信实时读取仍待独立 Provider 接入。</p>
         </div>
         <span className="coming-soon">待接入</span>
       </section>
