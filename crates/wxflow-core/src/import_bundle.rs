@@ -147,7 +147,7 @@ impl ImportBundleAdapter {
 
 #[async_trait::async_trait]
 impl SourceAdapter for ImportBundleAdapter {
-    fn source_type(&self) -> &'static str { "import_bundle" }
+    fn source_type(&self) -> &str { &self.bundle.source_type }
 
     fn capabilities(&self) -> SourceCapabilities { Self::declared_capabilities() }
 
