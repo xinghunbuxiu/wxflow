@@ -51,8 +51,10 @@ impl CustomerStore {
             ).bind(message_id.trim()).fetch_one(&mut *tx).await?;
             let excerpt: String = source_text.chars().take(240).collect();
             sqlx::query(
-                "INSERT INTO customer_fact_evidence (fact_id, message_id, evidence_role, excerpt) VALUES (?, ?, 'supports', ?)"
-            ).bind(&id).bind(message_id.trim()).bind(excerpt)
+                "INSERT INTO customer_fact_evidence (fact_id, message_id, evidence_role, excerpt, message_observation_id)
+                 VALUES (?, ?, 'supports', ?,
+                   (SELECT id FROM message_observation WHERE message_id=? ORDER BY observed_at DESC, id DESC LIMIT 1))"
+            ).bind(&id).bind(message_id.trim()).bind(excerpt).bind(message_id.trim())
                 .execute(&mut *tx).await?;
         }
         sqlx::query(
@@ -105,8 +107,10 @@ impl CustomerStore {
         ).bind(message_id.trim()).fetch_one(&mut *tx).await?;
         let excerpt: String = source_text.chars().take(240).collect();
         sqlx::query(
-            "INSERT INTO customer_fact_evidence (fact_id, message_id, evidence_role, excerpt) VALUES (?, ?, ?, ?)"
-        ).bind(fact_id.trim()).bind(message_id.trim()).bind(evidence_role).bind(excerpt)
+            "INSERT INTO customer_fact_evidence (fact_id, message_id, evidence_role, excerpt, message_observation_id)
+             VALUES (?, ?, ?, ?,
+               (SELECT id FROM message_observation WHERE message_id=? ORDER BY observed_at DESC, id DESC LIMIT 1))"
+        ).bind(fact_id.trim()).bind(message_id.trim()).bind(evidence_role).bind(excerpt).bind(message_id.trim())
             .execute(&mut *tx).await?;
 
         if evidence_role == "contradicts" && lifecycle_state != "disputed" {
@@ -252,8 +256,10 @@ impl CustomerStore {
             ).bind(message_id.trim()).fetch_one(&mut *tx).await?;
             let excerpt: String = source_text.chars().take(240).collect();
             sqlx::query(
-                "INSERT INTO customer_event_evidence (event_id, message_id, excerpt) VALUES (?, ?, ?)"
-            ).bind(&id).bind(message_id.trim()).bind(excerpt)
+                "INSERT INTO customer_event_evidence (event_id, message_id, excerpt, message_observation_id)
+                 VALUES (?, ?, ?,
+                   (SELECT id FROM message_observation WHERE message_id=? ORDER BY observed_at DESC, id DESC LIMIT 1))"
+            ).bind(&id).bind(message_id.trim()).bind(excerpt).bind(message_id.trim())
                 .execute(&mut *tx).await?;
         }
         tx.commit().await?;
