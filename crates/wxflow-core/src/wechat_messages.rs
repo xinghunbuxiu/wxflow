@@ -137,24 +137,49 @@ fn read_content(
     }
 }
 
-fn sender_map(connection: &Connection) -> HashMap<i64, String> {
+fn sender_map(connection: &Connection, schemas: &[TableSchema]) -> HashMap<i64, String> {
     let mut map = HashMap::new();
-    let Ok(mut statement) = connection.prepare(
-        "SELECT rowid, user_name FROM Name2Id WHERE user_name IS NOT NULL"
-    ) else {
-        return map;
-    };
-    let Ok(rows) = statement.query_map([], |row| {
-        Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?))
-    }) else {
-        return map;
-    };
-    for (id, username) in rows.flatten() {
-        map.insert(id, username);
+    // WeChat builds have used multiple dictionary table/column spellings.
+    // Keep rowid as the numeric sender key, but discover the text column.
+    for schema in schemas.iter().filter(|schema| {
+        matches!(
+            schema.name.to_ascii_lowercase().as_str(),
+            "name2id" | "sendername2id" | "chatname2id"
+        )
+    }) {
+        let Some(username_column) = schema.columns.iter().find(|column| {
+            matches!(
+                column.name.to_ascii_lowercase().as_str(),
+                "user_name" | "username" | "user_name_string" | "name"
+            )
+        }) else {
+            continue;
+        };
+        let sql = format!(
+            "SELECT rowid, {} FROM {} WHERE {} IS NOT NULL LIMIT 200000",
+            quote_identifier(&username_column.name),
+            quote_identifier(&schema.name),
+            quote_identifier(&username_column.name),
+        );
+        let Ok(mut statement) = connection.prepare(&sql) else { continue };
+        let Ok(rows) = statement.query_map([], |row| {
+            let id = row.get::<_, i64>(0)?;
+            let username = match row.get_ref(1)? {
+                ValueRef::Text(value) => String::from_utf8_lossy(value).into_owned(),
+                ValueRef::Blob(value) if value.len() <= 1024 =>
+                    String::from_utf8(value.to_vec()).unwrap_or_default(),
+                _ => String::new(),
+            };
+            Ok((id, username))
+        }) else { continue };
+        for (id, username) in rows.flatten() {
+            if !username.is_empty() {
+                map.insert(id, username);
+            }
+        }
     }
     map
 }
-
 fn is_message_table(schema: &TableSchema) -> bool {
     let name = schema.name.to_ascii_lowercase();
     if !name.starts_with("msg_") {
@@ -183,7 +208,7 @@ pub fn read_message_rows(
         return Err("每张消息表的读取上限必须在 1 到 100000 之间".to_owned());
     }
 
-    let senders = sender_map(connection);
+    let senders = sender_map(connection, schemas);
     let mut messages = Vec::new();
     let mut remaining_content_budget = MAX_TOTAL_CONTENT_BYTES;
     let bounded_per_table_limit = per_table_limit.min(MAX_MESSAGES_PER_READ);
