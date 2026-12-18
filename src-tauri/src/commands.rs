@@ -344,19 +344,32 @@ pub struct AccountSummary {
     pub sync_state: String,
     pub last_sync_at: Option<String>,
     pub last_sync_error: Option<String>,
+    pub archived_at: Option<String>,
 }
 
 #[tauri::command]
 pub async fn list_accounts(state: State<'_, RuntimeState>) -> Result<Vec<AccountSummary>, String> {
-    sqlx::query_as::<_, (String, String, String, String, Option<String>, String, String, Option<String>, Option<String>)>(
-        "SELECT id, source_type, source_instance_id, source_account_id, display_name, status, sync_state, last_sync_at, last_sync_error FROM source_account ORDER BY created_at DESC"
+    sqlx::query_as::<_, (String, String, String, String, Option<String>, String, String, Option<String>, Option<String>, Option<String>)>(
+        "SELECT id, source_type, source_instance_id, source_account_id, display_name, status, sync_state, last_sync_at, last_sync_error, archived_at FROM source_account ORDER BY created_at DESC"
     )
     .fetch_all(&state.database_pool)
     .await
-    .map(|rows| rows.into_iter().map(|(id, source_type, source_instance_id, source_account_id, display_name, status, sync_state, last_sync_at, last_sync_error)| AccountSummary {
-        id, source_type, source_instance_id, source_account_id, display_name, status, sync_state, last_sync_at, last_sync_error
+    .map(|rows| rows.into_iter().map(|(id, source_type, source_instance_id, source_account_id, display_name, status, sync_state, last_sync_at, last_sync_error, archived_at)| AccountSummary {
+        id, source_type, source_instance_id, source_account_id, display_name, status, sync_state, last_sync_at, last_sync_error, archived_at
     }).collect())
     .map_err(|error| format!("读取账号列表失败：{error}"))
+}
+
+#[tauri::command]
+pub async fn archive_source_account(account_id: String, state: State<'_, RuntimeState>) -> Result<(), String> {
+    wxflow_core::sync::SyncStore::new(state.database_pool.clone()).archive_account(&account_id)
+        .await.map_err(|error| format!("归档账号失败：{error}"))
+}
+
+#[tauri::command]
+pub async fn restore_source_account(account_id: String, state: State<'_, RuntimeState>) -> Result<(), String> {
+    wxflow_core::sync::SyncStore::new(state.database_pool.clone()).restore_account(&account_id)
+        .await.map_err(|error| format!("恢复账号失败：{error}"))
 }
 
 #[tauri::command]
