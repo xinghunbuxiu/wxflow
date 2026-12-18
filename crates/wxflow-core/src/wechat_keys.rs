@@ -16,7 +16,7 @@ use zeroize::Zeroize;
 
 pub struct DatabaseKeyCandidate {
     key: DatabaseKey,
-    salt: [u8; 16],
+    salt: Option<[u8; 16]>,
 }
 
 impl fmt::Debug for DatabaseKeyCandidate {
@@ -26,8 +26,12 @@ impl fmt::Debug for DatabaseKeyCandidate {
 }
 
 impl DatabaseKeyCandidate {
-    /// Parse the observed WeChat raw-key token: 64 hex chars of key followed
-    /// by 32 hex chars of database salt, optionally wrapped as x'...'.
+    /// Parse either a 32-byte raw WeChat database passphrase (64 hex chars),
+    /// or an observed in-memory token containing that key plus a 16-byte
+    /// database salt (96 hex chars, optionally wrapped as x'...').
+    ///
+    /// The 64-char form is the normal key db output: SQLCipher derives the
+    /// page-encryption and HMAC keys from it using the salt in each DB header.
     pub fn parse(token: &str) -> Result<Self, String> {
         let token = token.trim();
         let token = if (token.starts_with("x'") || token.starts_with("X'"))
@@ -37,39 +41,49 @@ impl DatabaseKeyCandidate {
         } else {
             token
         };
-        if token.len() != 96 || !token.is_ascii() {
-            return Err("密钥候选格式无效：预期 96 位十六进制数据".to_owned());
+        if !token.is_ascii() || !matches!(token.len(), 64 | 96) {
+            return Err("密钥候选格式无效：预期 64 位原始密钥或 96 位密钥加数据库盐值".to_owned());
         }
 
-        let mut decoded = [0u8; 48];
-        for (index, byte) in decoded.iter_mut().enumerate() {
-            let offset = index * 2;
-            let pair = &token[offset..offset + 2];
-            *byte = u8::from_str_radix(pair, 16)
-                .map_err(|_| "密钥候选包含非十六进制字符".to_owned())?;
+        let mut decoded = Vec::with_capacity(token.len() / 2);
+        for index in (0..token.len()).step_by(2) {
+            match u8::from_str_radix(&token[index..index + 2], 16) {
+                Ok(byte) => decoded.push(byte),
+                Err(_) => {
+                    decoded.zeroize();
+                    return Err("密钥候选包含非十六进制字符".to_owned());
+                }
+            }
         }
 
         let mut key = [0u8; 32];
         key.copy_from_slice(&decoded[..32]);
-        let mut salt = [0u8; 16];
-        salt.copy_from_slice(&decoded[32..]);
-        decoded.fill(0);
+        let salt = if decoded.len() == 48 {
+            let mut value = [0u8; 16];
+            value.copy_from_slice(&decoded[32..]);
+            Some(value)
+        } else {
+            None
+        };
+        decoded.zeroize();
         let database_key = DatabaseKey::from_bytes(key);
         key.zeroize();
 
-        Ok(Self {
-            key: database_key,
-            salt,
-        })
+        Ok(Self { key: database_key, salt })
     }
 
     pub fn matches_database(&self, database_path: &Path) -> Result<bool, String> {
+        let Some(expected_salt) = self.salt else {
+            // A raw passphrase is valid input for each DB; SQLCipher still
+            // authenticates each database independently when opening it.
+            return Ok(true);
+        };
         let mut file = File::open(database_path)
             .map_err(|error| format!("读取数据库头失败: {error}"))?;
         let mut database_salt = [0u8; 16];
         file.read_exact(&mut database_salt)
             .map_err(|error| format!("数据库头不完整: {error}"))?;
-        Ok(database_salt == self.salt)
+        Ok(database_salt == expected_salt)
     }
 
     pub fn into_database_key(self) -> DatabaseKey {
@@ -91,6 +105,16 @@ mod tests {
         assert!(candidate.matches_database(&path).unwrap());
         let key = candidate.into_database_key();
         assert_eq!(format!("{key:?}"), "DatabaseKey([REDACTED])");
+        fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn parses_raw_64_hex_passphrase_without_salt_binding() {
+        let candidate = DatabaseKeyCandidate::parse(&"11".repeat(32)).unwrap();
+        let path = std::env::temp_dir().join(format!("wxflow-raw-key-{}.db", uuid::Uuid::new_v4()));
+        fs::write(&path, [vec![0xA5u8; 16], vec![0u8; 64]].concat()).unwrap();
+        assert!(candidate.matches_database(&path).unwrap());
+        let _key = candidate.into_database_key();
         fs::remove_file(path).unwrap();
     }
 
