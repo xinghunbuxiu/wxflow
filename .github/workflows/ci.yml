@@ -21,6 +21,8 @@ jobs:
             os: windows-latest
           - platform: macos-intel
             os: macos-15-intel
+          - platform: macos-arm64
+            os: macos-14
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -46,6 +48,9 @@ jobs:
           rustc -vV
           if [[ "${{ matrix.platform }}" == "macos-intel" ]]; then
             test "$(rustc -vV | sed -n 's/^host: //p')" = "x86_64-apple-darwin"
+          fi
+          if [[ "${{ matrix.platform }}" == "macos-arm64" ]]; then
+            test "$(rustc -vV | sed -n 's/^host: //p')" = "aarch64-apple-darwin"
           fi
           if [[ "${{ matrix.platform }}" == "windows-x64" ]]; then
             test "$(rustc -vV | sed -n 's/^host: //p')" = "x86_64-pc-windows-msvc"

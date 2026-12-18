@@ -46,7 +46,7 @@ type McpConnectionInfo = {
   token: string;
 };
 
-type ProviderPlatform = "windows-x64" | "macos-intel" | "any";
+type ProviderPlatform = "windows-x64" | "macos-intel" | "macos-arm64" | "any";
 type ProviderInstance = {
   id: string;
   sourceType: string;
@@ -73,7 +73,7 @@ export default function App() {
   const [providers, setProviders] = useState<ProviderInstance[]>([]);
   const [providerType, setProviderType] = useState("wxauto");
   const [providerName, setProviderName] = useState("");
-  const [providerPlatform, setProviderPlatform] = useState<ProviderPlatform>("windows-x64");
+  const [providerPlatform, setProviderPlatform] = useState<ProviderPlatform>("any");
   const [providerBusy, setProviderBusy] = useState(false);
   const [providerError, setProviderError] = useState<string | null>(null);
   const [providerMessage, setProviderMessage] = useState<string | null>(null);
@@ -84,12 +84,14 @@ export default function App() {
       invoke<McpConnectionInfo>("get_mcp_connection_info"),
       invoke<AccountSummary[]>("list_accounts"),
       invoke<ProviderInstance[]>("list_provider_instances"),
+      invoke<ProviderPlatform>("get_host_platform"),
     ])
-      .then(([nextStatus, nextConnection, nextAccounts, nextProviders]) => {
+      .then(([nextStatus, nextConnection, nextAccounts, nextProviders, hostPlatform]) => {
         setStatus(nextStatus);
         setConnection(nextConnection);
         setAccounts(nextAccounts);
         setProviders(nextProviders);
+        setProviderPlatform(hostPlatform);
       })
       .catch((reason: unknown) => {
         setError(reason instanceof Error ? reason.message : String(reason));
@@ -313,6 +315,7 @@ export default function App() {
             <select value={providerPlatform} onChange={(event) => setProviderPlatform(event.target.value as ProviderPlatform)}>
               <option value="windows-x64">Windows x64</option>
               <option value="macos-intel">macOS Intel</option>
+              <option value="macos-arm64">macOS Apple Silicon</option>
               <option value="any">跨平台 / 文件导入</option>
             </select>
           </label>

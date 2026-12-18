@@ -19,7 +19,7 @@ MCP is the local AI-facing interface. Tool names and schemas should remain stabl
 - `get_service_status()`
 - `list_accounts(limit?)`
 
-The current local read surface also exposes `list_contacts(account_id?, limit?)`, `list_conversations(account_id?, limit?)`, `list_messages(conversation_id, limit?)`, and `search_messages(query, account_id?, limit?)`. Omitting account_id from list/search operations intentionally queries across all local accounts; every contact, conversation, message, and search result includes its local accountId so the caller can preserve account boundaries. `list_accounts` returns sourceType, sourceAccountId, syncState, lastSyncAt, and lastSyncError alongside the stable local account id. Message listing is newest-first; search is a bounded substring match. All tools are read-only and query only records already persisted in local SQLite.
+The current local read surface also exposes `list_contacts(account_id?, limit?)`, `list_conversations(account_id?, limit?)`, `list_messages(conversation_id, limit?)`, `search_messages(query, account_id?, limit?)`, and `get_contact_profile(contact_id)`. `record_customer_fact(contact_id, fact_key, fact_value, evidence_kind, evidence_message_ids, confidence)` writes only wxflow-derived data, validates that evidence messages belong to the same local account, and creates facts as unreviewed. Omitting account_id from list/search operations intentionally queries across all local accounts; every contact, conversation, message, and search result includes its local accountId so the caller can preserve account boundaries. `list_accounts` returns sourceType, sourceAccountId, syncState, lastSyncAt, and lastSyncError alongside the stable local account id. Message listing is newest-first; search is a bounded substring match. All tools are read-only and query only records already persisted in local SQLite.
 
 ## Planned initial tools
 
@@ -40,9 +40,7 @@ The current local read surface also exposes `list_contacts(account_id?, limit?)`
 Analysis separates explicit statements, events and commitments, unresolved questions, possible interpretations, confidence, and evidence references.
 
 ### Customer memory
-- `get_contact_profile(contact_id)`
 - `list_customer_facts(contact_id, lifecycle_state?, evidence_kind?)`
-- `record_customer_fact(contact_id, fact_key, fact_value, evidence_kind, evidence_message_ids, confidence)`
 - `review_customer_fact(fact_id, decision, corrected_value?)`
 
 The AI client may propose facts. The tool validates referenced message IDs and records provenance. An inference must not be silently upgraded to an explicit statement.

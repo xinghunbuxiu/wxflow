@@ -64,9 +64,13 @@ pub fn supports_current_platform(supported: &[SourcePlatform]) -> bool {
     #[cfg(all(target_os = "macos", target_arch = "x86_64"))]
     { supported.contains(&SourcePlatform::MacosIntel) }
 
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    { supported.contains(&SourcePlatform::MacosArm64) }
+
     #[cfg(not(any(
         all(target_os = "windows", target_arch = "x86_64"),
-        all(target_os = "macos", target_arch = "x86_64")
+        all(target_os = "macos", target_arch = "x86_64"),
+        all(target_os = "macos", target_arch = "aarch64")
     )))]
     { false }
 }
@@ -76,9 +80,12 @@ fn current_platform_name() -> &'static str {
     { "windows_x64" }
     #[cfg(all(target_os = "macos", target_arch = "x86_64"))]
     { "macos_intel" }
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    { "macos_arm64" }
     #[cfg(not(any(
         all(target_os = "windows", target_arch = "x86_64"),
-        all(target_os = "macos", target_arch = "x86_64")
+        all(target_os = "macos", target_arch = "x86_64"),
+        all(target_os = "macos", target_arch = "aarch64")
     )))]
     { "unsupported_build_target" }
 }

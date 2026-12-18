@@ -66,6 +66,7 @@ pub struct SourcePage<T> {
 pub enum SourcePlatform {
     WindowsX64,
     MacosIntel,
+    MacosArm64,
     Any,
 }
 

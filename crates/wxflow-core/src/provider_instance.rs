@@ -25,6 +25,7 @@ const ALLOWED_TRANSITIONS: &[(&str, &str)] = &[
 pub enum ProviderPlatform {
     WindowsX64,
     MacosIntel,
+    MacosArm64,
     Any,
 }
 
@@ -33,6 +34,7 @@ impl ProviderPlatform {
         match self {
             Self::WindowsX64 => "windows-x64",
             Self::MacosIntel => "macos-intel",
+            Self::MacosArm64 => "macos-arm64",
             Self::Any => "any",
         }
     }
@@ -201,6 +203,7 @@ fn map_row(row: InstanceRow) -> Result<ProviderInstance, ProviderInstanceError> 
     let platform = match platform.as_str() {
         "windows-x64" => ProviderPlatform::WindowsX64,
         "macos-intel" => ProviderPlatform::MacosIntel,
+        "macos-arm64" => ProviderPlatform::MacosArm64,
         "any" => ProviderPlatform::Any,
         other => return Err(ProviderInstanceError::InvalidInput(format!("unknown provider platform '{other}'"))),
     };

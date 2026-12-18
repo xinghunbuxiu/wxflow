@@ -120,3 +120,19 @@ pub async fn set_provider_instance_enabled(
         .await
         .map_err(|error| format!("更新数据源实例失败：{error}"))
 }
+
+#[tauri::command]
+pub fn get_host_platform() -> &'static str {
+    #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
+    { "windows-x64" }
+    #[cfg(all(target_os = "macos", target_arch = "x86_64"))]
+    { "macos-intel" }
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    { "macos-arm64" }
+    #[cfg(not(any(
+        all(target_os = "windows", target_arch = "x86_64"),
+        all(target_os = "macos", target_arch = "x86_64"),
+        all(target_os = "macos", target_arch = "aarch64")
+    )))]
+    { "any" }
+}
