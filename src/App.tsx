@@ -1,4 +1,4 @@
-import { useEffect, useState, type ChangeEvent } from "react";
+import { useEffect, useState, type ChangeEvent, type FormEvent } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import "./styles.css";
 
@@ -131,7 +131,7 @@ export default function App() {
     }
   };
 
-  const createProvider = async (event: React.FormEvent<HTMLFormElement>) => {
+  const createProvider = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     setProviderBusy(true);
     setProviderError(null);
