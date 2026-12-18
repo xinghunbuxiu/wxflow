@@ -956,21 +956,15 @@ pub async fn list_pending_engagement_plans(
     state: State<'_, RuntimeState>,
 ) -> Result<Vec<serde_json::Value>, String> {
     let limit=limit.unwrap_or(50).clamp(1,100);
-    let rows=sqlx::query_as::<_,(String,String,String,String,i64,i64,i64,Option<String>,Option<String>,String)>(
-        "SELECT p.id,p.title,p.objective,p.rationale,p.action_count,p.max_per_day,p.max_per_hour,p.quiet_hours_start,p.quiet_hours_end,p.created_at
+    let rows=sqlx::query_as::<_,(String,String,String,String,String,i64,i64,i64,Option<String>,Option<String>,String)>(
+        "SELECT p.id,p.title,p.objective,p.rationale,p.status,p.action_count,p.max_per_day,p.max_per_hour,p.quiet_hours_start,p.quiet_hours_end,p.created_at
          FROM engagement_plan p WHERE p.status IN ('pending_approval','approved','paused') ORDER BY p.created_at DESC,p.id DESC LIMIT ?")
         .bind(limit).fetch_all(&state.database_pool).await
-        .map_err(|error|format!("读取待确认互动策略失败：{error}"))?;
-    let mut result=Vec::new();
-    for (id,title,objective,rationale,count,per_day,per_hour,quiet_start,quiet_end,created_at) in rows {
-        let status:String=sqlx::query_scalar("SELECT status FROM engagement_plan WHERE id=?")
-            .bind(&id).fetch_one(&state.database_pool).await.map_err(|error|format!("读取策略状态失败：{error}"))?;
-        result.push(serde_json::json!({
-            "planId":id,"title":title,"objective":objective,"rationale":rationale,"status":status,"recipientCount":count,
-            "maxPerDay":per_day,"maxPerHour":per_hour,"quietHoursStart":quiet_start,"quietHoursEnd":quiet_end,"createdAt":created_at
-        }));
-    }
-    Ok(result)
+        .map_err(|error|format!("读取互动策略失败：{error}"))?;
+    Ok(rows.into_iter().map(|(id,title,objective,rationale,status,count,per_day,per_hour,quiet_start,quiet_end,created_at)|serde_json::json!({
+        "planId":id,"title":title,"objective":objective,"rationale":rationale,"status":status,"recipientCount":count,
+        "maxPerDay":per_day,"maxPerHour":per_hour,"quietHoursStart":quiet_start,"quietHoursEnd":quiet_end,"createdAt":created_at
+    })).collect())
 }
 
 #[tauri::command]
