@@ -888,6 +888,11 @@ pub async fn list_accounts(state: State<'_, RuntimeState>) -> Result<Vec<Account
 }
 
 #[tauri::command]
+pub fn get_wechat_automation_readiness() -> serde_json::Value {
+    crate::automation_readiness::inspect()
+}
+
+#[tauri::command]
 pub async fn get_engagement_delivery_readiness(
     state: State<'_, RuntimeState>,
 ) -> Result<serde_json::Value, String> {
