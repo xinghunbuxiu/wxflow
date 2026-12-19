@@ -145,7 +145,7 @@ type WeChatDoctorReport = {
   wechatProcessCount: number;
   wechatProcesses: Array<{ pid: number; processName: string; bundleVersion: string | null; architectures: string[] }>;
   accountCount: number;
-  accounts: Array<{ accountId: string; databaseCount: number; plainSqliteCount: number; encryptedOrUnknownCount: number; unreadableCount: number; categories: string[] }>;
+  accounts: Array<{ accountLabel: string; databaseCount: number; plainSqliteCount: number; encryptedOrUnknownCount: number; unreadableCount: number; categories: string[] }>;
   keyBackendImplemented: boolean;
   keyBackendStrategy: string;
   warnings: string[];
@@ -1213,7 +1213,7 @@ export default function App() {
             <small>密钥获取：{doctorReport.keyBackendImplemented ? "已实现" : "尚未实现"} · {doctorReport.keyBackendStrategy}</small>
             {doctorReport.accounts.map((account) => (
               <small key={account.accountId}>
-                {account.accountId}：数据库 {account.databaseCount} 个（明文 {account.plainSqliteCount}、加密/未知 {account.encryptedOrUnknownCount}、不可读 {account.unreadableCount}）；类别 {account.categories.join("、") || "无"}
+                {account.accountLabel}：数据库 {account.databaseCount} 个（明文 {account.plainSqliteCount}、加密/未知 {account.encryptedOrUnknownCount}、不可读 {account.unreadableCount}）；类别 {account.categories.join("、") || "无"}
               </small>
             ))}
             {doctorReport.wechatProcesses.map((process) => (
