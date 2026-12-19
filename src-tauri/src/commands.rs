@@ -483,7 +483,7 @@ pub async fn persist_wechat_message_resources(
     }
 
     let attachment_candidates = attachments.len();
-    let store = wxflow_core::sync::SyncStore::new(state.database_pool.clone());
+    let store = state.sync_store.clone();
     let attachments_saved = store.append_native_message_resource_attachments(
         &local_account_id, &attachments,
     ).await.map_err(|error| format!("持久化消息资源关联失败: {error}"))? as usize;
@@ -552,6 +552,7 @@ pub async fn import_native_wechat_messages(
     }
     let report = wxflow_core::wechat_import::import_native_messages(
         state.database_pool.clone(),
+        state.sync_store.clone(),
         &source_account_id,
         display_name.as_deref(),
         messages,
@@ -1220,13 +1221,13 @@ pub async fn control_engagement_plan(
 
 #[tauri::command]
 pub async fn archive_source_account(account_id: String, state: State<'_, RuntimeState>) -> Result<(), String> {
-    wxflow_core::sync::SyncStore::new(state.database_pool.clone()).archive_account(&account_id)
+    state.sync_store.archive_account(&account_id)
         .await.map_err(|error| format!("归档账号失败：{error}"))
 }
 
 #[tauri::command]
 pub async fn restore_source_account(account_id: String, state: State<'_, RuntimeState>) -> Result<(), String> {
-    wxflow_core::sync::SyncStore::new(state.database_pool.clone()).restore_account(&account_id)
+    state.sync_store.restore_account(&account_id)
         .await.map_err(|error| format!("恢复账号失败：{error}"))
 }
 
