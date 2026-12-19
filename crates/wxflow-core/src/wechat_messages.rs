@@ -481,7 +481,7 @@ mod tests {
         assert_eq!(metadata.description.as_deref(), Some("说明 & 备注"));
         assert_eq!(metadata.app_type.as_deref(), Some("6"));
         assert_eq!(metadata.file_extension.as_deref(), Some("pdf"));
-        assert_eq!(extract_xml_metadata(Some(&"x".repeat(1024 * 1024 + 1)), MessagePayloadKind::Xml), None);
+        assert!(extract_xml_metadata(Some(&"x".repeat(1024 * 1024 + 1)), MessagePayloadKind::Xml).is_none());
     }
 
     #[test]
