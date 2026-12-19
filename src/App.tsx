@@ -368,8 +368,265 @@ function ViewIcon({ name }: { name: ViewId }) {
   );
 }
 
+const ONBOARDING_STORAGE_KEY = "wxflow.onboarding.v1";
+const ONBOARDING_STEP_LABELS = ["欢迎", "数据源", "MCP 连接", "完成"];
+
+function readOnboardingDone(): boolean {
+  try {
+    return window.localStorage.getItem(ONBOARDING_STORAGE_KEY) === "done";
+  } catch {
+    return false;
+  }
+}
+
+type OnboardingWizardProps = {
+  step: number;
+  onStep: (step: number) => void;
+  onFinish: () => void;
+  status: ServiceStatus | null;
+  connection: McpConnectionInfo | null;
+  nativeAccounts: WeChatAccountDiscovery[];
+  discovering: boolean;
+  discoveryError: string | null;
+  onScan: () => void;
+};
+
+function OnboardingWizard({ step, onStep, onFinish, status, connection, nativeAccounts, discovering, discoveryError, onScan }: OnboardingWizardProps) {
+  const [tokenVisible, setTokenVisible] = useState(false);
+  const [copied, setCopied] = useState<string | null>(null);
+
+  const copy = async (text: string, label: string) => {
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopied(label);
+      window.setTimeout(() => setCopied((current) => (current === label ? null : current)), 2200);
+    } catch {
+      setCopied("复制失败，请手动选择文本复制");
+    }
+  };
+
+  const mcpConfig = connection
+    ? JSON.stringify(
+        {
+          mcpServers: {
+            wxflow: {
+              type: "http",
+              url: connection.endpoint,
+              headers: { Authorization: `Bearer ${connection.token}` },
+            },
+          },
+        },
+        null,
+        2,
+      )
+    : "";
+
+  const databaseCount = nativeAccounts.reduce((total, account) => total + account.databases.length, 0);
+
+  return (
+    <div className="onboarding">
+      <div className="onboarding-glow" aria-hidden="true" />
+      <header className="onboarding-header">
+        <div className="brand">
+          <div className="brand-mark">w</div>
+          <div>
+            <div className="brand-name">wxflow</div>
+            <div className="brand-caption">LOCAL WECHAT WORKSPACE</div>
+          </div>
+        </div>
+        <span className="local-pill">
+          <i className="pill-dot" aria-hidden="true" />
+          本地模式 · 数据仅存本机
+        </span>
+      </header>
+
+      <main className="onboarding-card">
+        <ol className="onboarding-progress" aria-label="配置进度">
+          {ONBOARDING_STEP_LABELS.map((label, index) => (
+            <li
+              key={label}
+              className={index === step ? "onboarding-step current" : index < step ? "onboarding-step complete" : "onboarding-step"}
+              aria-current={index === step ? "step" : undefined}
+            >
+              <span className="step-dot">{index < step ? "✓" : index + 1}</span>
+              <em>{label}</em>
+            </li>
+          ))}
+        </ol>
+
+        {step === 0 && (
+          <section className="onboarding-body">
+            <p className="eyebrow">FIRST-RUN SETUP</p>
+            <h1>
+              三步完成本地配置，<span className="accent-text">开始整理会话。</span>
+            </h1>
+            <p className="onboarding-lead">
+              wxflow 会在本机启动服务并发现微信数据目录。所有会话、客户记忆与任务数据都只保存在这台设备上。
+            </p>
+            <div className="onboarding-checks">
+              <div className="onboarding-check">
+                <span className="check-icon">01</span>
+                <div>
+                  <strong>发现本机微信数据</strong>
+                  <small>只读扫描标准目录，不修改微信原始数据库。</small>
+                </div>
+              </div>
+              <div className="onboarding-check">
+                <span className="check-icon">02</span>
+                <div>
+                  <strong>连接本地 MCP</strong>
+                  <small>获得仅本机可访问的 Endpoint 与访问 Token，接入本地 AI 客户端。</small>
+                </div>
+              </div>
+              <div className="onboarding-check">
+                <span className="check-icon">03</span>
+                <div>
+                  <strong>进入工作台看板</strong>
+                  <small>审核互动策略、查看会话时间线并管理客户数据。</small>
+                </div>
+              </div>
+            </div>
+            <div className="hero-chips onboarding-chips">
+              <span className="hero-chip"><i className="chip-dot" aria-hidden="true" />数据仅存本机</span>
+              <span className="hero-chip"><i className="chip-dot" aria-hidden="true" />MCP 仅监听 127.0.0.1</span>
+              <span className="hero-chip"><i className="chip-dot" aria-hidden="true" />无需注册</span>
+              <span className="hero-chip"><i className="chip-dot" aria-hidden="true" />不会自动发送消息</span>
+            </div>
+            <div className="onboarding-actions">
+              <button type="button" className="onboarding-primary" onClick={() => onStep(1)}>开始配置</button>
+              <button type="button" className="onboarding-ghost" onClick={onFinish}>跳过，直接进入工作台</button>
+            </div>
+          </section>
+        )}
+
+        {step === 1 && (
+          <section className="onboarding-body">
+            <p className="eyebrow">STEP 1 · DATA SOURCE</p>
+            <h1>
+              发现本机微信数据<span className="accent-text">。</span>
+            </h1>
+            <p className="onboarding-lead">
+              wxflow 只读扫描微信的标准数据目录，识别账号与数据库结构。此步骤可以稍后在工作台的「数据引擎」中继续。
+            </p>
+            <div className="onboarding-scan-state">
+              {discovering ? (
+                <div className="scan-line"><span className="scan-spinner" aria-hidden="true" />正在扫描本机微信数据目录…</div>
+              ) : discoveryError ? (
+                <p className="error-text">扫描失败：{discoveryError}</p>
+              ) : nativeAccounts.length === 0 ? (
+                <p className="muted">未发现标准位置下的微信数据目录。可确认微信已安装并登录后重试，或先跳过，稍后在「数据引擎」中配置。</p>
+              ) : (
+                <div className="onboarding-source-list">
+                  {nativeAccounts.map((account) => (
+                    <article key={account.accountPath} className="onboarding-source">
+                      <div>
+                        <strong>{account.accountId}</strong>
+                        <small>{account.dbStoragePath}</small>
+                      </div>
+                      <span className="source-ready">{account.databases.length} 个数据库 · 已发现</span>
+                    </article>
+                  ))}
+                </div>
+              )}
+            </div>
+            <div className="onboarding-actions">
+              <button type="button" className="onboarding-primary" onClick={() => onStep(2)}>
+                {nativeAccounts.length > 0 ? "下一步：连接 MCP" : "先继续，稍后配置"}
+              </button>
+              <button type="button" className="onboarding-ghost" disabled={discovering} onClick={onScan}>
+                {discovering ? "扫描中…" : "重新扫描"}
+              </button>
+              <button type="button" className="onboarding-link" onClick={() => onStep(0)}>上一步</button>
+            </div>
+          </section>
+        )}
+
+        {step === 2 && (
+          <section className="onboarding-body">
+            <p className="eyebrow">STEP 2 · MCP CONNECTION</p>
+            <h1>
+              把本地 MCP <span className="accent-text">接到你的 AI 客户端。</span>
+            </h1>
+            <p className="onboarding-lead">
+              wxflow 的 MCP 服务只监听 127.0.0.1，并用每次安装独立的 Token 鉴权。复制下面的配置到支持 Streamable HTTP 的 MCP 客户端即可。
+            </p>
+            {connection ? (
+              <>
+                <div className="onboarding-mcp">
+                  <div className="connection-field">
+                    <span>Endpoint</span>
+                    <code>{connection.endpoint}</code>
+                  </div>
+                  <div className="connection-field">
+                    <span>访问 Token</span>
+                    <code>{tokenVisible ? connection.token : "••••••••••••••••"}</code>
+                    <div className="token-actions">
+                      <button type="button" onClick={() => setTokenVisible((visible) => !visible)} aria-label={tokenVisible ? "隐藏 Token" : "显示 Token"}>
+                        {tokenVisible ? "隐藏 Token" : "显示 Token"}
+                      </button>
+                      <button type="button" onClick={() => void copy(connection.token, "token")}>复制 Token</button>
+                    </div>
+                  </div>
+                </div>
+                <div className="onboarding-config">
+                  <div className="onboarding-config-head">
+                    <strong>MCP 客户端配置示例</strong>
+                    <button type="button" onClick={() => void copy(mcpConfig, "config")}>{copied === "config" ? "已复制 ✓" : "复制配置"}</button>
+                  </div>
+                  <pre>{mcpConfig}</pre>
+                </div>
+                {copied === "token" && <p className="onboarding-copied">Token 已复制到剪贴板。</p>}
+                {copied === "config" && <p className="onboarding-copied">MCP 配置已复制到剪贴板。</p>}
+                {copied === "复制失败，请手动选择文本复制" && <p className="error-text">{copied}</p>}
+              </>
+            ) : (
+              <p className="muted">正在读取本地 MCP 连接信息…</p>
+            )}
+            <div className="onboarding-actions">
+              <button type="button" className="onboarding-primary" onClick={() => onStep(3)}>下一步：完成配置</button>
+              <button type="button" className="onboarding-link" onClick={() => onStep(1)}>上一步</button>
+            </div>
+          </section>
+        )}
+
+        {step === 3 && (
+          <section className="onboarding-body">
+            <p className="eyebrow">STEP 3 · READY</p>
+            <h1>
+              配置完成，<span className="accent-text">进入工作台看板。</span>
+            </h1>
+            <p className="onboarding-lead">
+              你可以随时在侧边栏重新运行引导，或在工作台中继续导入会话、审核互动策略和检查本机数据源。
+            </p>
+            <div className="onboarding-summary">
+              <div className="summary-item">
+                <span>本地服务</span>
+                <strong>{status ? (status.state === "running" ? "运行中" : status.state) : "正在读取"}</strong>
+              </div>
+              <div className="summary-item">
+                <span>MCP 服务</span>
+                <strong>{connection ? connection.endpoint.replace(/^https?:\/\//, "") : "尚未就绪"}</strong>
+              </div>
+              <div className="summary-item">
+                <span>微信数据源</span>
+                <strong>{databaseCount > 0 ? `${nativeAccounts.length} 个账号 · ${databaseCount} 个数据库` : "未发现（可稍后配置）"}</strong>
+              </div>
+            </div>
+            <div className="onboarding-actions">
+              <button type="button" className="onboarding-primary" onClick={onFinish}>进入工作台看板</button>
+              <button type="button" className="onboarding-link" onClick={() => onStep(2)}>上一步</button>
+            </div>
+          </section>
+        )}
+      </main>
+      <p className="onboarding-foot">数据默认保存在此设备 · 无需注册 · 不会自动发送消息</p>
+    </div>
+  );
+}
+
 export default function App() {
   const [activeView, setActiveView] = useState<ViewId>("overview");
+  const [onboardingStep, setOnboardingStep] = useState<number | null>(() => (readOnboardingDone() ? null : 0));
   const [status, setStatus] = useState<ServiceStatus | null>(null);
   const [connection, setConnection] = useState<McpConnectionInfo | null>(null);
   const [tokenVisible, setTokenVisible] = useState(false);
@@ -648,6 +905,14 @@ export default function App() {
       setDiscovering(false);
     }
   };
+
+  useEffect(() => {
+    if (onboardingStep === 1 && nativeAccounts.length === 0 && !discoveryError && !discovering) {
+      void scanWechatData();
+    }
+    // 仅在进入引导的数据源步骤时触发一次扫描
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [onboardingStep]);
 
   const decodeWechatImage = async (account: WeChatAccountDiscovery, relativePath: string, uin: string, accountName: string) => {
     const key = account.accountPath + "::" + relativePath + "::" + uin + "::" + accountName;
@@ -945,6 +1210,17 @@ export default function App() {
     }
   };
 
+  const completeOnboarding = () => {
+    try {
+      window.localStorage.setItem(ONBOARDING_STORAGE_KEY, "done");
+    } catch {
+      // 本地存储不可用时仅本次会话生效
+    }
+    setOnboardingStep(null);
+    setActiveView("overview");
+    window.scrollTo({ top: 0, behavior: "smooth" });
+  };
+
   const copyToken = async () => {
     if (!connection) return;
     try {
@@ -953,6 +1229,22 @@ export default function App() {
       setError("复制失败，请手动选择并复制本地 MCP Token。");
     }
   };
+
+  if (onboardingStep !== null) {
+    return (
+      <OnboardingWizard
+        step={onboardingStep}
+        onStep={setOnboardingStep}
+        onFinish={completeOnboarding}
+        status={status}
+        connection={connection}
+        nativeAccounts={nativeAccounts}
+        discovering={discovering}
+        discoveryError={discoveryError}
+        onScan={() => void scanWechatData()}
+      />
+    );
+  }
 
   return (
     <div className="app-shell">
@@ -991,6 +1283,13 @@ export default function App() {
             <i className={status?.state === "running" ? "pill-dot" : "pill-dot pending"} aria-hidden="true" />
             本地模式
           </span>
+          <button type="button" className="sidebar-setup" onClick={() => { setOnboardingStep(0); window.scrollTo({ top: 0 }); }}>
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              <circle cx="12" cy="12" r="3" />
+              <path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3h.1a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5h.1a1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8v.1a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1Z" />
+            </svg>
+            引导配置
+          </button>
           <p>数据仅存本机<br />无需注册 · 不会自动发送消息</p>
         </div>
       </aside>
@@ -1033,6 +1332,14 @@ export default function App() {
               <strong>{engagementReadiness ? engagementReadiness.queue.queued + engagementReadiness.queue.sending : "—"}</strong>
               <small>{engagementReadiness ? `已确认送达 ${engagementReadiness.queue.sent} 条` : "正在读取服务状态"}</small>
             </div>
+          </div>
+          <div className="quick-actions" aria-label="快捷入口">
+            <button type="button" onClick={() => setActiveView("engagement")}>
+              审核待确认策略
+              {pendingEngagementPlans.length > 0 && <em>{pendingEngagementPlans.length}</em>}
+            </button>
+            <button type="button" onClick={() => setActiveView("customers")}>查看客户会话</button>
+            <button type="button" onClick={() => setActiveView("engine")}>扫描本机微信数据</button>
           </div>
           <div className="panel-grid">
             <section id="runtime" className="status-panel">
