@@ -35,6 +35,7 @@ pub struct NativeImportReport {
 /// the message reader. Unresolved table hashes are kept as opaque conversation IDs.
 pub async fn import_native_messages(
     pool: SqlitePool,
+    store: SyncStore,
     source_account_id: &str,
     display_name: Option<&str>,
     messages: Vec<NativeWeChatMessage>,
@@ -46,7 +47,6 @@ pub async fn import_native_messages(
         return Err("单次原生消息导入超过 100000 条安全上限".to_owned());
     }
 
-    let store = SyncStore::new(pool.clone());
     let account = SourceAccount {
         source_account_id: source_account_id.to_owned(),
         display_name: display_name.map(str::to_owned),
