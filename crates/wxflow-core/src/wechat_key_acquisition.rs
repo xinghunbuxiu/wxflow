@@ -45,12 +45,13 @@ pub fn inspect_key_acquisition_readiness() -> Result<KeyAcquisitionReadiness, St
             "macos-arm64" => (
                 "arm64-in-process-breakpoint",
                 true,
-                true,
                 false,
-                "已支持 macOS Apple Silicon 数据库密钥捕获：点击「捕获数据库密钥」并完成管理员授权后，请在微信登录窗口点击「登录」或「进入微信」触发密钥派生；密钥仅保存在本次应用内存中。",
+                true,
+                "已支持 macOS Apple Silicon 自动捕获：请先完全退出微信，并授予 wxflow「辅助功能」权限，然后点击「首次捕获并保存密钥」。wxflow 会在私有缓存中创建临时微信副本、仅为副本添加调试授权并自动点击「进入微信」，捕获并经逐库校验后保存密钥、清理副本并重新打开原版微信。",
                 vec![
+                    "自动流程不会修改、重签或终止原版 /Applications/WeChat.app；调试授权只应用于临时副本。",
                     "捕获使用临时软件断点，超时、取消、微信退出或完成捕获后都会恢复原指令并解除附加。",
-                    "不得关闭 SIP、重签或修改微信应用来绕过系统保护；未能自动捕获时仍可手动填写临时密钥候选。",
+                    "捕获的账号密钥只在逐库校验通过后写入 wxflow 本机应用数据目录的受限文件（仅当前用户可读写），后续启动校验有效时自动加载；自动点击需要 macOS 辅助功能授权，流程不会关闭 SIP。",
                     "Windows x64 与 macOS Intel 密钥捕获后端尚未接入。",
                 ],
             ),

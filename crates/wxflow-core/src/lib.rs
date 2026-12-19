@@ -14,6 +14,7 @@ pub mod wechat_db;
 pub mod wechat_keys;
 pub mod wechat_key_acquisition;
 pub mod wechat_macos_capture;
+pub mod wechat_macos_clone;
 pub mod wechat_doctor;
 pub mod wechat_schema;
 pub mod wechat_messages;

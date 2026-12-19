@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type ChangeEvent } from "react";
 import { isPermissionGranted, requestPermission, sendNotification } from "@tauri-apps/plugin-notification";
 import { convertFileSrc, invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
 import "./styles.css";
 
 type ServiceStatus = {
@@ -296,7 +297,38 @@ type WeChatKeyCaptureResult = {
   verifiedAccountId: string;
   verifiedDatabase: string;
   encryptedDatabaseCount: number;
+  cleanupWarning?: string | null;
+  originalReopened?: boolean;
 };
+
+type SavedWeChatDatabaseKeyResult = {
+  keyCandidate: string;
+  verifiedAccountId: string;
+  verifiedDatabase: string;
+  encryptedDatabaseCount: number;
+};
+
+type KeyCloneProgressEvent = {
+  stage: string;
+  label: string;
+  status: "running" | "done" | "failed";
+  detail: string | null;
+};
+
+type KeyCloneStepState = {
+  status: "pending" | "running" | "done" | "failed";
+  detail: string | null;
+};
+
+const KEY_CLONE_STEPS: Array<{ stage: string; label: string }> = [
+  { stage: "preflight", label: "检查微信、辅助功能授权与残留副本" },
+  { stage: "clone", label: "创建临时微信副本（APFS 克隆）" },
+  { stage: "sign", label: "仅为副本重签调试授权" },
+  { stage: "launch", label: "启动副本并定位登录窗口" },
+  { stage: "capture", label: "安装断点并自动点击「进入微信」" },
+  { stage: "verify", label: "逐库校验捕获的 32 字节口令" },
+  { stage: "cleanup", label: "清理副本进程与临时文件" },
+];
 
 type KeyAcquisitionReadiness = {
   platform: string;
@@ -676,16 +708,32 @@ export default function App() {
   const [keyReadinessError, setKeyReadinessError] = useState<string | null>(null);
   const [checkingKeyReadiness, setCheckingKeyReadiness] = useState(false);
   const [capturingKey, setCapturingKey] = useState(false);
+  const [cloningKey, setCloningKey] = useState(false);
+  const [cloneProgress, setCloneProgress] = useState<Record<string, KeyCloneStepState>>({});
   const [keyCaptureResult, setKeyCaptureResult] = useState<WeChatKeyCaptureResult | null>(null);
   const [keyCaptureError, setKeyCaptureError] = useState<string | null>(null);
   const [doctorReport, setDoctorReport] = useState<WeChatDoctorReport | null>(null);
   const [runningDoctor, setRunningDoctor] = useState(false);
   const [doctorError, setDoctorError] = useState<string | null>(null);
   const [databaseKeyCandidates, setDatabaseKeyCandidates] = useState<Record<string, string>>({});
+  const [savedDatabaseKeyCount, setSavedDatabaseKeyCount] = useState(0);
   const [messageLinkPreviews, setMessageLinkPreviews] = useState<Record<string, WeChatMessageLinkInspection>>({});
   const [messageLinkErrors, setMessageLinkErrors] = useState<Record<string, string>>({});
   const [resourcePersistenceReports, setResourcePersistenceReports] = useState<Record<string, WeChatResourcePersistenceReport>>({});
   const [resourcePersistenceErrors, setResourcePersistenceErrors] = useState<Record<string, string>>({});
+
+  const encryptedDatabaseKeysReady = (() => {
+    let encryptedCount = 0;
+    for (const account of nativeAccounts) {
+      for (const database of account.databases) {
+        if (database.format !== "encrypted_or_unknown") continue;
+        encryptedCount += 1;
+        const key = `${account.accountPath}::${database.relativePath}`;
+        if (!databaseKeyCandidates[key]?.trim()) return false;
+      }
+    }
+    return encryptedCount > 0;
+  })();
 
   const [inspectingDatabase, setInspectingDatabase] = useState<string | null>(null);
   const [schemaReports, setSchemaReports] = useState<Record<string, DatabaseSchemaReport>>({});
@@ -709,16 +757,56 @@ export default function App() {
       invoke<McpConnectionInfo>("get_mcp_connection_info"),
       invoke<AccountSummary[]>("list_accounts"),
       invoke<WeChatAccountDiscovery[]>("discover_wechat_accounts"),
+      invoke<SavedWeChatDatabaseKeyResult[]>("load_saved_wechat_database_keys").catch((reason: unknown) => {
+        setKeyCaptureError(reason instanceof Error ? reason.message : String(reason));
+        return [];
+      }),
     ])
-      .then(([nextStatus, nextConnection, nextAccounts, discoveredAccounts]) => {
+      .then(([nextStatus, nextConnection, nextAccounts, discoveredAccounts, savedKeys]) => {
         setStatus(nextStatus);
         setConnection(nextConnection);
         setAccounts(nextAccounts);
         setNativeAccounts(discoveredAccounts);
+        setSavedDatabaseKeyCount(savedKeys.length);
+        if (savedKeys.length > 0) {
+          setDatabaseKeyCandidates((current) => {
+            const next = { ...current };
+            for (const saved of savedKeys) {
+              for (const account of discoveredAccounts) {
+                if (account.accountId !== saved.verifiedAccountId) continue;
+                for (const database of account.databases) {
+                  if (database.format === "encrypted_or_unknown") {
+                    next[`${account.accountPath}::${database.relativePath}`] = saved.keyCandidate;
+                  }
+                }
+              }
+            }
+            return next;
+          });
+        }
       })
       .catch((reason: unknown) => {
         setError(reason instanceof Error ? reason.message : String(reason));
       });
+  }, []);
+
+  useEffect(() => {
+    let disposed = false;
+    let unlisten: (() => void) | null = null;
+    void listen<KeyCloneProgressEvent>("wechat-key-clone-progress", (event) => {
+      if (disposed) return;
+      const { stage, status, detail } = event.payload;
+      setCloneProgress((current) => ({ ...current, [stage]: { status, detail } }));
+    })
+      .then((dispose) => {
+        if (disposed) dispose();
+        else unlisten = dispose;
+      })
+      .catch(() => undefined);
+    return () => {
+      disposed = true;
+      unlisten?.();
+    };
   }, []);
 
   useEffect(() => {
@@ -967,6 +1055,40 @@ export default function App() {
     }
   };
 
+  const applyCapturedDatabaseKey = async (result: WeChatKeyCaptureResult) => {
+    const discoveredAccounts = await invoke<WeChatAccountDiscovery[]>("discover_wechat_accounts");
+    setNativeAccounts(discoveredAccounts);
+    setKeyCaptureResult(result);
+    setSavedDatabaseKeyCount((current) => Math.max(current, 1));
+    setDatabaseKeyCandidates((current) => {
+      const next = { ...current };
+      for (const account of discoveredAccounts) {
+        if (account.accountId !== result.verifiedAccountId) continue;
+        for (const database of account.databases) {
+          if (database.format === "encrypted_or_unknown") {
+            next[`${account.accountPath}::${database.relativePath}`] = result.keyCandidate;
+          }
+        }
+      }
+      return next;
+    });
+  };
+
+  const captureWechatDatabaseKeyViaClone = async () => {
+    setCloningKey(true);
+    setKeyCaptureError(null);
+    setKeyCaptureResult(null);
+    setCloneProgress({});
+    try {
+      const result = await invoke<WeChatKeyCaptureResult>("capture_wechat_database_key_via_clone");
+      await applyCapturedDatabaseKey(result);
+    } catch (reason) {
+      setKeyCaptureError(reason instanceof Error ? reason.message : String(reason));
+    } finally {
+      setCloningKey(false);
+    }
+  };
+
   const captureWechatDatabaseKey = async () => {
     setCapturingKey(true);
     setKeyCaptureError(null);
@@ -976,21 +1098,7 @@ export default function App() {
         pid: keyReadiness?.processes[0]?.pid ?? null,
         timeoutSeconds: 180,
       });
-      const discoveredAccounts = await invoke<WeChatAccountDiscovery[]>("discover_wechat_accounts");
-      setNativeAccounts(discoveredAccounts);
-      setKeyCaptureResult(result);
-      setDatabaseKeyCandidates((current) => {
-        const next = { ...current };
-        for (const account of discoveredAccounts) {
-          if (account.accountId !== result.verifiedAccountId) continue;
-          for (const database of account.databases) {
-            if (database.format === "encrypted_or_unknown") {
-              next[`${account.accountPath}::${database.relativePath}`] = result.keyCandidate;
-            }
-          }
-        }
-        return next;
-      });
+      await applyCapturedDatabaseKey(result);
     } catch (reason) {
       setKeyCaptureError(reason instanceof Error ? reason.message : String(reason));
     } finally {
@@ -1704,13 +1812,47 @@ export default function App() {
               <button type="button" disabled={runningDoctor} onClick={() => void runWechatDoctor()}>
                 {runningDoctor ? "诊断中…" : "生成本机诊断报告"}
               </button>
-              <button type="button" disabled={capturingKey} onClick={() => void captureWechatDatabaseKey()}>
-                {capturingKey ? "等待管理员授权并捕获密钥…" : "捕获数据库密钥"}
+              <button type="button" disabled={cloningKey || capturingKey || encryptedDatabaseKeysReady} onClick={() => void captureWechatDatabaseKeyViaClone()}>
+                {cloningKey ? "自动捕获流程进行中…" : encryptedDatabaseKeysReady ? savedDatabaseKeyCount > 0 ? "本机密钥已加载，无需重新登录" : "数据库密钥已就绪" : "首次捕获并保存密钥"}
               </button>
             </div>
             <p className="import-description">
-              捕获数据库密钥会调用 macOS 管理员授权窗口（需要输入本机管理员密码）。授权后请在微信登录窗口点击「登录」或「进入微信」以触发密钥派生；捕获到的 32 字节原始密钥只保留在本次应用内存中，不写入配置或磁盘，并自动填充到校验通过的账号下各加密数据库。
+              首次自动流程会在 wxflow 私有缓存中创建一份临时微信副本，仅为副本添加调试授权并自动点击登录窗口的「进入微信」；捕获到的 32 字节账号口令通过逐库校验后写入本机 wxflow 应用数据目录的受限文件（仅当前用户可读写），随后终止并删除临时副本。以后启动会自动加载并重新校验本机密钥，校验有效时无需再次启动副本或登录微信。
             </p>
+            <div className={`key-clone-flow${cloningKey ? " is-running" : ""}`}>
+              <div className="key-clone-flow-head">
+                <div>
+                  <strong>自动捕获流程</strong>
+                  <span>临时副本 · 用完即删 · 原版微信不改动</span>
+                </div>
+                <em>{cloningKey ? "运行中" : Object.keys(cloneProgress).length > 0 ? "已结束" : "待运行"}</em>
+              </div>
+              <ol>
+                {KEY_CLONE_STEPS.map((step, index) => {
+                  const state = cloneProgress[step.stage];
+                  const status = state?.status ?? "pending";
+                  const marker = status === "done" ? "✓" : status === "failed" ? "!" : String(index + 1).padStart(2, "0");
+                  return (
+                    <li key={step.stage} className={`key-clone-step is-${status}`}>
+                      <span className="key-clone-step-marker">{marker}</span>
+                      <div>
+                        <strong>{step.label}</strong>
+                        {state?.detail && <small>{state.detail}</small>}
+                      </div>
+                    </li>
+                  );
+                })}
+              </ol>
+              <p className="key-clone-hint">
+                只有首次捕获或本机密钥失效时，才需要先完全退出正在运行的微信（⌘Q）。流程不需要管理员密码、不会关闭 SIP，但自动点击需要 macOS 辅助功能授权（系统设置 → 隐私与安全性 → 辅助功能 → wxflow）。流程结束会自动清理副本并重新打开原版微信。
+              </p>
+            </div>
+            <div className="key-clone-legacy">
+              <span>旧版手动模式（管理员授权 + 手动点击「进入微信」）仍可使用：</span>
+              <button type="button" disabled={capturingKey || cloningKey} onClick={() => void captureWechatDatabaseKey()}>
+                {capturingKey ? "等待管理员授权并捕获密钥…" : "管理员授权捕获"}
+              </button>
+            </div>
             {keyCaptureError && <p className="error-text">{keyCaptureError}</p>}
             {keyCaptureResult && (
               <div className="schema-report">
@@ -1721,6 +1863,15 @@ export default function App() {
                 <small>
                   已用 {keyCaptureResult.verifiedDatabase} 校验成功（共发现 {keyCaptureResult.encryptedDatabaseCount} 个加密或未知格式数据库）；已将密钥候选填充到该账号的加密数据库输入框，请点击「导入消息到客户库」与「导入联系人资料」完成导入。
                 </small>
+                {keyCaptureResult.cleanupWarning ? (
+                  <small className="error-text">清理提示：{keyCaptureResult.cleanupWarning}</small>
+                ) : keyCaptureResult.originalReopened !== undefined ? (
+                  <small>
+                    {keyCaptureResult.originalReopened
+                      ? "临时副本进程、授权文件与副本目录已清理，原版微信已重新打开。"
+                      : "临时副本进程、授权文件与副本目录已清理；请手动重新打开原版微信。"}
+                  </small>
+                ) : null}
               </div>
             )}
             <p className="import-description">
@@ -1764,7 +1915,7 @@ export default function App() {
               </div>
             )}
             <p className="import-description">
-              加密数据库的密钥候选按数据库分别填写；不同数据库的盐值不同，不会共用同一密钥。候选只在本次应用内存中使用，不保存到配置。
+              加密数据库的密钥候选按数据库分别填写；不同数据库的盐值不同，不会共用同一密钥。手工填写的候选只在本次应用内存中使用，不保存到配置；自动捕获的账号密钥经逐库校验后由 wxflow 本机密钥存储保管。
             </p>
             {nativeAccounts.length === 0 ? (
               <p className="muted">暂未发现标准位置下的微信数据目录。请确认微信已安装并登录。</p>

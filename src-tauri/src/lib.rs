@@ -1,6 +1,7 @@
 mod commands;
 mod automation_readiness;
 mod wechat_accessibility;
+mod wechat_key_store;
 mod wechat_process_lock;
 mod wechat_selector_profile;
 
@@ -94,9 +95,10 @@ impl KeyHelperResponse {
     }
 }
 
-fn parse_key_helper_args(args: &[String]) -> Result<(u32, u64), String> {
+fn parse_key_helper_args(args: &[String]) -> Result<(u32, u64, bool), String> {
     let mut pid = None;
     let mut timeout_seconds = None;
+    let mut ready_signal = false;
     let mut index = 0;
     while index < args.len() {
         match args[index].as_str() {
@@ -114,6 +116,7 @@ fn parse_key_helper_args(args: &[String]) -> Result<(u32, u64), String> {
                         .map_err(|_| format!("无效的超时秒数：{value}"))?,
                 );
             }
+            "--ready-signal" => ready_signal = true,
             other => return Err(format!("未知参数：{other}")),
         }
         index += 1;
@@ -123,7 +126,7 @@ fn parse_key_helper_args(args: &[String]) -> Result<(u32, u64), String> {
     if pid == 0 || timeout_seconds == 0 || timeout_seconds > 900 {
         return Err("PID 必须大于 0，超时秒数必须在 1 到 900 之间".to_owned());
     }
-    Ok((pid, timeout_seconds))
+    Ok((pid, timeout_seconds, ready_signal))
 }
 
 /// Runs the elevated key-capture helper mode and writes one JSON object to
@@ -131,7 +134,7 @@ fn parse_key_helper_args(args: &[String]) -> Result<(u32, u64), String> {
 /// so the invoking AppleScript `do shell script` call returns our structured
 /// error instead of replacing it with a generic shell failure.
 pub fn run_key_helper_cli(args: &[String]) -> i32 {
-    let (pid, timeout_seconds) = match parse_key_helper_args(args) {
+    let (pid, timeout_seconds, ready_signal) = match parse_key_helper_args(args) {
         Ok(parsed) => parsed,
         Err(message) => {
             let response = KeyHelperResponse::failure(None, "invalid_request", message);
@@ -142,9 +145,14 @@ pub fn run_key_helper_cli(args: &[String]) -> i32 {
             return 0;
         }
     };
-    let response = match wxflow_core::wechat_macos_capture::capture_database_key(
+    let response = match wxflow_core::wechat_macos_capture::capture_database_key_with_ready(
         pid,
         std::time::Duration::from_secs(timeout_seconds),
+        || {
+            if ready_signal {
+                eprintln!("WXFLOW_HELPER_READY");
+            }
+        },
     ) {
         Ok(captured) => KeyHelperResponse {
             ok: true,
@@ -164,6 +172,37 @@ pub fn run_key_helper_cli(args: &[String]) -> i32 {
     });
     println!("{line}");
     0
+}
+
+#[cfg(test)]
+mod key_helper_arg_tests {
+    use super::parse_key_helper_args;
+
+    fn args(values: &[&str]) -> Vec<String> {
+        values.iter().map(|value| (*value).to_owned()).collect()
+    }
+
+    #[test]
+    fn ready_signal_is_opt_in() {
+        assert_eq!(
+            parse_key_helper_args(&args(&["--pid", "42", "--timeout", "30"])),
+            Ok((42, 30, false))
+        );
+    }
+
+    #[test]
+    fn ready_signal_flag_is_parsed() {
+        assert_eq!(
+            parse_key_helper_args(&args(&[
+                "--ready-signal",
+                "--pid",
+                "42",
+                "--timeout",
+                "30",
+            ])),
+            Ok((42, 30, true))
+        );
+    }
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -199,7 +238,9 @@ pub fn run() {
             commands::discover_wechat_accounts,
             commands::run_wechat_doctor,
             commands::get_wechat_key_acquisition_readiness,
+            commands::load_saved_wechat_database_keys,
             commands::capture_wechat_database_key,
+            commands::capture_wechat_database_key_via_clone,
             commands::inspect_wechat_database,
             commands::read_wechat_database_messages,
             commands::get_wechat_media_account_metadata,

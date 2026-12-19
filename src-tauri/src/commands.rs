@@ -9,7 +9,9 @@ use wxflow_core::{
     provider_instance::{ProviderInstance, ProviderInstanceStore, ProviderPlatform},
 };
 
-use crate::RuntimeState;
+use crate::{wechat_key_store, RuntimeState};
+
+const WECHAT_DATABASE_KEY_FILE: &str = "wechat-database-keys.json";
 
 #[tauri::command]
 pub fn run_wechat_doctor() -> Result<wxflow_core::wechat_doctor::WeChatDoctorReport, String> {
@@ -30,6 +32,15 @@ pub struct WeChatKeyCaptureResult {
     pub target_module: String,
     pub target_address: String,
     pub target_kind: String,
+    pub verified_account_id: String,
+    pub verified_database: String,
+    pub encrypted_database_count: usize,
+}
+
+#[derive(Debug, Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SavedWeChatDatabaseKeyResult {
+    pub key_candidate: String,
     pub verified_account_id: String,
     pub verified_database: String,
     pub encrypted_database_count: usize,
@@ -95,59 +106,13 @@ fn verify_captured_database_key(
     key_candidate: &str,
     cache_root: &std::path::Path,
 ) -> Result<(String, String, usize), String> {
-    let _format_check = wxflow_core::wechat_keys::DatabaseKeyCandidate::parse(key_candidate)?;
-    let accounts = wxflow_core::wechat::discover_accounts()?;
-    let mut candidates = Vec::new();
-    for account in &accounts {
-        for database in &account.databases {
-            if database.format == wxflow_core::wechat::DatabaseFileFormat::EncryptedOrUnknown {
-                candidates.push((account, database));
-            }
-        }
-    }
-    let encrypted_database_count = candidates.len();
-    // Prefer small, reliable databases first so key validation is fast and
-    // copies as little user data as possible into the private snapshot cache.
-    candidates.sort_by_key(|(_, database)| {
-        let category_rank = match database.category.as_str() {
-            "contact" => 0,
-            "session" => 1,
-            "message" => 2,
-            "resource" => 3,
-            _ => 4,
-        };
-        (category_rank, database.size_bytes)
-    });
-    let mut attempts = 0usize;
-    let mut last_error = None;
-    for (account, database) in candidates {
-        if attempts >= 24 {
-            break;
-        }
-        attempts += 1;
-        match wxflow_core::wechat_schema::open_database_file(
-            std::path::Path::new(&account.account_path),
-            &database.relative_path,
-            cache_root,
-            Some(key_candidate),
-        ) {
-            Ok(opened) => {
-                drop(opened);
-                return Ok((
-                    account.account_id.clone(),
-                    database.relative_path.clone(),
-                    encrypted_database_count,
-                ));
-            }
-            Err(error) => last_error = Some(error),
-        }
-    }
-    Err(match last_error {
-        Some(detail) => format!(
-            "捕获到 32 字节候选口令，但无法通过任一加密微信数据库校验（已尝试 {attempts} 个）：{detail}"
-        ),
-        None => "没有发现可用于校验的加密微信数据库".to_owned(),
-    })
+    let verified =
+        wxflow_core::wechat_macos_clone::verify_captured_database_key(key_candidate, cache_root)?;
+    Ok((
+        verified.account_id,
+        verified.database_relative_path,
+        verified.encrypted_database_count,
+    ))
 }
 
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
@@ -259,12 +224,152 @@ pub async fn capture_wechat_database_key(
             .app_cache_dir()
             .map_err(|error| format!("无法获取 wxflow 缓存目录：{error}"))?
             .join("wechat-snapshots");
+        let key_store_path = app
+            .path()
+            .app_data_dir()
+            .map_err(|error| format!("无法获取 wxflow 应用数据目录：{error}"))?
+            .join(WECHAT_DATABASE_KEY_FILE);
         let result = tauri::async_runtime::spawn_blocking(move || {
-            run_key_capture_blocking(target_pid, timeout_seconds, cache_root)
+            let result = run_key_capture_blocking(target_pid, timeout_seconds, cache_root)?;
+            wechat_key_store::upsert(
+                &key_store_path,
+                &result.verified_account_id,
+                &result.key_candidate,
+            )?;
+            Ok::<_, String>(result)
         })
         .await
         .map_err(|error| format!("密钥捕获任务异常结束：{error}"))??;
         Ok(result)
+    }
+}
+
+#[tauri::command]
+pub async fn load_saved_wechat_database_keys(
+    app: tauri::AppHandle,
+) -> Result<Vec<SavedWeChatDatabaseKeyResult>, String> {
+    #[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
+    {
+        let _ = app;
+        Ok(Vec::new())
+    }
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    {
+        use tauri::Manager;
+
+        let key_store_path = app
+            .path()
+            .app_data_dir()
+            .map_err(|error| format!("无法获取 wxflow 应用数据目录：{error}"))?
+            .join(WECHAT_DATABASE_KEY_FILE);
+        let snapshot_cache_root = app
+            .path()
+            .app_cache_dir()
+            .map_err(|error| format!("无法获取 wxflow 缓存目录：{error}"))?
+            .join("wechat-snapshots");
+        tauri::async_runtime::spawn_blocking(move || {
+            let saved = wechat_key_store::load(&key_store_path)?;
+            let mut restored = Vec::new();
+            let mut invalid = Vec::new();
+            for entry in saved {
+                match wxflow_core::wechat_macos_clone::verify_captured_database_key(
+                    &entry.key_candidate,
+                    &snapshot_cache_root,
+                ) {
+                    Ok(verified) if verified.account_id == entry.account_id => {
+                        restored.push(SavedWeChatDatabaseKeyResult {
+                            key_candidate: entry.key_candidate,
+                            verified_account_id: verified.account_id,
+                            verified_database: verified.database_relative_path,
+                            encrypted_database_count: verified.encrypted_database_count,
+                        });
+                    }
+                    Ok(verified) => invalid.push(format!(
+                        "保存账号 {} 的密钥实际匹配账号 {}",
+                        entry.account_id, verified.account_id
+                    )),
+                    Err(error) => invalid.push(format!("账号 {}：{error}", entry.account_id)),
+                }
+            }
+            if restored.is_empty() && !invalid.is_empty() {
+                return Err(format!(
+                    "本机保存的微信数据库密钥已失效，需要重新捕获：{}",
+                    invalid.join("；")
+                ));
+            }
+            Ok(restored)
+        })
+        .await
+        .map_err(|error| format!("加载本机微信数据库密钥的任务异常结束：{error}"))?
+    }
+}
+
+#[derive(Debug, Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct KeyCloneProgressEvent {
+    stage: &'static str,
+    label: &'static str,
+    status: &'static str,
+    detail: Option<String>,
+}
+
+#[tauri::command]
+pub async fn capture_wechat_database_key_via_clone(
+    app: tauri::AppHandle,
+) -> Result<wxflow_core::wechat_macos_clone::CloneCaptureResult, String> {
+    #[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
+    {
+        let _ = app;
+        Err("自动克隆副本捕获流程目前只支持 macOS Apple Silicon（ARM64）".to_owned())
+    }
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    {
+        use tauri::{Emitter, Manager};
+
+        let cache_dir = app
+            .path()
+            .app_cache_dir()
+            .map_err(|error| format!("无法获取 wxflow 缓存目录：{error}"))?;
+        let helper_program = std::env::current_exe()
+            .map_err(|error| format!("无法定位当前应用可执行文件：{error}"))?;
+        let work_root = cache_dir.join("wechat-debug-clone");
+        let snapshot_cache_root = cache_dir.join("wechat-snapshots");
+        let key_store_path = app
+            .path()
+            .app_data_dir()
+            .map_err(|error| format!("无法获取 wxflow 应用数据目录：{error}"))?
+            .join(WECHAT_DATABASE_KEY_FILE);
+        let emit_app = app.clone();
+        tauri::async_runtime::spawn_blocking(move || {
+            let mut on_progress = |stage: wxflow_core::wechat_macos_clone::CloneCaptureStage,
+                                   status: wxflow_core::wechat_macos_clone::CloneCaptureStatus,
+                                   detail: Option<&str>| {
+                let _ = emit_app.emit(
+                    "wechat-key-clone-progress",
+                    KeyCloneProgressEvent {
+                        stage: stage.code(),
+                        label: stage.label(),
+                        status: status.code(),
+                        detail: detail.map(str::to_owned),
+                    },
+                );
+            };
+            let result = wxflow_core::wechat_macos_clone::capture_database_key_via_clone(
+                &helper_program,
+                &work_root,
+                &snapshot_cache_root,
+                wxflow_core::wechat_macos_clone::DEFAULT_CAPTURE_TIMEOUT,
+                &mut on_progress,
+            )?;
+            wechat_key_store::upsert(
+                &key_store_path,
+                &result.verified_account_id,
+                &result.key_candidate,
+            )?;
+            Ok::<_, String>(result)
+        })
+        .await
+        .map_err(|error| format!("自动捕获流程异常结束：{error}"))?
     }
 }
 

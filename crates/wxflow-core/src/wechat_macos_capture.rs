@@ -119,6 +119,14 @@ mod platform {
         ))
     }
 
+    pub fn capture_database_key_with_ready<F: FnOnce()>(
+        pid: u32,
+        timeout: Duration,
+        _on_ready: F,
+    ) -> Result<CapturedDatabaseKey, KeyCaptureError> {
+        capture_database_key(pid, timeout)
+    }
+
     pub fn process_exists(_pid: u32) -> bool {
         false
     }
@@ -1643,6 +1651,17 @@ mod platform {
         pid: u32,
         timeout: Duration,
     ) -> Result<CapturedDatabaseKey, KeyCaptureError> {
+        capture_database_key_with_ready(pid, timeout, || {})
+    }
+
+    /// Captures the database passphrase and invokes `on_ready` as soon as the
+    /// breakpoint has been installed and the target has been resumed, so a
+    /// coordinator can trigger the key-deriving UI action at the right time.
+    pub fn capture_database_key_with_ready<F: FnOnce()>(
+        pid: u32,
+        timeout: Duration,
+        on_ready: F,
+    ) -> Result<CapturedDatabaseKey, KeyCaptureError> {
         if pid == 0 {
             return Err(KeyCaptureError::new(
                 KeyCaptureErrorKind::InvalidRequest,
@@ -1675,6 +1694,7 @@ mod platform {
             let cleanup = hook.cleanup();
             return Err(combine_with_cleanup(error, cleanup));
         }
+        on_ready();
         let key_result = hook.wait_for_key();
         let cleanup = hook.cleanup();
         match key_result {
@@ -1970,4 +1990,4 @@ mod platform {
     }
 }
 
-pub use platform::{capture_database_key, process_exists};
+pub use platform::{capture_database_key, capture_database_key_with_ready, process_exists};

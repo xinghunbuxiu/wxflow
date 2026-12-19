@@ -746,6 +746,125 @@ select option { color: var(--text); background: #111c2e; }
 .schema-report > button { justify-self: start; margin-top: 4px; }
 .schema-report input { width: 100%; }
 
+/* ---------- Automated clone key capture ---------- */
+
+.key-clone-flow {
+  display: grid;
+  gap: 14px;
+  margin: 16px 0 14px;
+  padding: 16px 18px 15px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background:
+    linear-gradient(140deg, rgba(23, 59, 59, .28), transparent 46%),
+    rgba(11, 21, 34, .74);
+}
+.key-clone-flow.is-running {
+  border-color: var(--accent-border);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, .04), 0 18px 42px -34px var(--accent);
+}
+.key-clone-flow-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+.key-clone-flow-head > div { display: grid; gap: 4px; min-width: 0; }
+.key-clone-flow-head strong { color: var(--text); font-size: 13px; letter-spacing: -.005em; }
+.key-clone-flow-head span { color: var(--muted); font-size: 11px; line-height: 1.6; }
+.key-clone-flow-head em {
+  flex: 0 0 auto;
+  padding: 4px 10px;
+  border: 1px solid var(--border-strong);
+  border-radius: 99px;
+  color: var(--text-dim);
+  background: rgba(8, 15, 25, .55);
+  font-size: 10.5px;
+  font-style: normal;
+  letter-spacing: .04em;
+  white-space: nowrap;
+}
+.key-clone-flow.is-running .key-clone-flow-head em {
+  border-color: var(--accent-border);
+  color: var(--accent-soft);
+  background: var(--accent-bg);
+}
+.key-clone-flow ol {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(230px, 1fr));
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.key-clone-step {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  min-width: 0;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: rgba(15, 27, 44, .62);
+  transition: border-color .16s ease, background .16s ease;
+}
+.key-clone-step-marker {
+  display: grid;
+  place-items: center;
+  flex: 0 0 24px;
+  height: 24px;
+  border: 1px solid var(--border-strong);
+  border-radius: 8px;
+  color: var(--muted);
+  background: rgba(8, 15, 25, .55);
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 1;
+}
+.key-clone-step > div { display: grid; gap: 3px; min-width: 0; }
+.key-clone-step strong { color: var(--text-dim); font-size: 12px; font-weight: 550; line-height: 1.5; }
+.key-clone-step small { color: var(--muted); font-size: 10.5px; line-height: 1.55; overflow-wrap: anywhere; }
+.key-clone-step.is-running {
+  border-color: var(--accent-border);
+  background: linear-gradient(135deg, rgba(24, 66, 63, .55), rgba(13, 27, 43, .7));
+}
+.key-clone-step.is-running .key-clone-step-marker {
+  border-color: var(--accent-border);
+  color: var(--accent);
+  background: rgba(18, 48, 47, .7);
+}
+.key-clone-step.is-running strong { color: var(--accent-soft); }
+.key-clone-step.is-running small { color: var(--text-dim); }
+.key-clone-step.is-done { border-color: rgba(72, 150, 138, .32); }
+.key-clone-step.is-done .key-clone-step-marker {
+  border-color: var(--accent-border);
+  color: var(--accent);
+  background: var(--accent-bg);
+  font-size: 12px;
+}
+.key-clone-step.is-done strong { color: var(--text); }
+.key-clone-step.is-failed { border-color: rgba(190, 92, 84, .55); background: rgba(48, 20, 22, .32); }
+.key-clone-step.is-failed .key-clone-step-marker {
+  border-color: rgba(242, 162, 155, .6);
+  color: var(--danger);
+  background: rgba(242, 162, 155, .12);
+  font-size: 12px;
+}
+.key-clone-step.is-failed strong { color: var(--danger); }
+.key-clone-step:last-child { grid-column: 1 / -1; }
+.key-clone-hint {
+  margin: 0;
+  padding-top: 10px;
+  border-top: 1px dashed rgba(47, 68, 97, .7);
+  color: var(--muted);
+  font-size: 11px;
+  line-height: 1.75;
+}
+.key-clone-legacy { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 4px; }
+.key-clone-legacy span { color: #64758b; font-size: 11px; line-height: 1.6; }
+.key-clone-legacy button { min-height: 30px; padding: 0 11px; font-size: 11px; }
+
 .engagement-draft {
   display: grid;
   gap: 6px;
