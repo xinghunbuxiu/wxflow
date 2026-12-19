@@ -1145,10 +1145,27 @@ pub fn open_local_wechat_attachment(account_root: String, relative_path: String)
 pub struct LocalConversationSummary {
     pub id: String,
     pub account_id: String,
+    pub account_name: Option<String>,
     pub title: Option<String>,
     pub conversation_type: String,
     pub last_message_at: Option<String>,
     pub message_count: i64,
+    pub last_message_preview: Option<String>,
+    pub last_message_direction: Option<String>,
+}
+
+#[derive(Debug, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkspaceOverview {
+    pub account_count: i64,
+    pub contact_count: i64,
+    pub conversation_count: i64,
+    pub message_count: i64,
+    pub active_account_name: Option<String>,
+    pub active_account_id: Option<String>,
+    pub active_account_source: Option<String>,
+    pub last_sync_at: Option<String>,
+    pub recent_conversations: Vec<LocalConversationSummary>,
 }
 
 #[derive(Debug, serde::Serialize)]
@@ -1163,6 +1180,89 @@ pub struct LocalTimelineMessage {
     pub attachments: Vec<serde_json::Value>,
 }
 
+type ConversationSummaryRow = (
+    String,
+    String,
+    Option<String>,
+    Option<String>,
+    String,
+    Option<String>,
+    i64,
+    Option<String>,
+    Option<String>,
+);
+
+const CONVERSATION_SUMMARY_SELECT: &str = "
+    SELECT c.id, c.account_id, sa.display_name,
+           COALESCE(NULLIF(TRIM(ct.remark), ''), NULLIF(TRIM(ct.display_name), ''),
+                    NULLIF(TRIM(c.title), ''), c.source_conversation_id),
+           c.conversation_type, c.last_message_at,
+           (SELECT COUNT(*) FROM message m WHERE m.conversation_id = c.id),
+           (SELECT substr(COALESCE(m.content_text, ''), 1, 160)
+              FROM message m WHERE m.conversation_id = c.id
+             ORDER BY m.source_created_at DESC, m.id DESC LIMIT 1),
+           (SELECT m.direction FROM message m WHERE m.conversation_id = c.id
+             ORDER BY m.source_created_at DESC, m.id DESC LIMIT 1)
+      FROM conversation c
+      JOIN source_account sa ON sa.id = c.account_id
+      LEFT JOIN contact ct ON ct.account_id = c.account_id
+                          AND ct.source_contact_id = c.source_conversation_id
+";
+
+fn conversation_summary_from_row(row: ConversationSummaryRow) -> LocalConversationSummary {
+    let (
+        id,
+        account_id,
+        account_name,
+        title,
+        conversation_type,
+        last_message_at,
+        message_count,
+        last_message_preview,
+        last_message_direction,
+    ) = row;
+    LocalConversationSummary {
+        id,
+        account_id,
+        account_name,
+        title,
+        conversation_type,
+        last_message_at,
+        message_count,
+        last_message_preview,
+        last_message_direction,
+    }
+}
+
+async fn fetch_conversation_summaries(
+    pool: &sqlx::SqlitePool,
+    account_id: Option<&str>,
+    limit: i64,
+) -> Result<Vec<LocalConversationSummary>, sqlx::Error> {
+    let rows = match account_id {
+        Some(account_id) => {
+            let sql = format!(
+                "{CONVERSATION_SUMMARY_SELECT} WHERE c.account_id = ? ORDER BY c.last_message_at DESC, c.id LIMIT ?"
+            );
+            sqlx::query_as::<_, ConversationSummaryRow>(&sql)
+                .bind(account_id)
+                .bind(limit)
+                .fetch_all(pool)
+                .await?
+        }
+        None => {
+            let sql = format!(
+                "{CONVERSATION_SUMMARY_SELECT} ORDER BY c.last_message_at DESC, c.id LIMIT ?"
+            );
+            sqlx::query_as::<_, ConversationSummaryRow>(&sql)
+                .bind(limit)
+                .fetch_all(pool)
+                .await?
+        }
+    };
+    Ok(rows.into_iter().map(conversation_summary_from_row).collect())
+}
+
 #[tauri::command]
 pub async fn list_local_conversations(
     account_id: String,
@@ -1173,22 +1273,57 @@ pub async fn list_local_conversations(
         return Err("请选择一个本地账号".to_owned());
     }
     let limit = limit.unwrap_or(200).clamp(1, 500);
-    let rows = sqlx::query_as::<_, (String, String, Option<String>, String, Option<String>, i64)>(
-        "SELECT c.id,c.account_id,c.title,c.conversation_type,c.last_message_at,
-                (SELECT COUNT(*) FROM message m WHERE m.conversation_id=c.id)
-         FROM conversation c
-         WHERE c.account_id=?
-         ORDER BY c.last_message_at DESC,c.id
-         LIMIT ?"
+    fetch_conversation_summaries(&state.database_pool, Some(account_id.trim()), limit)
+        .await
+        .map_err(|error| format!("读取本地会话列表失败：{error}"))
+}
+
+#[tauri::command]
+pub async fn get_workspace_overview(
+    state: State<'_, RuntimeState>,
+) -> Result<WorkspaceOverview, String> {
+    let account_count = sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM source_account")
+        .fetch_one(&state.database_pool)
+        .await
+        .map_err(|error| format!("读取账号统计失败：{error}"))?;
+    let contact_count = sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM contact")
+        .fetch_one(&state.database_pool)
+        .await
+        .map_err(|error| format!("读取联系人统计失败：{error}"))?;
+    let conversation_count = sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM conversation")
+        .fetch_one(&state.database_pool)
+        .await
+        .map_err(|error| format!("读取会话统计失败：{error}"))?;
+    let message_count = sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM message")
+        .fetch_one(&state.database_pool)
+        .await
+        .map_err(|error| format!("读取消息统计失败：{error}"))?;
+    let active = sqlx::query_as::<_, (Option<String>, String, String, Option<String>)>(
+        "SELECT display_name, source_account_id, source_type, last_sync_at FROM source_account
+         WHERE archived_at IS NULL ORDER BY created_at DESC LIMIT 1",
     )
-    .bind(account_id.trim())
-    .bind(limit)
-    .fetch_all(&state.database_pool)
+    .fetch_optional(&state.database_pool)
     .await
-    .map_err(|error| format!("读取本地会话列表失败：{error}"))?;
-    Ok(rows.into_iter().map(|(id, account_id, title, conversation_type, last_message_at, message_count)| {
-        LocalConversationSummary { id, account_id, title, conversation_type, last_message_at, message_count }
-    }).collect())
+    .map_err(|error| format!("读取当前账号失败：{error}"))?;
+    let recent_conversations = fetch_conversation_summaries(&state.database_pool, None, 8)
+        .await
+        .map_err(|error| format!("读取最近会话失败：{error}"))?;
+    let (active_account_name, active_account_id, active_account_source, last_sync_at) = match active
+    {
+        Some((name, account_id, source, sync_at)) => (name, Some(account_id), Some(source), sync_at),
+        None => (None, None, None, None),
+    };
+    Ok(WorkspaceOverview {
+        account_count,
+        contact_count,
+        conversation_count,
+        message_count,
+        active_account_name,
+        active_account_id,
+        active_account_source,
+        last_sync_at,
+        recent_conversations,
+    })
 }
 
 #[tauri::command]
@@ -1202,7 +1337,8 @@ pub async fn read_local_conversation_timeline(
     }
     let limit = limit.unwrap_or(100).clamp(1, 300);
     let rows = sqlx::query_as::<_, (String, String, String, Option<String>, String, Option<String>, String)>(
-        "SELECT m.id,m.direction,m.message_type,m.content_text,m.source_created_at,sender.display_name,
+        "SELECT m.id,m.direction,m.message_type,m.content_text,m.source_created_at,
+                COALESCE(NULLIF(TRIM(sender.remark), ''), NULLIF(TRIM(sender.display_name), '')),
                 COALESCE((
                     SELECT json_group_array(json_object(
                         'id',r.id,
@@ -1385,7 +1521,7 @@ pub async fn get_engagement_delivery_readiness(
     Ok(serde_json::json!({
         "automaticSendReady":ready,
         "dispatchEnabled":false,
-        "reason":if ready {"A verified transport is registered; dispatch remains disabled until the worker is enabled."} else {"No verified WeChat outbound transport is registered for this platform."},
+        "reason":if ready {"已登记经过验证的发送通道；发送执行器仍保持关闭，直到人工启用。"} else {"当前平台尚未登记经过验证的微信发送通道。"},
         "hostPlatform":get_host_platform(),
         "transports":transports,
         "queue":{"queued":counts.0.unwrap_or(0),"sending":counts.1.unwrap_or(0),"sent":counts.2.unwrap_or(0),"failed":counts.3.unwrap_or(0),"cancelled":counts.4.unwrap_or(0),"outcomeUnknown":counts.5.unwrap_or(0)}

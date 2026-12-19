@@ -12,11 +12,11 @@ pub fn inspect() -> serde_json::Value {
         "readyForUiInspection":trusted && process,
         "readyForSending":false,
         "reason":if !trusted {
-            "wxflow has not been granted macOS Accessibility permission. Enable it in System Settings → Privacy & Security → Accessibility."
+            "尚未授予 wxflow macOS 辅助功能权限，请前往「系统设置 → 隐私与安全性 → 辅助功能」开启。"
         } else if !process {
-            "WeChat desktop process was not detected. Open the official WeChat desktop app first."
+            "未检测到微信桌面进程，请先打开并登录官方微信。"
         } else {
-            "Accessibility permission and WeChat process are present. The WeChat-specific recipient and receipt selectors still need validation."
+            "辅助功能权限与微信进程均已就绪，可只读检查微信界面；收件人与回执选择器仍需进一步验证。"
         }
     })
 }

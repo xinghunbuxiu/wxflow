@@ -215,6 +215,7 @@ pub fn run() {
             commands::import_bundle,
             commands::list_accounts,
             commands::list_local_conversations,
+            commands::get_workspace_overview,
             commands::get_engagement_delivery_readiness,
             commands::list_pending_delivery_holds,
             commands::reconcile_delivery_hold,

@@ -48,10 +48,25 @@ type AccountSummary = {
 type LocalConversationSummary = {
   id: string;
   accountId: string;
+  accountName?: string | null;
   title: string | null;
   conversationType: string;
   lastMessageAt: string | null;
   messageCount: number;
+  lastMessagePreview?: string | null;
+  lastMessageDirection?: string | null;
+};
+
+type WorkspaceOverview = {
+  accountCount: number;
+  contactCount: number;
+  conversationCount: number;
+  messageCount: number;
+  activeAccountName: string | null;
+  activeAccountId: string | null;
+  activeAccountSource: string | null;
+  lastSyncAt: string | null;
+  recentConversations: LocalConversationSummary[];
 };
 
 type LocalTimelineAttachment = {
@@ -356,6 +371,220 @@ type DatabaseSchemaReport = {
 };
 
 type ViewId = "overview" | "engagement" | "customers" | "engine";
+
+function formatCompactCount(value: number): string {
+  if (!Number.isFinite(value)) return "—";
+  if (value >= 100_000_000) return `${(value / 100_000_000).toFixed(1).replace(/\.0$/, "")} 亿`;
+  if (value >= 10_000) return `${(value / 10_000).toFixed(1).replace(/\.0$/, "")} 万`;
+  return value.toLocaleString("zh-CN");
+}
+
+function parseDateValue(iso: string | null | undefined): Date | null {
+  if (!iso) return null;
+  const date = new Date(iso);
+  return Number.isNaN(date.getTime()) ? null : date;
+}
+
+function formatRelativeTime(iso: string | null | undefined): string {
+  const date = parseDateValue(iso);
+  if (!date) return "—";
+  const diffMs = Date.now() - date.getTime();
+  const future = diffMs < 0;
+  const absMs = Math.abs(diffMs);
+  const minutes = Math.floor(absMs / 60_000);
+  const hours = Math.floor(absMs / 3_600_000);
+  const days = Math.floor(absMs / 86_400_000);
+  if (!future && minutes < 1) return "刚刚";
+  if (!future && minutes < 60) return `${minutes} 分钟前`;
+  if (!future && hours < 24) return `${hours} 小时前`;
+  if (!future && days < 7) return `${days} 天前`;
+  const now = new Date();
+  const sameYear = date.getFullYear() === now.getFullYear();
+  return sameYear
+    ? `${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`
+    : `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`;
+}
+
+function formatClockTime(iso: string | null | undefined): string {
+  const date = parseDateValue(iso);
+  if (!date) return "时间未知";
+  return `${String(date.getHours()).padStart(2, "0")}:${String(date.getMinutes()).padStart(2, "0")}`;
+}
+
+function formatFullDateTime(iso: string | null | undefined): string {
+  const date = parseDateValue(iso);
+  if (!date) return "时间未知";
+  return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")} ${formatClockTime(iso)}`;
+}
+
+function dayKey(date: Date): string {
+  return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`;
+}
+
+function formatDayLabel(date: Date): string {
+  const now = new Date();
+  const today = dayKey(now);
+  const target = dayKey(date);
+  const yesterday = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1);
+  if (target === today) return "今天";
+  if (target === dayKey(yesterday)) return "昨天";
+  const base = `${date.getMonth() + 1} 月 ${date.getDate()} 日`;
+  return date.getFullYear() === now.getFullYear() ? base : `${date.getFullYear()} 年 ${base}`;
+}
+
+function conversationTitle(conversation: LocalConversationSummary): string {
+  const title = (conversation.title || "").trim();
+  if (!title) return conversation.conversationType === "group" ? "未命名群聊" : "未命名会话";
+  return title;
+}
+
+function conversationInitial(title: string, conversationType: string): string {
+  if (title.endsWith("@chatroom") || conversationType === "group") return "群";
+  if (title.startsWith("gh_")) return "公";
+  if (title.startsWith("wxid_")) return "微";
+  const chars = Array.from(title.trim());
+  return (chars[0] || "聊").toUpperCase();
+}
+
+function conversationTone(id: string): number {
+  let hash = 0;
+  for (let index = 0; index < id.length; index += 1) hash = (hash * 31 + id.charCodeAt(index)) | 0;
+  return Math.abs(hash) % 5;
+}
+
+function cleanMessagePreview(text: string | null | undefined): string {
+  const value = (text || "").trim();
+  if (!value) return "暂无消息预览";
+  if (value.startsWith("<?xml") || value.startsWith("<msg") || value.startsWith("<appmsg")) return "[卡片或文件消息]";
+  return value.replace(/\s+/g, " ").slice(0, 72);
+}
+
+function isRawWechatIdentifier(value: string | null | undefined): boolean {
+  const normalized = (value || "").trim();
+  return /^wxid_[a-z0-9_]+$/i.test(normalized) || /^gh_[a-z0-9]+$/i.test(normalized);
+}
+
+function friendlyAccountName(name: string | null | undefined, accountId?: string | null): string {
+  const value = (name || "").trim();
+  if (!value) return accountId && isRawWechatIdentifier(accountId) ? "本机微信账号" : "未命名账号";
+  if (isRawWechatIdentifier(value)) return "本机微信账号";
+  return value;
+}
+
+function shortIdentifier(value: string | null | undefined): string {
+  const normalized = (value || "").trim();
+  if (!normalized) return "";
+  if (normalized.length <= 20) return normalized;
+  return `${normalized.slice(0, 10)}…${normalized.slice(-4)}`;
+}
+
+function accountSyncStateLabel(account: AccountSummary): string {
+  if (account.archivedAt) return "已归档";
+  switch (account.syncState) {
+    case "never": return "未同步";
+    case "completed": return "已完成";
+    case "failed": return "失败";
+    case "running": return "同步中";
+    case "pending": return "等待同步";
+    default: return account.syncState;
+  }
+}
+
+function decodeXmlEntities(value: string): string {
+  return value
+    .replace(/&lt;/g, "<")
+    .replace(/&gt;/g, ">")
+    .replace(/&quot;/g, '"')
+    .replace(/&#39;/g, "'")
+    .replace(/&amp;/g, "&");
+}
+
+function messageDisplayText(message: LocalTimelineMessage): string {
+  const raw = (message.contentText || "").trim();
+  if (!raw) return message.attachments.length > 0 ? "（附件消息）" : "（无文本内容）";
+  const decoded = decodeXmlEntities(raw);
+  if (/<\/?(msg|appmsg|msgsource|sysmsg|refermsg)\b/i.test(decoded) || /^<\?xml/i.test(decoded)) {
+    const cleanText = (value: string) =>
+      value
+        .replace(/<!\[CDATA\[/g, "")
+        .replace(/\]\]>/g, "")
+        .replace(/<[^>]+>/g, "")
+        .replace(/\s+/g, " ")
+        .trim();
+    const title = decoded.match(/<title>([\s\S]{1,160}?)<\/title>/i)?.[1];
+    if (title && cleanText(title)) return `[卡片消息] ${cleanText(title).slice(0, 72)}`;
+    const refer = decoded.match(/<refermsg>[\s\S]*?<content>([\s\S]{1,160}?)<\/content>/i)?.[1];
+    if (refer && cleanText(refer)) return `[引用消息] ${cleanText(refer).slice(0, 72)}`;
+    return "[卡片、引用或系统消息] 原始 XML 已保存在本地，未在此展开";
+  }
+  return raw;
+}
+
+function messageDirectionLabel(direction: string): string {
+  if (direction === "outgoing") return "发出";
+  if (direction === "incoming") return "收到";
+  return "方向未知";
+}
+
+function messageTypeLabel(type: string): string {
+  const normalized = type.replace(/^wechat:/i, "");
+  if (normalized === "1") return "文本";
+  if (normalized === "3") return "图片";
+  if (normalized === "34") return "语音";
+  if (normalized === "43") return "视频";
+  if (normalized === "47") return "表情";
+  if (normalized === "49") return "卡片/文件";
+  if (normalized === "10000") return "系统消息";
+  return type.startsWith("wechat:") ? "微信消息" : type;
+}
+
+type TimelineDayGroup = { key: string; label: string; messages: LocalTimelineMessage[] };
+
+function groupTimelineByDay(messages: LocalTimelineMessage[]): TimelineDayGroup[] {
+  const ordered = [...messages].sort((left, right) => {
+    const leftTime = parseDateValue(left.createdAt)?.getTime() ?? 0;
+    const rightTime = parseDateValue(right.createdAt)?.getTime() ?? 0;
+    return leftTime - rightTime;
+  });
+  const groups: TimelineDayGroup[] = [];
+  for (const message of ordered) {
+    const date = parseDateValue(message.createdAt) || new Date(0);
+    const key = dayKey(date);
+    const last = groups[groups.length - 1];
+    if (last && last.key === key) last.messages.push(message);
+    else groups.push({ key, label: formatDayLabel(date), messages: [message] });
+  }
+  return groups;
+}
+
+function countAccessibilityNodes(tree: string | null): { nodes: number; buttons: number } | null {
+  if (!tree) return null;
+  try {
+    const root: unknown = JSON.parse(tree);
+    let nodes = 0;
+    let buttons = 0;
+    const stack: unknown[] = [root];
+    while (stack.length > 0) {
+      const item = stack.pop();
+      if (!item || typeof item !== "object") continue;
+      nodes += 1;
+      const record = item as Record<string, unknown>;
+      const role = typeof record.role === "string" ? record.role : typeof record.AXRole === "string" ? record.AXRole : "";
+      if (role.toLowerCase().includes("button")) buttons += 1;
+      for (const [key, value] of Object.entries(record)) {
+        if (key === "role" || key === "AXRole") continue;
+        if (Array.isArray(value)) {
+          for (const child of value) if (child && typeof child === "object") stack.push(child);
+        } else if (value && typeof value === "object") {
+          stack.push(value);
+        }
+      }
+    }
+    return { nodes, buttons };
+  } catch {
+    return null;
+  }
+}
 
 const NAV_ITEMS: Array<{ id: ViewId; label: string }> = [
   { id: "overview", label: "总览" },
@@ -679,12 +908,18 @@ export default function App() {
   const [importMessage, setImportMessage] = useState<string | null>(null);
   const [importError, setImportError] = useState<string | null>(null);
   const [accounts, setAccounts] = useState<AccountSummary[]>([]);
+  const [overview, setOverview] = useState<WorkspaceOverview | null>(null);
+  const [overviewError, setOverviewError] = useState<string | null>(null);
   const [selectedLocalAccountId, setSelectedLocalAccountId] = useState("");
   const [localConversations, setLocalConversations] = useState<LocalConversationSummary[]>([]);
+  const [conversationsLoading, setConversationsLoading] = useState(false);
+  const [conversationSearch, setConversationSearch] = useState("");
   const [selectedLocalConversationId, setSelectedLocalConversationId] = useState("");
   const [localTimeline, setLocalTimeline] = useState<LocalTimelineMessage[]>([]);
   const [timelineLoading, setTimelineLoading] = useState(false);
   const [timelineError, setTimelineError] = useState<string | null>(null);
+  const pendingConversationRef = useRef<{ accountId: string; conversationId: string } | null>(null);
+  const timelineListRef = useRef<HTMLDivElement | null>(null);
   const [engagementNotifications, setEngagementNotifications] = useState<EngagementNotification[]>([]);
   const [pendingDeliveryHolds, setPendingDeliveryHolds] = useState<PendingDeliveryHold[]>([]);
   const [engagementReadiness, setEngagementReadiness] = useState<EngagementDeliveryReadiness | null>(null);
@@ -734,6 +969,15 @@ export default function App() {
     }
     return encryptedCount > 0;
   })();
+
+  const refreshWorkspaceOverview = async () => {
+    try {
+      setOverview(await invoke<WorkspaceOverview>("get_workspace_overview"));
+      setOverviewError(null);
+    } catch (reason) {
+      setOverviewError(reason instanceof Error ? reason.message : String(reason));
+    }
+  };
 
   const [inspectingDatabase, setInspectingDatabase] = useState<string | null>(null);
   const [schemaReports, setSchemaReports] = useState<Record<string, DatabaseSchemaReport>>({});
@@ -958,6 +1202,7 @@ export default function App() {
     try {
       await invoke(account.archivedAt ? "restore_source_account" : "archive_source_account", { accountId: account.id });
       setAccounts(await invoke<AccountSummary[]>("list_accounts"));
+      void refreshWorkspaceOverview();
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : String(reason));
     }
@@ -990,6 +1235,7 @@ export default function App() {
       setImportMessage(
         `同步完成：${report.accountsSucceeded}/${report.accountsSeen} 个账号成功，${report.accountsFailed} 个失败；${report.contactsSeen} 位联系人、${report.conversationsSeen} 个会话、${report.messagesSeen} 条消息。${failedAccounts.length ? ` 失败账号：${failedAccounts.join("、")}。` : ""}`
       );
+      void refreshWorkspaceOverview();
     } catch (reason) {
       setImportError(reason instanceof Error ? reason.message : String(reason));
     } finally {
@@ -1197,6 +1443,7 @@ export default function App() {
       });
       setNativeImportReports((current) => ({ ...current, [key]: result }));
       setAccounts(await invoke<AccountSummary[]>("list_accounts"));
+      void refreshWorkspaceOverview();
     } catch (reason) {
       setNativeImportErrors((current) => ({
         ...current,
@@ -1229,6 +1476,7 @@ export default function App() {
       });
       setNativeContactImportReports((current) => ({ ...current, [key]: report }));
       setAccounts(await invoke<AccountSummary[]>("list_accounts"));
+      void refreshWorkspaceOverview();
     } catch (reason) {
       setNativeContactImportErrors((current) => ({
         ...current,
@@ -1321,36 +1569,16 @@ export default function App() {
     }
   };
 
-  const loadLocalConversations = async (accountId: string) => {
-    if (!accountId) {
-      setLocalConversations([]);
+  const loadLocalTimeline = async (conversationId: string) => {
+    if (!conversationId) {
       setSelectedLocalConversationId("");
       setLocalTimeline([]);
       return;
     }
     setTimelineLoading(true);
     setTimelineError(null);
-    setSelectedLocalAccountId(accountId);
-    setSelectedLocalConversationId("");
-    setLocalTimeline([]);
-    try {
-      const rows = await invoke<LocalConversationSummary[]>("list_local_conversations", {
-        accountId,
-        limit: 300,
-      });
-      setLocalConversations(rows);
-    } catch (reason) {
-      setTimelineError(reason instanceof Error ? reason.message : String(reason));
-    } finally {
-      setTimelineLoading(false);
-    }
-  };
-
-  const loadLocalTimeline = async (conversationId: string) => {
-    if (!conversationId) return;
-    setTimelineLoading(true);
-    setTimelineError(null);
     setSelectedLocalConversationId(conversationId);
+    setLocalTimeline([]);
     try {
       const rows = await invoke<LocalTimelineMessage[]>("read_local_conversation_timeline", {
         conversationId,
@@ -1359,10 +1587,97 @@ export default function App() {
       setLocalTimeline(rows);
     } catch (reason) {
       setTimelineError(reason instanceof Error ? reason.message : String(reason));
+      setLocalTimeline([]);
     } finally {
       setTimelineLoading(false);
     }
   };
+
+  const loadLocalConversations = async (accountId: string, preferredConversationId?: string) => {
+    if (!accountId) {
+      setLocalConversations([]);
+      setSelectedLocalAccountId("");
+      setSelectedLocalConversationId("");
+      setLocalTimeline([]);
+      return;
+    }
+    setConversationsLoading(true);
+    setTimelineError(null);
+    setSelectedLocalAccountId(accountId);
+    setSelectedLocalConversationId("");
+    setLocalTimeline([]);
+    setConversationSearch("");
+    try {
+      const rows = await invoke<LocalConversationSummary[]>("list_local_conversations", {
+        accountId,
+        limit: 300,
+      });
+      setLocalConversations(rows);
+      const targetId =
+        (preferredConversationId && rows.find((item) => item.id === preferredConversationId)?.id) ||
+        rows[0]?.id ||
+        "";
+      if (targetId) await loadLocalTimeline(targetId);
+    } catch (reason) {
+      setLocalConversations([]);
+      setTimelineError(reason instanceof Error ? reason.message : String(reason));
+    } finally {
+      setConversationsLoading(false);
+    }
+  };
+
+  const openConversation = (accountId: string, conversationId: string) => {
+    if (activeView === "customers") {
+      void loadLocalConversations(accountId, conversationId);
+      return;
+    }
+    pendingConversationRef.current = { accountId, conversationId };
+    setActiveView("customers");
+  };
+
+  useEffect(() => {
+    if (activeView === "overview" || activeView === "customers" || activeView === "engagement") {
+      void refreshWorkspaceOverview();
+    }
+    if (activeView === "customers" && accounts.length > 0) {
+      const pending = pendingConversationRef.current;
+      pendingConversationRef.current = null;
+      if (pending) {
+        void loadLocalConversations(pending.accountId, pending.conversationId);
+        return;
+      }
+      const targetAccount =
+        accounts.find((account) => account.id === selectedLocalAccountId && !account.archivedAt) ||
+        accounts.find((account) => !account.archivedAt) ||
+        accounts[0];
+      if (targetAccount) {
+        void loadLocalConversations(targetAccount.id, selectedLocalConversationId || undefined);
+      }
+    }
+    // 仅在切换视图时刷新会话，避免覆盖当前筛选
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeView]);
+
+  useEffect(() => {
+    window.scrollTo({ top: 0 });
+  }, [activeView]);
+
+  useEffect(() => {
+    const element = timelineListRef.current;
+    if (!element || timelineLoading) return;
+    element.scrollTop = element.scrollHeight;
+  }, [selectedLocalConversationId, timelineLoading, localTimeline]);
+
+  useEffect(() => {
+    if (!selectedLocalAccountId) return;
+    const stillActive = accounts.some((account) => account.id === selectedLocalAccountId && !account.archivedAt);
+    if (!stillActive) {
+      setSelectedLocalAccountId("");
+      setLocalConversations([]);
+      setSelectedLocalConversationId("");
+      setLocalTimeline([]);
+    }
+  }, [accounts, selectedLocalAccountId]);
 
   const completeOnboarding = () => {
     try {
@@ -1399,6 +1714,32 @@ export default function App() {
       />
     );
   }
+
+  const selectedAccount =
+    accounts.find((account) => account.id === selectedLocalAccountId) ||
+    accounts.find((account) => !account.archivedAt) ||
+    null;
+  const selectedConversation =
+    localConversations.find((conversation) => conversation.id === selectedLocalConversationId) || null;
+  const normalizedConversationSearch = conversationSearch.trim().toLowerCase();
+  const filteredConversations = normalizedConversationSearch
+    ? localConversations.filter((conversation) => {
+        const haystack = `${conversationTitle(conversation)} ${cleanMessagePreview(conversation.lastMessagePreview)}`.toLowerCase();
+        return haystack.includes(normalizedConversationSearch);
+      })
+    : localConversations;
+  const timelineGroups = groupTimelineByDay(localTimeline);
+  const selectedMacNativeAccount =
+    nativeAccounts.find((item) => item.accountId === accounts.find((account) => account.id === selectedLocalAccountId)?.sourceAccountId) || null;
+  const selectedMediaMetadata = selectedMacNativeAccount ? mediaAccountMetadata[selectedMacNativeAccount.accountPath] : undefined;
+  const selectedDecodeCandidates = selectedMediaMetadata
+    ? selectedMediaMetadata.uinCandidates.slice(0, 3).flatMap((uin) =>
+        selectedMediaMetadata.accountNameCandidates.slice(0, 2).map((name) => ({ uin: uin.value, accountName: name.value }))
+      )
+    : [];
+  const accessibilityTreeStats = countAccessibilityNodes(wechatAccessibilityTree);
+  const workspaceAccountCount = overview?.accountCount ?? accounts.length;
+  const hasWorkspaceData = workspaceAccountCount > 0;
 
   return (
     <div className="app-shell">
@@ -1465,27 +1806,146 @@ export default function App() {
               <span className="hero-chip"><i className="chip-dot" aria-hidden="true" />不会自动发送消息</span>
             </div>
           </section>
-          <div className="stat-grid" aria-label="工作台概览">
+          {overviewError && <p className="error-text">读取工作台数据失败：{overviewError}</p>}
+          {!hasWorkspaceData && (
+            <section className="empty-data-card">
+              <div className="empty-data-icon" aria-hidden="true">
+                <svg width="34" height="34" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
+                  <path d="M21 12a8.5 8.5 0 0 1-12.6 7.4L3 21l1.6-5.2A8.5 8.5 0 1 1 21 12Z" />
+                  <path d="M8.5 11.5h7M8.5 15h4.5" />
+                </svg>
+              </div>
+              <div className="empty-data-copy">
+                <p className="eyebrow">GET STARTED</p>
+                <h2>还没有本地会话数据</h2>
+                <p>wxflow 已经准备好。先在「数据引擎」捕获并保存微信密钥，再导入消息与联系人；也可以导入 JSON Bundle 开始体验。</p>
+                <ol className="empty-data-steps">
+                  <li><em>01</em><span>在数据引擎捕获并保存本机微信密钥</span></li>
+                  <li><em>02</em><span>导入消息与联系人到本地客户库</span></li>
+                  <li><em>03</em><span>在客户与会话中查看时间线与跟进线索</span></li>
+                </ol>
+                <div className="empty-data-actions">
+                  <button type="button" className="primary-cta" onClick={() => setActiveView("engine")}>去数据引擎导入</button>
+                  <button type="button" onClick={() => setActiveView("customers")}>查看客户与会话</button>
+                </div>
+              </div>
+            </section>
+          )}
+          <div className="stat-grid workspace-stats" aria-label="工作台概览">
             <div className="stat-card accent">
               <span>本地账号</span>
-              <strong>{accounts.length}</strong>
-              <small>已导入或已发现的微信账号</small>
+              <strong>{formatCompactCount(workspaceAccountCount)}</strong>
+              <small>{hasWorkspaceData ? friendlyAccountName(overview?.activeAccountName, overview?.activeAccountId) : "等待接入微信账号"}</small>
             </div>
-            <div className="stat-card warn">
+            <div className="stat-card">
+              <span>联系人</span>
+              <strong>{formatCompactCount(overview?.contactCount ?? 0)}</strong>
+              <small>本机微信通讯录或 JSON 导入</small>
+            </div>
+            <div className="stat-card">
+              <span>会话</span>
+              <strong>{formatCompactCount(overview?.conversationCount ?? 0)}</strong>
+              <small>单聊与群聊，可按账号筛选</small>
+            </div>
+            <div className="stat-card">
+              <span>消息</span>
+              <strong>{formatCompactCount(overview?.messageCount ?? 0)}</strong>
+              <small>本地只读保存，保留来源</small>
+            </div>
+          </div>
+          <div className="insight-strip" aria-label="互动队列概览">
+            <button type="button" className="insight-card warn" onClick={() => setActiveView("engagement")}>
               <span>待确认策略</span>
               <strong>{pendingEngagementPlans.length}</strong>
               <small>审核通过后才会进入受限队列</small>
-            </div>
-            <div className="stat-card">
+            </button>
+            <button type="button" className="insight-card" onClick={() => setActiveView("engagement")}>
               <span>未读通知</span>
               <strong>{engagementNotifications.length}</strong>
               <small>互动与投递提醒</small>
-            </div>
-            <div className="stat-card">
+            </button>
+            <button type="button" className="insight-card" onClick={() => setActiveView("engagement")}>
               <span>待发送队列</span>
               <strong>{engagementReadiness ? engagementReadiness.queue.queued + engagementReadiness.queue.sending : "—"}</strong>
               <small>{engagementReadiness ? `已确认送达 ${engagementReadiness.queue.sent} 条` : "正在读取服务状态"}</small>
-            </div>
+            </button>
+          </div>
+          <div className="workspace-grid">
+            <section className="workspace-panel recent-panel">
+              <div className="section-heading">
+                <div>
+                  <p className="eyebrow">RECENT CONVERSATIONS</p>
+                  <h2>最近会话</h2>
+                </div>
+                <button type="button" className="secondary-button" onClick={() => setActiveView("customers")}>查看全部会话</button>
+              </div>
+              {overview && overview.recentConversations.length > 0 ? (
+                <div className="recent-conversation-list">
+                  {overview.recentConversations.slice(0, 6).map((item) => (
+                    <button
+                      type="button"
+                      className="recent-conversation"
+                      key={item.id}
+                      onClick={() => openConversation(item.accountId, item.id)}
+                    >
+                      <span className={`conversation-avatar tone-${conversationTone(item.id)}`}>
+                        {conversationInitial(conversationTitle(item), item.conversationType)}
+                      </span>
+                      <span className="recent-conversation-main">
+                        <span className="recent-conversation-top">
+                          <strong>{conversationTitle(item)}</strong>
+                          <em>{item.conversationType === "group" ? "群聊" : item.conversationType === "direct" ? "单聊" : "会话"}</em>
+                          <time>{formatRelativeTime(item.lastMessageAt)}</time>
+                        </span>
+                        <span className="recent-conversation-preview">{cleanMessagePreview(item.lastMessagePreview)}</span>
+                      </span>
+                      <span className="recent-conversation-count">{formatCompactCount(item.messageCount)} 条</span>
+                    </button>
+                  ))}
+                </div>
+              ) : (
+                <div className="inline-empty-state">
+                  <span className="inline-empty-icon" aria-hidden="true">···</span>
+                  <div>
+                    <strong>还没有已导入的会话</strong>
+                    <p>在数据引擎导入微信消息后，最近的沟通会显示在这里。</p>
+                  </div>
+                  <button type="button" onClick={() => setActiveView("engine")}>去导入数据</button>
+                </div>
+              )}
+            </section>
+            <aside className="workspace-panel account-spotlight">
+              <p className="eyebrow">ACTIVE SOURCE</p>
+              <h2>当前数据源</h2>
+              {overview?.activeAccountName ? (
+                <>
+                  <div className="source-card">
+                    <span className={`conversation-avatar tone-${conversationTone(overview.activeAccountId || overview.activeAccountName)}`}>
+                      {Array.from(friendlyAccountName(overview.activeAccountName, overview.activeAccountId))[0]?.toUpperCase() || "微"}
+                    </span>
+                    <div title={overview.activeAccountId || undefined}>
+                      <strong>{friendlyAccountName(overview.activeAccountName, overview.activeAccountId)}</strong>
+                      <span>{overview.activeAccountSource === "wechat-native" ? "本机微信 · 只读导入" : overview.activeAccountSource || "本地数据源"}</span>
+                    </div>
+                    <em className="source-state">已接入</em>
+                  </div>
+                  <dl className="source-facts">
+                    <div><dt>联系人</dt><dd>{formatCompactCount(overview.contactCount)}</dd></div>
+                    <div><dt>会话</dt><dd>{formatCompactCount(overview.conversationCount)}</dd></div>
+                    <div><dt>消息</dt><dd>{formatCompactCount(overview.messageCount)}</dd></div>
+                  </dl>
+                  <p className="source-note">
+                    最近同步：{overview.lastSyncAt ? formatFullDateTime(overview.lastSyncAt) : "刚刚完成导入"}
+                  </p>
+                </>
+              ) : (
+                <p className="source-empty">还没有接入账号。打开数据引擎扫描并导入本机微信数据。</p>
+              )}
+              <div className="source-actions">
+                <button type="button" onClick={() => setActiveView("customers")}>查看客户会话</button>
+                <button type="button" onClick={() => setActiveView("engine")}>打开数据引擎</button>
+              </div>
+            </aside>
           </div>
           <div className="quick-actions" aria-label="快捷入口">
             <button type="button" onClick={() => setActiveView("engagement")}>
@@ -1582,84 +2042,276 @@ export default function App() {
               <span className="connection-state">{pendingEngagementPlans.length} 项策略 · {engagementNotifications.length} 条通知</span>
             </div>
             <p className="muted">助手可在后台生成批量互动方案；你只需审核策略范围和抽样内容。未确认的方案不会发送。确认后进入受限队列，不代表已经送达。</p>
-            {wechatAutomationReadiness && <div className="schema-report">
-              <strong>本机微信自动化环境：{wechatAutomationReadiness.readyForUiInspection ? "可进行界面探测" : "尚未就绪"}</strong>
-              <small>平台：{wechatAutomationReadiness.platform} · 微信进程：{wechatAutomationReadiness.wechatProcessDetected ? "已检测到" : "未检测到"} · 辅助功能权限：{wechatAutomationReadiness.accessibilityPermission ? "已授权" : "未授权"}</small>
-              <small>{wechatAutomationReadiness.reason}</small>
-              <small>界面探测就绪不等于发送就绪；只有通过收件人核验和真实回执验证后才会开放发送。</small>
-              <button type="button" disabled={engagementBusy || !wechatAutomationReadiness.readyForUiInspection} onClick={() => void inspectWeChatAccessibilityTree()}>只读检查微信控件树</button>
-              {wechatAccessibilityTree && <>
-                <button type="button" disabled={engagementBusy} onClick={() => void copyWeChatAccessibilityTree()}>复制诊断结果（分享前请检查）</button>
-                <pre className="engagement-accessibility-tree">{wechatAccessibilityTree}</pre>
-              </>}
-            </div>}
-            {engagementReadiness && <div className="schema-report">
-              <strong>微信发送通道：{engagementReadiness.automaticSendReady ? "已登记安全能力" : "尚未接通"}</strong>
-              <small>{engagementReadiness.reason}</small>
-              <small>当前平台：{engagementReadiness.hostPlatform} · 队列：待发送 {engagementReadiness.queue.queued} / 发送中 {engagementReadiness.queue.sending} / 已确认送达 {engagementReadiness.queue.sent} / 结果待核对 {engagementReadiness.queue.outcomeUnknown} / 失败 {engagementReadiness.queue.failed}</small>
-              <small>即使策略已批准，发送执行器仍保持关闭；不会把排队状态误报为发送成功。</small>
-            </div>}
-            {pendingDeliveryHolds.length > 0 && <div className="schema-report">
-              <strong>需要人工核对的发送任务（{pendingDeliveryHolds.length}）</strong>
-              <small>发送结果不确定时不会自动重发。请先查看微信聊天记录，再选择核对结果。</small>
-              {pendingDeliveryHolds.map((item) => <div className="engagement-draft" key={item.itemId}>
-                <strong>{item.recipientName} · {item.planTitle}</strong>
-                <p>{item.messageText}</p>
-                <small>尝试次数：{item.attemptCount} · 原因：{item.reason}</small>
-                {item.resolution === "pending" ? <div className="engagement-actions">
-                  <button type="button" disabled={engagementBusy} onClick={() => void reconcileDeliveryHold(item.itemId, "sent")}>我已核实：微信中已发送</button>
-                  <button type="button" disabled={engagementBusy} onClick={() => void reconcileDeliveryHold(item.itemId, "not_sent")}>我已核实：微信中未发送</button>
-                </div> : <div className="engagement-actions">
-                  <small>已核实未发送；不会自动重发。</small>
-                  <button type="button" disabled={engagementBusy} onClick={() => void retryReconciledDelivery(item.itemId)}>确认重新排队</button>
-                </div>}
-              </div>)}
-            </div>}
+
+            <div className="engagement-summary-grid">
+              <div className="engagement-stat">
+                <span>自动化环境</span>
+                <strong>{wechatAutomationReadiness ? (wechatAutomationReadiness.readyForUiInspection ? "可界面探测" : "尚未就绪") : "检测中"}</strong>
+                <small>{wechatAutomationReadiness ? `平台 ${wechatAutomationReadiness.platform}` : "正在读取环境状态"}</small>
+              </div>
+              <div className="engagement-stat">
+                <span>微信发送通道</span>
+                <strong>{engagementReadiness ? (engagementReadiness.automaticSendReady ? "已登记能力" : "尚未接通") : "读取中"}</strong>
+                <small>当前不会自动发送消息</small>
+              </div>
+              <div className="engagement-stat warn">
+                <span>待确认策略</span>
+                <strong>{pendingEngagementPlans.length}</strong>
+                <small>整批审核后才会进入受限队列</small>
+              </div>
+              <div className="engagement-stat">
+                <span>人工核对</span>
+                <strong>{pendingDeliveryHolds.length}</strong>
+                <small>发送结果待核实的任务</small>
+              </div>
+            </div>
+
+            {wechatAutomationReadiness && (
+              <div className="automation-panel">
+                <div className="automation-panel-head">
+                  <div>
+                    <p className="eyebrow">WECHAT AUTOMATION</p>
+                    <h3>本机微信自动化环境</h3>
+                  </div>
+                  <span className={wechatAutomationReadiness.readyForUiInspection ? "status-pill ok" : "status-pill warn"}>
+                    {wechatAutomationReadiness.readyForUiInspection ? "可进行界面探测" : "尚未就绪"}
+                  </span>
+                </div>
+                <div className="status-chip-row">
+                  <span className="status-chip"><i className={wechatAutomationReadiness.accessibilityPermission ? "chip-indicator ok" : "chip-indicator warn"} />辅助功能权限：{wechatAutomationReadiness.accessibilityPermission ? "已授权" : "未授权"}</span>
+                  <span className="status-chip"><i className={wechatAutomationReadiness.wechatProcessDetected ? "chip-indicator ok" : "chip-indicator warn"} />微信进程：{wechatAutomationReadiness.wechatProcessDetected ? "已检测到" : "未检测到"}</span>
+                  <span className="status-chip">平台：{wechatAutomationReadiness.platform}</span>
+                </div>
+                <p className="automation-reason">{wechatAutomationReadiness.reason}</p>
+                <p className="automation-note">界面探测就绪不等于发送就绪；只有通过收件人核验和真实回执验证后才会开放发送。</p>
+                <div className="engagement-actions">
+                  <button type="button" disabled={engagementBusy || !wechatAutomationReadiness.readyForUiInspection} onClick={() => void inspectWeChatAccessibilityTree()}>只读检查微信控件树</button>
+                </div>
+                {wechatAccessibilityTree && (
+                  <div className="tree-result">
+                    <div className="tree-result-head">
+                      <div>
+                        <strong>控件树诊断结果</strong>
+                        <small>{accessibilityTreeStats ? `已读取 ${accessibilityTreeStats.nodes} 个节点、${accessibilityTreeStats.buttons} 个按钮` : "已读取微信控件树"}</small>
+                      </div>
+                      <button type="button" disabled={engagementBusy} onClick={() => void copyWeChatAccessibilityTree()}>复制诊断结果（分享前请检查）</button>
+                    </div>
+                    <details className="tree-details">
+                      <summary>查看完整控件树（JSON）</summary>
+                      <pre className="engagement-accessibility-tree">{wechatAccessibilityTree}</pre>
+                    </details>
+                  </div>
+                )}
+              </div>
+            )}
+
+            {engagementReadiness && (
+              <div className="automation-panel">
+                <div className="automation-panel-head">
+                  <div>
+                    <p className="eyebrow">WECHAT DELIVERY</p>
+                    <h3>微信发送通道</h3>
+                  </div>
+                  <span className={engagementReadiness.automaticSendReady ? "status-pill ok" : "status-pill warn"}>
+                    {engagementReadiness.automaticSendReady ? "已登记安全能力" : "尚未接通"}
+                  </span>
+                </div>
+                <p className="automation-reason">{engagementReadiness.reason}</p>
+                <div className="queue-grid">
+                  <div><span>待发送</span><strong>{engagementReadiness.queue.queued}</strong></div>
+                  <div><span>发送中</span><strong>{engagementReadiness.queue.sending}</strong></div>
+                  <div><span>已确认送达</span><strong>{engagementReadiness.queue.sent}</strong></div>
+                  <div><span>结果待核对</span><strong>{engagementReadiness.queue.outcomeUnknown}</strong></div>
+                  <div><span>失败</span><strong>{engagementReadiness.queue.failed}</strong></div>
+                </div>
+                <p className="automation-note">当前平台：{engagementReadiness.hostPlatform}。即使策略已批准，发送执行器仍保持关闭；不会把排队状态误报为发送成功。</p>
+              </div>
+            )}
+
+            {pendingDeliveryHolds.length > 0 && (
+              <section className="engagement-section">
+                <div className="engagement-section-head">
+                  <h3>需要人工核对的发送任务</h3>
+                  <span className="count-pill">{pendingDeliveryHolds.length}</span>
+                </div>
+                <p className="muted compact">发送结果不确定时不会自动重发。请先查看微信聊天记录，再选择核对结果。</p>
+                {pendingDeliveryHolds.map((item) => (
+                  <article className="hold-card engagement-draft" key={item.itemId}>
+                    <div className="hold-card-head">
+                      <div>
+                        <strong>{item.recipientName}</strong>
+                        <small>{item.planTitle}</small>
+                      </div>
+                      <span className="status-pill warn">待核对</span>
+                    </div>
+                    <p className="hold-message">{item.messageText}</p>
+                    <div className="hold-meta">
+                      <span>尝试次数：{item.attemptCount}</span>
+                      <span>原因：{item.reason}</span>
+                    </div>
+                    {item.resolution === "pending" ? (
+                      <div className="engagement-actions">
+                        <button type="button" disabled={engagementBusy} onClick={() => void reconcileDeliveryHold(item.itemId, "sent")}>我已核实：微信中已发送</button>
+                        <button type="button" disabled={engagementBusy} onClick={() => void reconcileDeliveryHold(item.itemId, "not_sent")}>我已核实：微信中未发送</button>
+                      </div>
+                    ) : (
+                      <div className="engagement-actions">
+                        <small>已核实未发送；不会自动重发。</small>
+                        <button type="button" disabled={engagementBusy} onClick={() => void retryReconciledDelivery(item.itemId)}>确认重新排队</button>
+                      </div>
+                    )}
+                  </article>
+                ))}
+              </section>
+            )}
+
             {engagementError && <p className="error-text">{engagementError}</p>}
-            {engagementNotifications.length > 0 && <div className="schema-report">
-              <strong>通知</strong>
-              {engagementNotifications.map((item) => <div key={item.notificationId} className="engagement-notification">
-                <div><strong>{item.title}</strong><small>{item.body} · {item.createdAt}</small></div>
-                <button type="button" onClick={() => void markEngagementNotificationRead(item.notificationId)}>已读</button>
-              </div>)}
-            </div>}
-            {pendingEngagementPlans.length > 0 ? pendingEngagementPlans.map((plan) => <div className="schema-report" key={plan.planId}>
-              <strong>{plan.title} · {plan.recipientCount.toLocaleString()} 位客户</strong>
-              <small>目标：{plan.objective}</small><small>策略依据：{plan.rationale}</small>
-              <small>限速：每天 {plan.maxPerDay} 条、每小时 {plan.maxPerHour} 条；免打扰：{plan.quietHoursStart && plan.quietHoursEnd ? plan.quietHoursStart + "-" + plan.quietHoursEnd + "（" + (plan.quietHoursTimezone || "时区未配置") + "）" : "未设置"}</small>
-              <small>当前状态：{plan.status === "pending_approval" ? "待确认" : plan.status === "approved" ? "执行已授权" : "已暂停"}</small>
-              <div className="engagement-actions">
-                <button type="button" disabled={engagementBusy} onClick={() => void openEngagementPreview(plan.planId)}>查看方案抽样与证据</button>
-                {plan.status === "approved" && <button type="button" disabled={engagementBusy} onClick={() => void controlEngagementPlan(plan.planId, "pause")}>暂停</button>}
-                {plan.status === "paused" && <button type="button" disabled={engagementBusy} onClick={() => void controlEngagementPlan(plan.planId, "resume")}>恢复</button>}
-                <button type="button" disabled={engagementBusy} onClick={() => void controlEngagementPlan(plan.planId, "cancel")}>取消策略</button>
+
+            {engagementNotifications.length > 0 && (
+              <section className="engagement-section">
+                <div className="engagement-section-head">
+                  <h3>通知</h3>
+                  <span className="count-pill">{engagementNotifications.length}</span>
+                </div>
+                <div className="notification-list">
+                  {engagementNotifications.map((item) => (
+                    <article key={item.notificationId} className="engagement-notification">
+                      <span className="notification-dot" aria-hidden="true" />
+                      <div>
+                        <strong>{item.title}</strong>
+                        <small>{item.body}</small>
+                        <time>{formatRelativeTime(item.createdAt)}</time>
+                      </div>
+                      <button type="button" onClick={() => void markEngagementNotificationRead(item.notificationId)}>已读</button>
+                    </article>
+                  ))}
+                </div>
+              </section>
+            )}
+
+            <section className="engagement-section">
+              <div className="engagement-section-head">
+                <h3>互动策略</h3>
+                <span className="count-pill">{pendingEngagementPlans.length}</span>
               </div>
-            </div>) : <p className="muted">目前没有待确认的互动策略。</p>}
-            {engagementPreview && <div className="schema-report engagement-preview">
-              <strong>方案预览：{engagementPreview.title}</strong>
-              <small>整批 {engagementPreview.recipientCount.toLocaleString()} 位客户；当前筛选 {engagementPreview.totalMatching.toLocaleString()} 位。</small>
-              <small>当前筛选汇总：待确认 {engagementPreview.summary.awaitingApproval} · 待发送 {engagementPreview.summary.queued} · 已确认发送 {engagementPreview.summary.sent} · 已预约 {engagementPreview.summary.scheduled} · 有证据 {engagementPreview.summary.withEvidence}</small>
-              <small>{engagementPreview.approvalScope}</small>
-              <div className="engagement-actions">
-                <input aria-label="按客户名称或备注筛选" placeholder="筛选客户名称 / 备注" value={engagementRecipientQuery} onChange={(event) => setEngagementRecipientQuery(event.target.value)} />
-                <button type="button" disabled={engagementBusy} onClick={() => void openEngagementPreview(engagementPreview.planId, 0)}>筛选</button>
-              </div>
-              {engagementPreview.items.map((item) => <div className="engagement-draft" key={item.itemId}>
-                <strong>{item.recipientName}</strong><small>{item.rationale}</small><p>{item.messageText}</p>
-                <small>状态：{item.status} · 预约：{item.scheduledAt ?? "未预约"}</small>
-                {item.evidence.map((evidence) => <small key={evidence.messageId}>依据：{evidence.content ?? "非文本消息"} · {evidence.createdAt}</small>)}
-              </div>)}
-              <div className="engagement-actions">
-                <button type="button" disabled={engagementBusy || engagementPreview.offset===0} onClick={() => void openEngagementPreview(engagementPreview.planId, Math.max(0,engagementPreview.offset-engagementPreview.limit))}>上一页</button>
-                <small>{engagementPreview.totalMatching===0 ? 0 : engagementPreview.offset+1}–{Math.min(engagementPreview.offset+engagementPreview.items.length,engagementPreview.totalMatching)} / {engagementPreview.totalMatching}</small>
-                <button type="button" disabled={engagementBusy || !engagementPreview.hasMore} onClick={() => void openEngagementPreview(engagementPreview.planId,engagementPreview.offset+engagementPreview.limit)}>下一页</button>
-              </div>
-              {engagementPreview.status === "pending_approval" && <div className="engagement-actions">
-                <button type="button" disabled={engagementBusy} onClick={() => void reviewEngagementPlan(engagementPreview.planId, "approve")}>确认整批策略并排队</button>
-                <button type="button" disabled={engagementBusy} onClick={() => void reviewEngagementPlan(engagementPreview.planId, "reject")}>拒绝整批策略</button>
-              </div>}
-              <small>确认范围是整批不可变方案，不是当前页。发送执行器与微信发送适配器尚未接通，当前不会实际发送。</small>
-            </div>}
+              {pendingEngagementPlans.length > 0 ? (
+                <div className="plan-list">
+                  {pendingEngagementPlans.map((plan) => (
+                    <article
+                      className={`plan-card engagement-plan ${plan.status === "pending_approval" ? "is-pending" : plan.status === "paused" ? "is-paused" : "is-approved"}`}
+                      key={plan.planId}
+                    >
+                      <div className="plan-card-head">
+                        <div>
+                          <strong>{plan.title}</strong>
+                          <small>{plan.recipientCount.toLocaleString()} 位客户 · 创建于 {formatRelativeTime(plan.createdAt)}</small>
+                        </div>
+                        <span className={`plan-status ${plan.status === "pending_approval" ? "warn" : plan.status === "paused" ? "paused" : "ok"}`}>
+                          {plan.status === "pending_approval" ? "待确认" : plan.status === "approved" ? "执行已授权" : "已暂停"}
+                        </span>
+                      </div>
+                      <div className="plan-metrics">
+                        <div><span>目标客户</span><strong>{plan.recipientCount.toLocaleString()}</strong></div>
+                        <div><span>每日上限</span><strong>{plan.maxPerDay} 条</strong></div>
+                        <div><span>每小时上限</span><strong>{plan.maxPerHour} 条</strong></div>
+                        <div><span>免打扰</span><strong>{plan.quietHoursStart && plan.quietHoursEnd ? `${plan.quietHoursStart}-${plan.quietHoursEnd}` : "未设置"}</strong></div>
+                      </div>
+                      <dl className="plan-detail">
+                        <div><dt>目标</dt><dd>{plan.objective}</dd></div>
+                        <div><dt>策略依据</dt><dd>{plan.rationale}</dd></div>
+                        <div><dt>时区</dt><dd>{plan.quietHoursStart && plan.quietHoursEnd ? (plan.quietHoursTimezone || "时区未配置") : "未配置免打扰"}</dd></div>
+                      </dl>
+                      <div className="engagement-actions">
+                        <button type="button" disabled={engagementBusy} onClick={() => void openEngagementPreview(plan.planId)}>查看方案抽样与证据</button>
+                        {plan.status === "approved" && <button type="button" disabled={engagementBusy} onClick={() => void controlEngagementPlan(plan.planId, "pause")}>暂停</button>}
+                        {plan.status === "paused" && <button type="button" disabled={engagementBusy} onClick={() => void controlEngagementPlan(plan.planId, "resume")}>恢复</button>}
+                        <button type="button" disabled={engagementBusy} onClick={() => void controlEngagementPlan(plan.planId, "cancel")}>取消策略</button>
+                      </div>
+                    </article>
+                  ))}
+                </div>
+              ) : (
+                <div className="inline-empty-state">
+                  <span className="inline-empty-icon" aria-hidden="true">✓</span>
+                  <div>
+                    <strong>目前没有待确认的互动策略</strong>
+                    <p>助手生成新的批量互动方案后会显示在这里，审核前不会发送。</p>
+                  </div>
+                  <button type="button" onClick={() => setActiveView("customers")}>查看客户会话</button>
+                </div>
+              )}
+            </section>
+
+            {engagementPreview && (
+              <section className="engagement-preview">
+                <div className="engagement-section-head">
+                  <div>
+                    <p className="eyebrow">PLAN PREVIEW</p>
+                    <h3>方案预览：{engagementPreview.title}</h3>
+                  </div>
+                  <span className="count-pill">已加载 {engagementPreview.items.length} 条</span>
+                </div>
+                <p className="muted compact">整批 {engagementPreview.recipientCount.toLocaleString()} 位客户；当前筛选 {engagementPreview.totalMatching.toLocaleString()} 位。</p>
+                <div className="preview-summary-grid">
+                  <div><span>待确认</span><strong>{engagementPreview.summary.awaitingApproval}</strong></div>
+                  <div><span>待发送</span><strong>{engagementPreview.summary.queued}</strong></div>
+                  <div><span>已确认发送</span><strong>{engagementPreview.summary.sent}</strong></div>
+                  <div><span>已预约</span><strong>{engagementPreview.summary.scheduled}</strong></div>
+                  <div><span>有证据</span><strong>{engagementPreview.summary.withEvidence}</strong></div>
+                </div>
+                <div className="preview-scope-box">
+                  <span>确认范围</span>
+                  <p>{engagementPreview.approvalScope}</p>
+                </div>
+                <div className="engagement-actions">
+                  <input aria-label="按客户名称或备注筛选" placeholder="筛选客户名称 / 备注" value={engagementRecipientQuery} onChange={(event) => setEngagementRecipientQuery(event.target.value)} />
+                  <button type="button" disabled={engagementBusy} onClick={() => void openEngagementPreview(engagementPreview.planId, 0)}>筛选</button>
+                </div>
+                {engagementPreview.items.length > 0 ? (
+                  <div className="preview-item-list">
+                    {engagementPreview.items.map((item) => (
+                      <article className="engagement-draft preview-item" key={item.itemId}>
+                        <div className="preview-item-head">
+                          <div>
+                            <strong>{item.recipientName}</strong>
+                            <small>{item.rationale}</small>
+                          </div>
+                          <span className="preview-item-status">{item.status === "awaiting_approval" ? "待确认" : item.status}</span>
+                        </div>
+                        <p className="preview-message">{item.messageText}</p>
+                        <div className="preview-item-meta">
+                          <span>预约：{item.scheduledAt ? formatFullDateTime(item.scheduledAt) : "未预约"}</span>
+                        </div>
+                        {item.evidence.length > 0 && (
+                          <div className="preview-evidence">
+                            {item.evidence.map((evidence) => (
+                              <small key={evidence.messageId}>依据：{evidence.content ?? "非文本消息"} · {formatFullDateTime(evidence.createdAt)}</small>
+                            ))}
+                          </div>
+                        )}
+                      </article>
+                    ))}
+                  </div>
+                ) : (
+                  <div className="inline-empty-state">
+                    <span className="inline-empty-icon" aria-hidden="true">···</span>
+                    <div><strong>没有匹配的客户</strong><p>调整筛选关键词后再查看抽样内容。</p></div>
+                  </div>
+                )}
+                <div className="engagement-actions preview-pagination">
+                  <button type="button" disabled={engagementBusy || engagementPreview.offset === 0} onClick={() => void openEngagementPreview(engagementPreview.planId, Math.max(0, engagementPreview.offset - engagementPreview.limit))}>上一页</button>
+                  <small>{engagementPreview.totalMatching === 0 ? 0 : engagementPreview.offset + 1}–{Math.min(engagementPreview.offset + engagementPreview.items.length, engagementPreview.totalMatching)} / {engagementPreview.totalMatching}</small>
+                  <button type="button" disabled={engagementBusy || !engagementPreview.hasMore} onClick={() => void openEngagementPreview(engagementPreview.planId, engagementPreview.offset + engagementPreview.limit)}>下一页</button>
+                </div>
+                {engagementPreview.status === "pending_approval" && (
+                  <div className="engagement-actions preview-approval-actions">
+                    <button type="button" disabled={engagementBusy} onClick={() => void reviewEngagementPlan(engagementPreview.planId, "approve")}>确认整批策略并排队</button>
+                    <button type="button" disabled={engagementBusy} onClick={() => void reviewEngagementPlan(engagementPreview.planId, "reject")}>拒绝整批策略</button>
+                  </div>
+                )}
+                <p className="automation-note">确认范围是整批不可变方案，不是当前页。发送执行器与微信发送适配器尚未接通，当前不会实际发送。</p>
+              </section>
+            )}
           </section>
         </div>
 
@@ -1676,10 +2328,15 @@ export default function App() {
                 {accounts.map((account) => (
                   <article className="account-row" key={account.id}>
                     <div className="account-main">
-                      <strong>{account.displayName || account.sourceAccountId}</strong>
-                      <span>{account.sourceType} · 实例 {account.sourceInstanceId} · {account.sourceAccountId}</span>
+                      <strong>{friendlyAccountName(account.displayName, account.sourceAccountId)}</strong>
+                      <span>
+                        {account.sourceType}
+                        {account.sourceInstanceId && account.sourceInstanceId !== account.sourceAccountId ? ` · 实例 ${account.sourceInstanceId}` : ""}
+                        {" · "}
+                        {account.sourceAccountId}
+                      </span>
                     </div>
-                    <span className={account.archivedAt ? "account-state" : account.syncState === "completed" ? "account-state complete" : account.syncState === "failed" ? "account-state failed" : "account-state"}>{account.archivedAt ? "已归档" : account.syncState}</span>
+                    <span className={account.archivedAt ? "account-state" : account.syncState === "completed" ? "account-state complete" : account.syncState === "failed" ? "account-state failed" : "account-state"}>{accountSyncStateLabel(account)}</span>
                     <button type="button" className="secondary-button" onClick={() => void toggleAccountArchive(account)}>{account.archivedAt ? "恢复账号" : "归档账号"}</button>
                     {account.archivedAt && <p className="muted account-error">归档于 {account.archivedAt}；本地消息和客户历史均保留。</p>}
                     {account.syncState === "running" && account.syncStage && <small className="muted">同步阶段：{({ contacts: "联系人", conversations: "会话", messages: "消息" } as Record<string, string>)[account.syncStage] ?? account.syncStage}</small>}
@@ -1695,14 +2352,14 @@ export default function App() {
               <span className="connection-state">本地只读</span>
             </div>
             <p className="import-description">按账号查看已导入的会话。消息正文、发送方向、时间和已关联附件来自本地客户库；不会读取或修改微信原始数据。</p>
-            <div className="timeline-controls">
+            <div className="timeline-controls inbox-toolbar">
               <label>
                 <span>微信账号</span>
                 <select value={selectedLocalAccountId} onChange={(event) => void loadLocalConversations(event.target.value)}>
                   <option value="">选择本地账号</option>
                   {accounts.map((account) => (
                     <option key={account.id} value={account.id}>
-                      {(account.displayName || account.sourceAccountId) + " · " + account.sourceType}
+                      {friendlyAccountName(account.displayName, account.sourceAccountId) + (isRawWechatIdentifier(account.displayName) ? "（" + shortIdentifier(account.sourceAccountId) + "）" : "") + " · " + (account.archivedAt ? "已归档 · " : "") + account.sourceType}
                     </option>
                   ))}
                 </select>
@@ -1713,87 +2370,199 @@ export default function App() {
                   <option value="">选择会话</option>
                   {localConversations.map((conversation) => (
                     <option key={conversation.id} value={conversation.id}>
-                      {(conversation.title || conversation.id) + " · " + conversation.messageCount + " 条"}
+                      {conversationTitle(conversation) + " · " + conversation.messageCount + " 条"}
                     </option>
                   ))}
                 </select>
               </label>
-              <button type="button" disabled={!selectedLocalAccountId || timelineLoading} onClick={() => void loadLocalConversations(selectedLocalAccountId)}>
+              <button type="button" disabled={!selectedLocalAccountId || timelineLoading} onClick={() => void loadLocalConversations(selectedLocalAccountId, selectedLocalConversationId || undefined)}>
                 {timelineLoading ? "读取中…" : "刷新会话"}
               </button>
             </div>
             {timelineError && <p className="error-text">{timelineError}</p>}
-            {selectedLocalAccountId && !localConversations.length && !timelineLoading && !timelineError && (
-              <p className="muted">该账号暂时没有已导入的会话。</p>
+            {!selectedLocalAccountId && (
+              <div className="inline-empty-state">
+                <span className="inline-empty-icon" aria-hidden="true">···</span>
+                <div>
+                  <strong>选择一个微信账号开始查看</strong>
+                  <p>{accounts.length ? "从上方选择账号，会话列表会自动加载最新消息。" : "当前还没有已导入账号，请先到数据引擎完成导入。"}</p>
+                </div>
+                {!accounts.length && <button type="button" onClick={() => setActiveView("engine")}>去数据引擎</button>}
+              </div>
             )}
-            {selectedLocalConversationId && (
-              <div className="timeline-list">
-                {!localTimeline.length && !timelineLoading && <p className="muted">该会话没有已导入的消息。</p>}
-                {localTimeline.map((message) => {
-                  const nativeAccount = nativeAccounts.find((item) =>
-                    accounts.find((account) => account.id === selectedLocalAccountId)?.sourceAccountId === item.accountId
-                  );
-                  const mediaMetadata = nativeAccount ? mediaAccountMetadata[nativeAccount.accountPath] : undefined;
-                  const decodeCandidates = mediaMetadata
-                    ? mediaMetadata.uinCandidates.slice(0, 3).flatMap((uin) =>
-                        mediaMetadata.accountNameCandidates.slice(0, 2).map((name) => ({ uin: uin.value, accountName: name.value }))
-                      )
-                    : [];
-                  return (
-                    <article className={`timeline-message ${message.direction === "outgoing" ? "outgoing" : message.direction === "incoming" ? "incoming" : ""}`} key={message.id}>
-                      <div className="timeline-message-heading">
-                        <strong>{message.senderName || (message.direction === "outgoing" ? "我方账号" : "发送者未知")}</strong>
-                        <span>{message.direction === "outgoing" ? "发出" : message.direction === "incoming" ? "收到" : "方向未知"} · {message.messageType}</span>
-                        <time>{message.createdAt}</time>
-                      </div>
-                      <p className="timeline-body">{message.contentText || "（无文本内容）"}</p>
-                      {!!message.attachments.length && (
-                        <div className="timeline-attachments">
-                          {message.attachments.map((attachment) => {
-                            const previewButtons = attachment.resourceKind === "image" && nativeAccount && attachment.relativePath
-                              ? decodeCandidates.map((candidate) => {
-                                  const previewKey = nativeAccount.accountPath + "::" + attachment.relativePath + "::" + candidate.uin + "::" + candidate.accountName;
-                                  const decoded = decodedImagePreviews[previewKey];
-                                  return (
-                                    <div className="timeline-preview" key={previewKey}>
-                                      <button type="button" onClick={() => void decodeWechatImage(nativeAccount, attachment.relativePath!, candidate.uin, candidate.accountName)}>
-                                        {decoded ? "重新解码图片" : "解码并预览图片"}
-                                      </button>
-                                      {decoded && <img className="timeline-preview-image" src={convertFileSrc(decoded.cachePath)} alt="微信图片附件预览" />}
-                                      {mediaDecodeErrors[previewKey] && <small className="error-text">{mediaDecodeErrors[previewKey]}</small>}
-                                    </div>
-                                  );
-                                })
-                              : [];
-                            return (
-                              <div className="timeline-attachment" key={attachment.id}>
-                                <strong>{({ image: "图片", video: "视频", file: "文件", voice: "语音", unknown: "未知资源" } as Record<string, string>)[attachment.resourceKind] || attachment.resourceKind}</strong>
-                                <span>{attachment.matchStatus === "matched" ? "已匹配" : attachment.matchStatus === "shared" ? "共享资源" : attachment.matchStatus === "ambiguous" ? "关联有歧义" : attachment.matchStatus === "missing" ? "文件缺失" : "尚未确认"}</span>
-                                {attachment.relativePath && <small>{attachment.relativePath}</small>}
-                                {attachment.resourceIdentifier && <small>标识：{attachment.resourceIdentifier}</small>}
-                                {attachment.fileSizeBytes !== null && <small>{attachment.fileSizeBytes.toLocaleString()} bytes</small>}
-                                {attachment.resourceKind === "voice" && <small>语音格式尚未确认，暂不播放；保留原始索引和关联证据。</small>}
-                                {attachment.relativePath && nativeAccount && attachment.resourceKind !== "voice" && (
-                                  <button
-                                    type="button"
-                                    onClick={() => void invoke("open_local_wechat_attachment", {
-                                      accountRoot: nativeAccount.accountPath,
-                                      relativePath: attachment.relativePath,
-                                    }).catch((reason: unknown) => setTimelineError(reason instanceof Error ? reason.message : String(reason)))}
-                                  >
-                                    在系统中打开原文件
-                                  </button>
-                                )}
-                                {attachment.resourceKind === "image" && !mediaMetadata && nativeAccount && <small>先在下方“本机微信数据发现”中点击“发现图片解码参数”，再返回此处预览。</small>}
-                                {previewButtons}
-                              </div>
-                            );
-                          })}
+            {selectedLocalAccountId && (
+              <div className="inbox-layout">
+                <aside className="conversation-sidebar" aria-label="会话列表">
+                  <div className="conversation-search">
+                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" aria-hidden="true">
+                      <circle cx="11" cy="11" r="7" /><path d="m20 20-3.5-3.5" />
+                    </svg>
+                    <input
+                      type="search"
+                      placeholder="搜索联系人或消息内容"
+                      value={conversationSearch}
+                      onChange={(event) => setConversationSearch(event.target.value)}
+                    />
+                    {conversationSearch && <button type="button" onClick={() => setConversationSearch("")} aria-label="清除搜索">×</button>}
+                  </div>
+                  <div className="conversation-list-meta">
+                    <span>{conversationSearch ? `匹配 ${filteredConversations.length} / ${localConversations.length}` : localConversations.length >= 300 ? `最近 ${localConversations.length} 个会话` : `共 ${localConversations.length} 个会话`}</span>
+                    <small title={selectedAccount?.sourceAccountId || ""}>{selectedAccount ? friendlyAccountName(selectedAccount.displayName, selectedAccount.sourceAccountId) : ""}</small>
+                  </div>
+                  {conversationsLoading ? (
+                    <div className="conversation-skeletons" aria-label="正在读取会话">
+                      {[0, 1, 2, 3, 4].map((item) => <span key={item} />)}
+                    </div>
+                  ) : localConversations.length === 0 ? (
+                    <div className="conversation-empty">
+                      <strong>该账号暂时没有会话</strong>
+                      <p>在数据引擎导入微信消息后，会话会按最近活跃时间显示在这里。</p>
+                      <button type="button" onClick={() => setActiveView("engine")}>去导入消息</button>
+                    </div>
+                  ) : filteredConversations.length === 0 ? (
+                    <div className="conversation-empty">
+                      <strong>没有匹配的会话</strong>
+                      <p>换个关键词试试，或清除搜索查看全部会话。</p>
+                      <button type="button" onClick={() => setConversationSearch("")}>清除搜索</button>
+                    </div>
+                  ) : (
+                    <div className="conversation-list">
+                      {filteredConversations.map((conversation) => {
+                        const title = conversationTitle(conversation);
+                        const active = conversation.id === selectedLocalConversationId;
+                        return (
+                          <button
+                            type="button"
+                            key={conversation.id}
+                            className={active ? "conversation-item active" : "conversation-item"}
+                            onClick={() => void loadLocalTimeline(conversation.id)}
+                            aria-pressed={active}
+                          >
+                            <span className={`conversation-avatar tone-${conversationTone(conversation.id)}`}>{conversationInitial(title, conversation.conversationType)}</span>
+                            <span className="conversation-item-main">
+                              <span className="conversation-item-top">
+                                <strong>{title}</strong>
+                                <time title={formatFullDateTime(conversation.lastMessageAt)}>{formatRelativeTime(conversation.lastMessageAt)}</time>
+                              </span>
+                              <span className="conversation-item-bottom">
+                                <span className="conversation-preview">
+                                  {conversation.lastMessageDirection === "outgoing" ? "我：" : ""}
+                                  {cleanMessagePreview(conversation.lastMessagePreview)}
+                                </span>
+                                <em>{formatCompactCount(conversation.messageCount)}</em>
+                              </span>
+                            </span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
+                </aside>
+
+                <div className="conversation-thread" aria-label="会话内容">
+                  {selectedConversation ? (
+                    <>
+                      <header className="conversation-thread-head">
+                        <span className={`conversation-avatar tone-${conversationTone(selectedConversation.id)}`}>
+                          {conversationInitial(conversationTitle(selectedConversation), selectedConversation.conversationType)}
+                        </span>
+                        <div className="conversation-thread-title">
+                          <strong>{conversationTitle(selectedConversation)}</strong>
+                          <span>
+                            {selectedConversation.conversationType === "group" ? "群聊" : selectedConversation.conversationType === "direct" ? "单聊" : selectedConversation.conversationType}
+                            <i aria-hidden="true">·</i>
+                            共 {formatCompactCount(selectedConversation.messageCount)} 条消息
+                            <i aria-hidden="true">·</i>
+                            最近 {formatRelativeTime(selectedConversation.lastMessageAt)}
+                          </span>
                         </div>
-                      )}
-                    </article>
-                  );
-                })}
+                        <span className="connection-state">本地只读</span>
+                      </header>
+                      <div className="timeline-list" aria-live="polite" ref={timelineListRef}>
+                        {timelineLoading && <div className="thread-loading"><span />正在读取消息…</div>}
+                        {!timelineLoading && !localTimeline.length && (
+                          <div className="thread-placeholder">
+                            <strong>该会话没有已导入的消息</strong>
+                            <p>可能是会话只有元数据，或消息分片尚未导入。</p>
+                          </div>
+                        )}
+                        {!timelineLoading && timelineGroups.map((group) => (
+                          <section className="timeline-day" key={group.key}>
+                            <div className="timeline-day-label"><span>{group.label}</span></div>
+                            {group.messages.map((message) => {
+                              const mood = message.direction === "outgoing" ? "outgoing" : message.direction === "incoming" ? "incoming" : "";
+                              return (
+                                <article className={`timeline-message ${mood}`.trim()} key={message.id}>
+                                  <div className="timeline-message-heading">
+                                    <strong>{isRawWechatIdentifier(message.senderName) ? (message.direction === "outgoing" ? "我方账号" : "微信联系人") : (message.senderName || (message.direction === "outgoing" ? "我方账号" : "发送者未知"))}</strong>
+                                    <span>{messageDirectionLabel(message.direction)} · {messageTypeLabel(message.messageType)}</span>
+                                    <time title={formatFullDateTime(message.createdAt)}>{formatClockTime(message.createdAt)}</time>
+                                  </div>
+                                  <p className="timeline-body">{messageDisplayText(message)}</p>
+                                  {!!message.attachments.length && (
+                                    <div className="timeline-attachments">
+                                      {message.attachments.map((attachment) => {
+                                        const previewButtons = attachment.resourceKind === "image" && selectedMacNativeAccount && attachment.relativePath
+                                          ? selectedDecodeCandidates.map((candidate) => {
+                                              const previewKey = selectedMacNativeAccount.accountPath + "::" + attachment.relativePath + "::" + candidate.uin + "::" + candidate.accountName;
+                                              const decoded = decodedImagePreviews[previewKey];
+                                              return (
+                                                <div className="timeline-preview" key={previewKey}>
+                                                  <button type="button" onClick={() => void decodeWechatImage(selectedMacNativeAccount, attachment.relativePath!, candidate.uin, candidate.accountName)}>
+                                                    {decoded ? "重新解码图片" : "解码并预览图片"}
+                                                  </button>
+                                                  {decoded && <img className="timeline-preview-image" src={convertFileSrc(decoded.cachePath)} alt="微信图片附件预览" />}
+                                                  {mediaDecodeErrors[previewKey] && <small className="error-text">{mediaDecodeErrors[previewKey]}</small>}
+                                                </div>
+                                              );
+                                            })
+                                          : [];
+                                        return (
+                                          <div className="timeline-attachment" key={attachment.id}>
+                                            <strong>{({ image: "图片", video: "视频", file: "文件", voice: "语音", unknown: "未知资源" } as Record<string, string>)[attachment.resourceKind] || attachment.resourceKind}</strong>
+                                            <span>{attachment.matchStatus === "matched" ? "已匹配" : attachment.matchStatus === "shared" ? "共享资源" : attachment.matchStatus === "ambiguous" ? "关联有歧义" : attachment.matchStatus === "missing" ? "文件缺失" : "尚未确认"}</span>
+                                            {attachment.relativePath && <small>{attachment.relativePath}</small>}
+                                            {attachment.resourceIdentifier && <small>标识：{attachment.resourceIdentifier}</small>}
+                                            {attachment.fileSizeBytes !== null && <small>{attachment.fileSizeBytes.toLocaleString()} bytes</small>}
+                                            {attachment.resourceKind === "voice" && <small>语音格式尚未确认，暂不播放；保留原始索引和关联证据。</small>}
+                                            {attachment.relativePath && selectedMacNativeAccount && attachment.resourceKind !== "voice" && (
+                                              <button
+                                                type="button"
+                                                onClick={() => void invoke("open_local_wechat_attachment", {
+                                                  accountRoot: selectedMacNativeAccount.accountPath,
+                                                  relativePath: attachment.relativePath,
+                                                }).catch((reason: unknown) => setTimelineError(reason instanceof Error ? reason.message : String(reason)))}
+                                              >
+                                                在系统中打开原文件
+                                              </button>
+                                            )}
+                                            {attachment.resourceKind === "image" && !selectedMediaMetadata && selectedMacNativeAccount && <small>先在下方“本机微信数据发现”中点击“发现图片解码参数”，再返回此处预览。</small>}
+                                            {previewButtons}
+                                          </div>
+                                        );
+                                      })}
+                                    </div>
+                                  )}
+                                </article>
+                              );
+                            })}
+                          </section>
+                        ))}
+                      </div>
+                    </>
+                  ) : (
+                    <div className="thread-empty">
+                      <div className="thread-empty-art" aria-hidden="true">
+                        <svg width="42" height="42" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" strokeLinejoin="round">
+                          <path d="M21 11.5a8.4 8.4 0 0 1-12.4 7.3L3 20.5l1.7-5.3A8.4 8.4 0 1 1 21 11.5Z" />
+                          <path d="M8.5 11h7M8.5 14.5h4.5" />
+                        </svg>
+                      </div>
+                      <strong>{conversationsLoading ? "正在加载会话…" : "从左侧选择一个会话"}</strong>
+                      <p>{conversationsLoading ? "正在读取本地会话与最近消息。" : "消息会按日期分组，以对话气泡展示；图片等附件可在消息内解码预览。"}</p>
+                    </div>
+                  )}
+                </div>
               </div>
             )}
           </section>
