@@ -54,6 +54,7 @@ pub async fn import_native_messages(
     };
     let local_account_id = store.upsert_account("wechat-native", source_account_id, &account)
         .await.map_err(|error| format!("创建本地微信账号映射失败: {error}"))?;
+    let _account_guard = store.account_sync_lock(&local_account_id).await;
 
     let mut contacts = BTreeMap::<String, SourceContact>::new();
     let mut conversations = BTreeMap::<String, SourceConversation>::new();
