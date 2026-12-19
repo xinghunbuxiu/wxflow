@@ -1225,7 +1225,7 @@ export default function App() {
             <small>系统：{doctorReport.operatingSystem} / {doctorReport.architecture}；微信进程：{doctorReport.wechatProcessCount}；账号目录：{doctorReport.accountCount}</small>
             <small>密钥获取：{doctorReport.keyBackendImplemented ? "已实现" : "尚未实现"} · {doctorReport.keyBackendStrategy}</small>
             {doctorReport.accounts.map((account) => (
-              <small key={account.accountId}>
+              <small key={account.accountLabel}>
                 {account.accountLabel}：数据库 {account.databaseCount} 个（明文 {account.plainSqliteCount}、加密/未知 {account.encryptedOrUnknownCount}、不可读 {account.unreadableCount}）；类别 {account.categories.join("、") || "无"}
               </small>
             ))}
