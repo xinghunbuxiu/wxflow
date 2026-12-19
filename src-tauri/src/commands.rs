@@ -355,6 +355,7 @@ pub async fn persist_wechat_message_resources(
         store.upsert_account("wechat-native", &source_account_id, &account).await
             .map_err(|error| format!("定位本地微信账号失败: {error}"))?
     };
+    let _account_guard = state.sync_store.account_sync_lock(&local_account_id).await;
 
     let message_for_identity = |identity: &wxflow_core::wechat_message_link::LinkedMessageIdentity| {
         let conversation = identity.conversation_username.as_deref()
@@ -631,7 +632,7 @@ pub async fn import_native_wechat_contacts(
         return Err(format!("没有可读取的联系人数据库：{}", shard_errors.join("；")));
     }
 
-    let store = wxflow_core::sync::SyncStore::new(state.database_pool.clone());
+    let store = state.sync_store.clone();
     let account = wxflow_core::source::SourceAccount {
         source_account_id: source_account_id.clone(),
         display_name,
@@ -639,6 +640,7 @@ pub async fn import_native_wechat_contacts(
     };
     let local_account_id = store.upsert_account("wechat-native", &source_account_id, &account)
         .await.map_err(|error| format!("创建本地微信账号映射失败: {error}"))?;
+    let _account_guard = store.account_sync_lock(&local_account_id).await;
     let source_contacts: Vec<_> = contacts.values().map(|contact| wxflow_core::source::SourceContact {
         source_contact_id: contact.username.clone(),
         display_name: contact.nickname.as_deref()
