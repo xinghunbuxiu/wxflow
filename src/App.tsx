@@ -638,6 +638,19 @@ export default function App() {
     }
   };
 
+  const copyWechatDoctorReport = async () => {
+    if (!doctorReport) return;
+    try {
+      if (!navigator.clipboard?.writeText) {
+        throw new Error("当前环境不支持剪贴板，请稍后使用系统截图或手动复制报告。");
+      }
+      await navigator.clipboard.writeText(JSON.stringify(doctorReport, null, 2));
+      setDoctorError(null);
+    } catch (reason) {
+      setDoctorError(reason instanceof Error ? reason.message : String(reason));
+    }
+  };
+
   const inspectWechatDatabase = async (account: WeChatAccountDiscovery, database: WeChatDatabaseFile) => {
     const key = `${account.accountPath}::${database.relativePath}`;
     setInspectingDatabase(key);
@@ -1220,7 +1233,7 @@ export default function App() {
               <small key={process.pid}>进程 {process.processName} · PID {process.pid} · {process.bundleVersion ?? "版本未知"} · {process.architectures.join("/") || "架构未知"}</small>
             ))}
             {doctorReport.warnings.map((warning, index) => <small className="error-text" key={index}>{warning}</small>)}
-            <button type="button" onClick={() => void navigator.clipboard?.writeText(JSON.stringify(doctorReport, null, 2))}>
+            <button type="button" onClick={() => void copyWechatDoctorReport()}>
               复制诊断报告（不含聊天内容和密钥）
             </button>
           </div>
