@@ -16,6 +16,8 @@ use zeroize::{Zeroize, ZeroizeOnDrop};
 
 const SQLITE_HEADER: &[u8; 16] = b"SQLite format 3\0";
 const SNAPSHOT_ATTEMPTS: usize = 4;
+/// SQLCipher 4 compatibility profile KDF iterations used by WeChat 4.x.
+pub const SQLCIPHER_KDF_ROUNDS: u32 = 256_000;
 
 #[derive(Zeroize, ZeroizeOnDrop)]
 pub struct DatabaseKey([u8; 32]);
@@ -34,6 +36,70 @@ impl DatabaseKey {
         }
         output
     }
+
+    fn as_bytes(&self) -> &[u8; 32] {
+        &self.0
+    }
+}
+
+/// PBKDF2-HMAC-SHA512 as used by SQLCipher 4 (and WeChat 4.x) to turn the
+/// 32-byte account passphrase plus a database's 16-byte header salt into the
+/// per-database raw encryption key.
+fn pbkdf2_hmac_sha512(password: &[u8], salt: &[u8], rounds: u32, output: &mut [u8]) {
+    use hmac::{Hmac, Mac};
+    use sha2::Sha512;
+
+    const HASH_LEN: usize = 64;
+    if rounds == 0 {
+        return;
+    }
+    let mut block_index: u32 = 1;
+    let mut offset = 0usize;
+    while offset < output.len() {
+        let mut mac = <Hmac<Sha512> as Mac>::new_from_slice(password)
+            .expect("HMAC-SHA512 accepts keys of any length");
+        mac.update(salt);
+        mac.update(&block_index.to_be_bytes());
+        let mut u = mac.finalize().into_bytes();
+        let mut accumulator = u;
+        for _ in 1..rounds {
+            let mut mac = <Hmac<Sha512> as Mac>::new_from_slice(password)
+                .expect("HMAC-SHA512 accepts keys of any length");
+            mac.update(&u);
+            u = mac.finalize().into_bytes();
+            for (slot, byte) in accumulator.iter_mut().zip(u.iter()) {
+                *slot ^= *byte;
+            }
+        }
+        let take = (output.len() - offset).min(HASH_LEN);
+        output[offset..offset + take].copy_from_slice(&accumulator[..take]);
+        offset += take;
+        block_index = block_index.wrapping_add(1);
+    }
+}
+
+/// Derive the per-database raw SQLCipher key from the account passphrase and
+/// the 16-byte salt stored at the head of the encrypted database file.
+pub fn derive_database_key(passphrase: &DatabaseKey, salt: &[u8; 16]) -> DatabaseKey {
+    derive_database_key_with_rounds(passphrase, salt, SQLCIPHER_KDF_ROUNDS)
+}
+
+pub fn derive_database_key_with_rounds(
+    passphrase: &DatabaseKey,
+    salt: &[u8; 16],
+    rounds: u32,
+) -> DatabaseKey {
+    let mut derived = [0u8; 32];
+    pbkdf2_hmac_sha512(passphrase.as_bytes(), salt, rounds, &mut derived);
+    DatabaseKey::from_bytes(derived)
+}
+
+fn read_database_salt(path: &Path) -> Result<[u8; 16], String> {
+    let mut salt = [0u8; 16];
+    let mut file = File::open(path).map_err(|error| format!("无法打开数据库文件: {error}"))?;
+    file.read_exact(&mut salt)
+        .map_err(|error| format!("数据库文件头不完整: {error}"))?;
+    Ok(salt)
 }
 
 impl fmt::Debug for DatabaseKey {
@@ -254,34 +320,78 @@ pub fn detect_format(path: &Path) -> Result<DatabaseFormat, String> {
 /// The snapshot itself is writable so SQLite can create and maintain its
 /// private -shm sidecar for WAL reads. PRAGMA query_only=ON is applied before
 /// any application query, so callers cannot mutate even the wxflow snapshot.
+fn apply_sqlcipher_key(connection: &Connection, key: &DatabaseKey) -> Result<(), String> {
+    let mut key_hex = key.hex();
+    let mut pragma = format!(
+        "PRAGMA key = \"x'{}'\"; PRAGMA cipher_compatibility = 4;",
+        key_hex
+    );
+    key_hex.zeroize();
+    let pragma_result = connection.execute_batch(&pragma);
+    pragma.zeroize();
+    pragma_result.map_err(|error| format!("设置 SQLCipher 密钥失败: {error}"))?;
+    connection
+        .execute_batch("PRAGMA query_only = ON; PRAGMA trusted_schema = OFF;")
+        .map_err(|error| format!("启用数据库只读保护失败: {error}"))?;
+    connection
+        .query_row("SELECT count(*) FROM sqlite_master", [], |row| row.get::<_, i64>(0))
+        .map_err(|error| format!("数据库格式或密钥校验失败: {error}"))?;
+    Ok(())
+}
+
+fn open_snapshot_connection(path: &Path) -> Result<Connection, String> {
+    Connection::open_with_flags(
+        path,
+        OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )
+    .map_err(|error| format!("只读打开数据库快照失败: {error}"))
+}
+
 pub fn open_snapshot_readonly(
     snapshot: DatabaseSnapshot,
     key: Option<&DatabaseKey>,
 ) -> Result<OpenedDatabase, String> {
+    open_snapshot_with_rounds(snapshot, key, SQLCIPHER_KDF_ROUNDS)
+}
+
+fn open_snapshot_with_rounds(
+    snapshot: DatabaseSnapshot,
+    key: Option<&DatabaseKey>,
+    kdf_rounds: u32,
+) -> Result<OpenedDatabase, String> {
     let format = detect_format(snapshot.path())?;
-    let connection = Connection::open_with_flags(
-        snapshot.path(),
-        OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX,
-    ).map_err(|error| format!("只读打开数据库快照失败: {error}"))?;
 
     if format == DatabaseFormat::EncryptedOrUnknown {
-        let key = key.ok_or_else(|| "该数据库需要独立密钥，当前尚未提供密钥".to_owned())?;
-        let mut key_hex = key.hex();
-        let mut pragma = format!(
-            "PRAGMA key = \"x'{}'\"; PRAGMA cipher_compatibility = 4;",
-            key_hex
-        );
-        key_hex.zeroize();
-        let pragma_result = connection.execute_batch(&pragma);
-        pragma.zeroize();
-        pragma_result.map_err(|error| format!("设置 SQLCipher 密钥失败: {error}"))?;
+        let passphrase = key.ok_or_else(|| "该数据库需要独立密钥，当前尚未提供密钥".to_owned())?;
+        let salt = read_database_salt(snapshot.path())?;
+        // WeChat 4.x keeps a 32-byte account passphrase and lets each
+        // database derive its own raw SQLCipher key from its header salt.
+        // Also accept an already-derived raw per-database key so keys from
+        // other tooling keep working.
+        let derived = derive_database_key_with_rounds(passphrase, &salt, kdf_rounds);
+        let mut last_error = None;
+        for candidate in [&derived, passphrase] {
+            let connection = open_snapshot_connection(snapshot.path())?;
+            match apply_sqlcipher_key(&connection, candidate) {
+                Ok(()) => {
+                    return Ok(OpenedDatabase {
+                        connection,
+                        _snapshot: snapshot,
+                    });
+                }
+                Err(error) => last_error = Some(error),
+            }
+        }
+        return Err(last_error.unwrap_or_else(|| "无法使用密钥打开数据库".to_owned()));
     }
 
-    connection.execute_batch("PRAGMA query_only = ON; PRAGMA trusted_schema = OFF;")
+    let connection = open_snapshot_connection(snapshot.path())?;
+    connection
+        .execute_batch("PRAGMA query_only = ON; PRAGMA trusted_schema = OFF;")
         .map_err(|error| format!("启用数据库只读保护失败: {error}"))?;
-    connection.query_row("SELECT count(*) FROM sqlite_master", [], |row| row.get::<_, i64>(0))
+    connection
+        .query_row("SELECT count(*) FROM sqlite_master", [], |row| row.get::<_, i64>(0))
         .map_err(|error| format!("数据库格式或密钥校验失败: {error}"))?;
-
     Ok(OpenedDatabase { connection, _snapshot: snapshot })
 }
 
@@ -391,6 +501,52 @@ mod tests {
         let snapshot = DatabaseSnapshot::capture(&source, &cache).unwrap();
         assert!(open_snapshot_readonly(snapshot, Some(&wrong)).is_err());
         fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn pbkdf2_hmac_sha512_matches_rfc_vectors() {
+        let mut output = [0u8; 64];
+        pbkdf2_hmac_sha512(b"password", b"salt", 1, &mut output);
+        let expected = "867f70cf1ade02cff3752599a3a53dc4af34c7a669815ae5d513554e1c8cf252\
+                        c02d470a285a0501bad999bfe943c08f050235d7d68b1da55e63f73b60a57fce";
+        assert_eq!(hex(&output), expected);
+        let mut short = [0u8; 32];
+        pbkdf2_hmac_sha512(b"password", b"salt", 2, &mut short);
+        assert_eq!(
+            hex(&short),
+            "e1d9c16aa681708a45f5c7c4e215ceb66e011a2e9f0040713f18aefdb866d53c"
+        );
+    }
+
+    #[test]
+    fn opens_database_with_account_passphrase_derived_per_salt() {
+        let root = temp_root();
+        let source = root.join("message_0.db");
+        let cache = root.join("cache");
+        let passphrase = DatabaseKey::from_bytes([0x33u8; 32]);
+        let salt = [0x11u8; 16];
+        let rounds = 2u32;
+        let derived = derive_database_key_with_rounds(&passphrase, &salt, rounds);
+        {
+            let connection = Connection::open(&source).unwrap();
+            connection
+                .execute_batch(&format!(
+                    "PRAGMA key = \"x'{}{}'\"; PRAGMA cipher_compatibility = 4; CREATE TABLE Message(id INTEGER PRIMARY KEY, content TEXT);",
+                    derived.hex(),
+                    hex(&salt)
+                ))
+                .unwrap();
+        }
+        assert_eq!(fs::read(&source).unwrap()[..16], salt);
+        let snapshot = DatabaseSnapshot::capture(&source, &cache).unwrap();
+        let opened = open_snapshot_with_rounds(snapshot, Some(&passphrase), rounds).unwrap();
+        assert_eq!(inspect_schema(opened.connection()).unwrap()[0].name, "Message");
+        drop(opened);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    fn hex(bytes: &[u8]) -> String {
+        bytes.iter().map(|byte| format!("{byte:02x}")).collect()
     }
 
     #[test]

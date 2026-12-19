@@ -1461,9 +1461,9 @@ export default function App() {
             <div className="next-icon">01</div>
             <div>
               <h3>连接微信数据源</h3>
-              <p>自研数据引擎已具备账号发现、数据库快照、SQLCipher 只读打开和结构指纹识别。下一阶段接入平台密钥获取并解析联系人、会话与消息分片。</p>
+              <p>自研数据引擎已具备账号发现、数据库快照、SQLCipher 只读打开和结构指纹识别；macOS Apple Silicon 可对调试签名副本捕获本机密钥并逐库校验，官方原版微信受 Hardened Runtime 保护，需使用调试副本。</p>
             </div>
-            <span className="coming-soon">密钥捕获后端开发中</span>
+            <span className="coming-soon">macOS ARM64 已支持捕获</span>
           </section>
         </div>
 

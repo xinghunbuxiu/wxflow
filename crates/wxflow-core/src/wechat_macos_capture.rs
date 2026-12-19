@@ -128,7 +128,7 @@ mod platform {
 mod platform {
     use super::*;
 
-    use std::collections::HashSet;
+    use std::collections::{HashMap, HashSet};
     use std::ffi::CStr;
     use std::slice;
     use std::time::Instant;
@@ -139,14 +139,21 @@ mod platform {
     use mach2::message::mach_msg_type_number_t;
     use mach2::port::mach_port_t;
     use mach2::structs::arm_thread_state64_t;
-    use mach2::task::task_info;
-    use mach2::task_info::{task_dyld_info, TASK_DYLD_INFO};
     use mach2::thread_act::{thread_get_state, thread_set_state};
     use mach2::traps::{mach_task_self, task_for_pid};
     use mach2::vm::{mach_vm_protect, mach_vm_read_overwrite, mach_vm_region, mach_vm_write};
     use mach2::vm_region::{vm_region_basic_info_64, VM_REGION_BASIC_INFO_64};
     use mach2::vm_types::{integer_t, mach_vm_address_t, mach_vm_size_t, vm_offset_t};
     use zeroize::Zeroize;
+
+    extern "C" {
+        fn proc_regionfilename(
+            pid: libc::c_int,
+            address: u64,
+            buffer: *mut libc::c_void,
+            buffersize: u32,
+        ) -> libc::c_int;
+    }
 
     const ARCH_THREAD_STATE64: integer_t = 6;
     const ARCH_THREAD_STATE64_COUNT: mach_msg_type_number_t = 68;
@@ -366,10 +373,22 @@ mod platform {
             )
         };
         if kr != KERN_SUCCESS {
-            return Err(format!(
-                "mach_vm_protect(RWX) 失败：{kr}（{}）",
-                mach_error_text(kr)
-            ));
+            let rw = unsafe {
+                mach_vm_protect(
+                    task,
+                    page_base,
+                    page,
+                    0,
+                    libc::VM_PROT_READ | libc::VM_PROT_WRITE,
+                )
+            };
+            if rw != KERN_SUCCESS {
+                return Err(format!(
+                    "mach_vm_protect(RWX) 失败：{kr}（{}）；mach_vm_protect(RW) 失败：{rw}（{}）",
+                    mach_error_text(kr),
+                    mach_error_text(rw)
+                ));
+            }
         }
         let write_result = write_memory(task, address, bytes);
         let restore = unsafe {
@@ -389,39 +408,6 @@ mod platform {
             ));
         }
         Ok(())
-    }
-
-    fn read_cstring(task: task_t, address: u64, max: usize) -> Result<String, String> {
-        let page = page_size();
-        let mut output = Vec::new();
-        let mut at = address;
-        while output.len() < max {
-            let to_page_end = page - (at % page);
-            let want = usize::try_from(to_page_end)
-                .unwrap_or(max)
-                .min(max - output.len());
-            match read_memory(task, at, want) {
-                Ok(chunk) => {
-                    if let Some(end) = chunk.iter().position(|byte| *byte == 0) {
-                        output.extend_from_slice(&chunk[..end]);
-                        break;
-                    }
-                    let short = chunk.len() < want;
-                    output.extend_from_slice(&chunk);
-                    if short {
-                        break;
-                    }
-                    at = at.saturating_add(want as u64);
-                }
-                Err(error) => {
-                    if output.is_empty() {
-                        return Err(error);
-                    }
-                    break;
-                }
-            }
-        }
-        Ok(String::from_utf8_lossy(&output).into_owned())
     }
 
     fn executable_path(pid: u32) -> Option<String> {
@@ -559,58 +545,79 @@ mod platform {
         (highest > lowest).then_some(highest - lowest)
     }
 
-    fn list_loaded_modules(task: task_t) -> Result<Vec<LoadedModule>, KeyCaptureError> {
-        let mut info = task_dyld_info::default();
-        let mut count = TASK_DYLD_INFO_COUNT;
-        let kr = unsafe {
-            task_info(
-                task,
-                TASK_DYLD_INFO,
-                (&raw mut info).cast::<integer_t>(),
-                &raw mut count,
+    fn region_path(pid: u32, address: u64, buffer: &mut [u8]) -> Option<String> {
+        let length = unsafe {
+            proc_regionfilename(
+                pid as libc::c_int,
+                address,
+                buffer.as_mut_ptr().cast::<libc::c_void>(),
+                buffer.len() as u32,
             )
         };
-        if kr != KERN_SUCCESS || info.all_image_info_addr == 0 {
-            return Err(KeyCaptureError::new(
-                KeyCaptureErrorKind::LocateFailed,
-                format!(
-                    "读取 dyld 映像列表失败：task_info(TASK_DYLD_INFO) 返回 {kr}（{}）",
-                    mach_error_text(kr)
-                ),
-            ));
+        if length <= 0 {
+            return None;
         }
-        let header = read_exact_memory(task, info.all_image_info_addr, 32).map_err(|error| {
-            KeyCaptureError::new(
-                KeyCaptureErrorKind::LocateFailed,
-                format!("读取 dyld_all_image_infos 失败：{error}"),
-            )
-        })?;
-        let image_count = le_u32(&header, 4).unwrap_or(0);
-        let array = le_u64(&header, 8).unwrap_or(0);
-        if array == 0 || image_count > 4096 {
-            return Err(KeyCaptureError::new(
-                KeyCaptureErrorKind::LocateFailed,
-                "dyld 映像列表头无效或数量超出上限",
-            ));
-        }
-        let mut modules = Vec::with_capacity(image_count as usize);
-        for index in 0..u64::from(image_count) {
-            let Some(record_address) = array.checked_add(index * 24) else {
+        let bytes = &buffer[..(length as usize).min(buffer.len())];
+        let end = bytes.iter().position(|byte| *byte == 0).unwrap_or(bytes.len());
+        (end > 0).then(|| String::from_utf8_lossy(&bytes[..end]).into_owned())
+    }
+
+    fn list_loaded_modules(task: task_t, pid: u32) -> Result<Vec<LoadedModule>, KeyCaptureError> {
+        let mut modules = Vec::new();
+        let mut buffer = vec![0u8; 4096];
+        let mut address: mach_vm_address_t = 0;
+        loop {
+            let mut size: mach_vm_size_t = 0;
+            let mut info = [0_i32; 32];
+            let mut count: mach_msg_type_number_t = 9;
+            let mut object_name: mach_port_t = 0;
+            let kr = unsafe {
+                mach_vm_region(
+                    task,
+                    &raw mut address,
+                    &raw mut size,
+                    VM_REGION_BASIC_INFO_64,
+                    info.as_mut_ptr(),
+                    &raw mut count,
+                    &raw mut object_name,
+                )
+            };
+            if object_name != 0 {
+                unsafe {
+                    let _ = mach_port_deallocate(mach_task_self(), object_name);
+                }
+            }
+            if kr != KERN_SUCCESS || size == 0 {
+                break;
+            }
+            let Some(next) = address.checked_add(size) else {
                 break;
             };
-            let Ok(record) = read_exact_memory(task, record_address, 24) else {
-                continue;
-            };
-            let base = le_u64(&record, 0).unwrap_or(0);
-            let path_pointer = le_u64(&record, 8).unwrap_or(0);
-            if base == 0 || path_pointer == 0 {
-                continue;
+            if next <= address {
+                break;
             }
-            let Ok(path) = read_cstring(task, path_pointer, 4096) else {
-                continue;
-            };
-            let size = image_size(task, base).unwrap_or(0);
-            modules.push(LoadedModule { path, base, size });
+            let header_matches = read_exact_memory(task, address, 4)
+                .ok()
+                .and_then(|bytes| le_u32(&bytes, 0))
+                == Some(MH_MAGIC_64);
+            if header_matches {
+                if let Some(path) = region_path(pid, address, &mut buffer) {
+                    if let Some(image_bytes) = image_size(task, address) {
+                        modules.push(LoadedModule {
+                            path,
+                            base: address,
+                            size: image_bytes,
+                        });
+                    }
+                }
+            }
+            address = next;
+        }
+        if modules.is_empty() {
+            return Err(KeyCaptureError::new(
+                KeyCaptureErrorKind::LocateFailed,
+                format!("未能枚举微信进程（PID {pid}）已加载的 Mach-O 映像"),
+            ));
         }
         Ok(modules)
     }
@@ -652,7 +659,10 @@ mod platform {
             (Some(module), None) | (None, Some(module)) => Ok(module),
             (None, None) => Err(KeyCaptureError::new(
                 KeyCaptureErrorKind::LocateFailed,
-                "未找到超过 100 MiB 的微信主程序或 wechat.dylib 代码映像",
+                format!(
+                    "未找到超过 100 MiB 的微信主程序或 wechat.dylib 代码映像（已枚举 {} 个映像）",
+                    modules.len()
+                ),
             )),
         }
     }
@@ -1134,7 +1144,7 @@ mod platform {
         })?;
         let version = read_bundle_version(&executable);
         let known_rva = known_sink_rva(version.as_deref());
-        let modules = list_loaded_modules(task)?;
+        let modules = list_loaded_modules(task, pid)?;
         let module = select_module(&modules)?;
         if let Some(address) = scan_for_legacy_sink(task, &module, known_rva)? {
             return Ok((
