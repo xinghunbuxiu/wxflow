@@ -137,6 +137,20 @@ type WeChatAccountDiscovery = {
   databases: WeChatDatabaseFile[];
 };
 
+type WeChatDoctorReport = {
+  appVersion: string;
+  operatingSystem: string;
+  architecture: string;
+  platform: string;
+  wechatProcessCount: number;
+  wechatProcesses: Array<{ pid: number; processName: string; bundleVersion: string | null; architectures: string[] }>;
+  accountCount: number;
+  accounts: Array<{ accountId: string; databaseCount: number; plainSqliteCount: number; encryptedOrUnknownCount: number; unreadableCount: number; categories: string[] }>;
+  keyBackendImplemented: boolean;
+  keyBackendStrategy: string;
+  warnings: string[];
+};
+
 type NativeImportResult = {
   report: {
     localAccountId: string;
@@ -334,6 +348,9 @@ export default function App() {
   const [keyReadiness, setKeyReadiness] = useState<KeyAcquisitionReadiness | null>(null);
   const [keyReadinessError, setKeyReadinessError] = useState<string | null>(null);
   const [checkingKeyReadiness, setCheckingKeyReadiness] = useState(false);
+  const [doctorReport, setDoctorReport] = useState<WeChatDoctorReport | null>(null);
+  const [runningDoctor, setRunningDoctor] = useState(false);
+  const [doctorError, setDoctorError] = useState<string | null>(null);
   const [databaseKeyCandidates, setDatabaseKeyCandidates] = useState<Record<string, string>>({});
   const [messageLinkPreviews, setMessageLinkPreviews] = useState<Record<string, WeChatMessageLinkInspection>>({});
   const [messageLinkErrors, setMessageLinkErrors] = useState<Record<string, string>>({});
@@ -605,6 +622,19 @@ export default function App() {
       setKeyReadinessError(reason instanceof Error ? reason.message : String(reason));
     } finally {
       setCheckingKeyReadiness(false);
+    }
+  };
+
+  const runWechatDoctor = async () => {
+    setRunningDoctor(true);
+    setDoctorError(null);
+    try {
+      const report = await invoke<WeChatDoctorReport>("run_wechat_doctor");
+      setDoctorReport(report);
+    } catch (reason) {
+      setDoctorError(reason instanceof Error ? reason.message : String(reason));
+    } finally {
+      setRunningDoctor(false);
     }
   };
 
@@ -1166,12 +1196,35 @@ export default function App() {
           <button type="button" disabled={checkingKeyReadiness} onClick={() => void checkKeyAcquisitionReadiness()}>
             {checkingKeyReadiness ? "检测中…" : "检测密钥获取环境"}
           </button>
+          <button type="button" disabled={runningDoctor} onClick={() => void runWechatDoctor()}>
+            {runningDoctor ? "诊断中…" : "生成本机诊断报告"}
+          </button>
         </div>
         <p className="import-description">
           wxflow 直接发现本机微信数据。结构检查会先复制数据库和 WAL 到本地私有缓存，再只读打开快照；不会写入微信原始目录。
         </p>
         {discoveryError && <p className="error-text">{discoveryError}</p>}
         {keyReadinessError && <p className="error-text">{keyReadinessError}</p>}
+        {doctorError && <p className="error-text">{doctorError}</p>}
+        {doctorReport && (
+          <div className="schema-report">
+            <strong>本机诊断报告 · {doctorReport.platform} · wxflow {doctorReport.appVersion}</strong>
+            <small>系统：{doctorReport.operatingSystem} / {doctorReport.architecture}；微信进程：{doctorReport.wechatProcessCount}；账号目录：{doctorReport.accountCount}</small>
+            <small>密钥获取：{doctorReport.keyBackendImplemented ? "已实现" : "尚未实现"} · {doctorReport.keyBackendStrategy}</small>
+            {doctorReport.accounts.map((account) => (
+              <small key={account.accountId}>
+                {account.accountId}：数据库 {account.databaseCount} 个（明文 {account.plainSqliteCount}、加密/未知 {account.encryptedOrUnknownCount}、不可读 {account.unreadableCount}）；类别 {account.categories.join("、") || "无"}
+              </small>
+            ))}
+            {doctorReport.wechatProcesses.map((process) => (
+              <small key={process.pid}>进程 {process.processName} · PID {process.pid} · {process.bundleVersion ?? "版本未知"} · {process.architectures.join("/") || "架构未知"}</small>
+            ))}
+            {doctorReport.warnings.map((warning, index) => <small className="error-text" key={index}>{warning}</small>)}
+            <button type="button" onClick={() => void navigator.clipboard?.writeText(JSON.stringify(doctorReport, null, 2))}>
+              复制诊断报告（不含聊天内容和密钥）
+            </button>
+          </div>
+        )}
         {keyReadiness && (
           <div className="schema-report">
             <strong>密钥获取环境：{keyReadiness.platform} · {keyReadiness.strategy}</strong>
