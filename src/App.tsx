@@ -311,7 +311,65 @@ type DatabaseSchemaReport = {
   }>;
 };
 
+type ViewId = "overview" | "engagement" | "customers" | "engine";
+
+const NAV_ITEMS: Array<{ id: ViewId; label: string }> = [
+  { id: "overview", label: "总览" },
+  { id: "engagement", label: "互动" },
+  { id: "customers", label: "客户与会话" },
+  { id: "engine", label: "数据引擎" },
+];
+
+function ViewIcon({ name }: { name: ViewId }) {
+  const common = {
+    width: 18,
+    height: 18,
+    viewBox: "0 0 24 24",
+    fill: "none",
+    stroke: "currentColor",
+    strokeWidth: 1.7,
+    strokeLinecap: "round" as const,
+    strokeLinejoin: "round" as const,
+    "aria-hidden": true,
+  };
+  if (name === "overview") {
+    return (
+      <svg {...common}>
+        <rect x="3" y="3" width="7" height="7" rx="1.6" />
+        <rect x="14" y="3" width="7" height="7" rx="1.6" />
+        <rect x="3" y="14" width="7" height="7" rx="1.6" />
+        <rect x="14" y="14" width="7" height="7" rx="1.6" />
+      </svg>
+    );
+  }
+  if (name === "engagement") {
+    return (
+      <svg {...common}>
+        <path d="M21 11.5a8.4 8.4 0 0 1-8.5 8.3 9 9 0 0 1-3.7-.8L3 21l1.9-5.2a8.1 8.1 0 0 1-1-4A8.4 8.4 0 0 1 12.5 3 8.4 8.4 0 0 1 21 11.5Z" />
+        <path d="M8.5 11h7M8.5 14.5h4.5" />
+      </svg>
+    );
+  }
+  if (name === "customers") {
+    return (
+      <svg {...common}>
+        <path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2" />
+        <circle cx="9" cy="7" r="3.6" />
+        <path d="M22 21v-2a4 4 0 0 0-3-3.87M16 3.3a4 4 0 0 1 0 7.4" />
+      </svg>
+    );
+  }
+  return (
+    <svg {...common}>
+      <ellipse cx="12" cy="5" rx="8" ry="3" />
+      <path d="M4 5v6c0 1.66 3.58 3 8 3s8-1.34 8-3V5" />
+      <path d="M4 11v6c0 1.66 3.58 3 8 3s8-1.34 8-3v-6" />
+    </svg>
+  );
+}
+
 export default function App() {
+  const [activeView, setActiveView] = useState<ViewId>("overview");
   const [status, setStatus] = useState<ServiceStatus | null>(null);
   const [connection, setConnection] = useState<McpConnectionInfo | null>(null);
   const [tokenVisible, setTokenVisible] = useState(false);
@@ -390,6 +448,10 @@ export default function App() {
         setError(reason instanceof Error ? reason.message : String(reason));
       });
   }, []);
+
+  useEffect(() => {
+    window.scrollTo({ top: 0, behavior: "smooth" });
+  }, [activeView]);
 
   useEffect(() => {
     let active = true;
@@ -893,675 +955,745 @@ export default function App() {
   };
 
   return (
-    <main className="shell">
-      <header className="topbar">
-        <div className="brand-mark">w</div>
-        <div>
-          <div className="brand-name">wxflow</div>
-          <div className="brand-caption">LOCAL WECHAT WORKSPACE</div>
-        </div>
-        <span className="local-pill">本地模式</span>
-      </header>
-
-      <section className="welcome">
-        <p className="eyebrow">YOUR CONVERSATION WORKSPACE</p>
-        <h1>让每段沟通，都有迹可循。</h1>
-        <p className="intro">
-          在本机整理会话、理解客户需求，并持续积累有证据来源的客户记忆。
-        </p>
-      </section>
-
-      <section className="status-panel engagement-panel">
-        <div className="section-heading">
-          <div><p className="eyebrow">ENGAGEMENT</p><h2>客户互动与待确认策略</h2></div>
-          <span className="connection-state">{pendingEngagementPlans.length} 项策略 · {engagementNotifications.length} 条通知</span>
-        </div>
-        <p className="muted">助手可在后台生成批量互动方案；你只需审核策略范围和抽样内容。未确认的方案不会发送。确认后进入受限队列，不代表已经送达。</p>
-        {wechatAutomationReadiness && <div className="schema-report">
-          <strong>本机微信自动化环境：{wechatAutomationReadiness.readyForUiInspection ? "可进行界面探测" : "尚未就绪"}</strong>
-          <small>平台：{wechatAutomationReadiness.platform} · 微信进程：{wechatAutomationReadiness.wechatProcessDetected ? "已检测到" : "未检测到"} · 辅助功能权限：{wechatAutomationReadiness.accessibilityPermission ? "已授权" : "未授权"}</small>
-          <small>{wechatAutomationReadiness.reason}</small>
-          <small>界面探测就绪不等于发送就绪；只有通过收件人核验和真实回执验证后才会开放发送。</small>
-          <button type="button" disabled={engagementBusy || !wechatAutomationReadiness.readyForUiInspection} onClick={() => void inspectWeChatAccessibilityTree()}>只读检查微信控件树</button>
-          {wechatAccessibilityTree && <>
-            <button type="button" disabled={engagementBusy} onClick={() => void copyWeChatAccessibilityTree()}>复制诊断结果（分享前请检查）</button>
-            <pre className="engagement-accessibility-tree">{wechatAccessibilityTree}</pre>
-          </>}
-        </div>}
-        {engagementReadiness && <div className="schema-report">
-          <strong>微信发送通道：{engagementReadiness.automaticSendReady ? "已登记安全能力" : "尚未接通"}</strong>
-          <small>{engagementReadiness.reason}</small>
-          <small>当前平台：{engagementReadiness.hostPlatform} · 队列：待发送 {engagementReadiness.queue.queued} / 发送中 {engagementReadiness.queue.sending} / 已确认送达 {engagementReadiness.queue.sent} / 结果待核对 {engagementReadiness.queue.outcomeUnknown} / 失败 {engagementReadiness.queue.failed}</small>
-          <small>即使策略已批准，发送执行器仍保持关闭；不会把排队状态误报为发送成功。</small>
-        </div>}
-        {pendingDeliveryHolds.length > 0 && <div className="schema-report">
-          <strong>需要人工核对的发送任务（{pendingDeliveryHolds.length}）</strong>
-          <small>发送结果不确定时不会自动重发。请先查看微信聊天记录，再选择核对结果。</small>
-          {pendingDeliveryHolds.map((item) => <div className="engagement-draft" key={item.itemId}>
-            <strong>{item.recipientName} · {item.planTitle}</strong>
-            <p>{item.messageText}</p>
-            <small>尝试次数：{item.attemptCount} · 原因：{item.reason}</small>
-            {item.resolution === "pending" ? <div className="engagement-actions">
-              <button type="button" disabled={engagementBusy} onClick={() => void reconcileDeliveryHold(item.itemId, "sent")}>我已核实：微信中已发送</button>
-              <button type="button" disabled={engagementBusy} onClick={() => void reconcileDeliveryHold(item.itemId, "not_sent")}>我已核实：微信中未发送</button>
-            </div> : <div className="engagement-actions">
-              <small>已核实未发送；不会自动重发。</small>
-              <button type="button" disabled={engagementBusy} onClick={() => void retryReconciledDelivery(item.itemId)}>确认重新排队</button>
-            </div>}
-          </div>)}
-        </div>}
-        {engagementError && <p className="error-text">{engagementError}</p>}
-        {engagementNotifications.length > 0 && <div className="schema-report">
-          <strong>通知</strong>
-          {engagementNotifications.map((item) => <div key={item.notificationId} className="engagement-notification">
-            <div><strong>{item.title}</strong><small>{item.body} · {item.createdAt}</small></div>
-            <button type="button" onClick={() => void markEngagementNotificationRead(item.notificationId)}>已读</button>
-          </div>)}
-        </div>}
-        {pendingEngagementPlans.length > 0 ? pendingEngagementPlans.map((plan) => <div className="schema-report" key={plan.planId}>
-          <strong>{plan.title} · {plan.recipientCount.toLocaleString()} 位客户</strong>
-          <small>目标：{plan.objective}</small><small>策略依据：{plan.rationale}</small>
-          <small>限速：每天 {plan.maxPerDay} 条、每小时 {plan.maxPerHour} 条；免打扰：{plan.quietHoursStart && plan.quietHoursEnd ? plan.quietHoursStart + "-" + plan.quietHoursEnd + "（" + (plan.quietHoursTimezone || "时区未配置") + "）" : "未设置"}</small>
-          <small>当前状态：{plan.status === "pending_approval" ? "待确认" : plan.status === "approved" ? "执行已授权" : "已暂停"}</small>
-          <div className="engagement-actions">
-            <button type="button" disabled={engagementBusy} onClick={() => void openEngagementPreview(plan.planId)}>查看方案抽样与证据</button>
-            {plan.status === "approved" && <button type="button" disabled={engagementBusy} onClick={() => void controlEngagementPlan(plan.planId, "pause")}>暂停</button>}
-            {plan.status === "paused" && <button type="button" disabled={engagementBusy} onClick={() => void controlEngagementPlan(plan.planId, "resume")}>恢复</button>}
-            <button type="button" disabled={engagementBusy} onClick={() => void controlEngagementPlan(plan.planId, "cancel")}>取消策略</button>
-          </div>
-        </div>) : <p className="muted">目前没有待确认的互动策略。</p>}
-        {engagementPreview && <div className="schema-report engagement-preview">
-          <strong>方案预览：{engagementPreview.title}</strong>
-          <small>整批 {engagementPreview.recipientCount.toLocaleString()} 位客户；当前筛选 {engagementPreview.totalMatching.toLocaleString()} 位。</small>
-          <small>当前筛选汇总：待确认 {engagementPreview.summary.awaitingApproval} · 待发送 {engagementPreview.summary.queued} · 已确认发送 {engagementPreview.summary.sent} · 已预约 {engagementPreview.summary.scheduled} · 有证据 {engagementPreview.summary.withEvidence}</small>
-          <small>{engagementPreview.approvalScope}</small>
-          <div className="engagement-actions">
-            <input aria-label="按客户名称或备注筛选" placeholder="筛选客户名称 / 备注" value={engagementRecipientQuery} onChange={(event) => setEngagementRecipientQuery(event.target.value)} />
-            <button type="button" disabled={engagementBusy} onClick={() => void openEngagementPreview(engagementPreview.planId, 0)}>筛选</button>
-          </div>
-          {engagementPreview.items.map((item) => <div className="engagement-draft" key={item.itemId}>
-            <strong>{item.recipientName}</strong><small>{item.rationale}</small><p>{item.messageText}</p>
-            <small>状态：{item.status} · 预约：{item.scheduledAt ?? "未预约"}</small>
-            {item.evidence.map((evidence) => <small key={evidence.messageId}>依据：{evidence.content ?? "非文本消息"} · {evidence.createdAt}</small>)}
-          </div>)}
-          <div className="engagement-actions">
-            <button type="button" disabled={engagementBusy || engagementPreview.offset===0} onClick={() => void openEngagementPreview(engagementPreview.planId, Math.max(0,engagementPreview.offset-engagementPreview.limit))}>上一页</button>
-            <small>{engagementPreview.totalMatching===0 ? 0 : engagementPreview.offset+1}–{Math.min(engagementPreview.offset+engagementPreview.items.length,engagementPreview.totalMatching)} / {engagementPreview.totalMatching}</small>
-            <button type="button" disabled={engagementBusy || !engagementPreview.hasMore} onClick={() => void openEngagementPreview(engagementPreview.planId,engagementPreview.offset+engagementPreview.limit)}>下一页</button>
-          </div>
-          {engagementPreview.status === "pending_approval" && <div className="engagement-actions">
-            <button type="button" disabled={engagementBusy} onClick={() => void reviewEngagementPlan(engagementPreview.planId, "approve")}>确认整批策略并排队</button>
-            <button type="button" disabled={engagementBusy} onClick={() => void reviewEngagementPlan(engagementPreview.planId, "reject")}>拒绝整批策略</button>
-          </div>}
-          <small>确认范围是整批不可变方案，不是当前页。发送执行器与微信发送适配器尚未接通，当前不会实际发送。</small>
-        </div>}
-      </section>
-
-      <section className="status-panel">
-        <div className="section-heading">
+    <div className="app-shell">
+      <aside className="sidebar">
+        <div className="brand">
+          <div className="brand-mark">w</div>
           <div>
-            <p className="eyebrow">RUNTIME</p>
-            <h2>本地服务</h2>
+            <div className="brand-name">wxflow</div>
+            <div className="brand-caption">LOCAL WECHAT WORKSPACE</div>
           </div>
-          <span className={status?.state === "running" ? "status-dot" : "status-dot pending"} />
         </div>
-        {error ? (
-          <p className="error-text">读取服务状态失败：{error}</p>
-        ) : status ? (
-          <div className="status-grid">
-            <StatusItem label="运行模式" value={status.mode} />
-            <StatusItem label="应用状态" value={status.state} />
-            <StatusItem label="本地数据库" value={status.database} />
-            <StatusItem label="MCP 服务" value={status.mcp} />
-          </div>
-        ) : (
-          <p className="muted">正在读取本地服务状态…</p>
-        )}
-      </section>
 
-      {connection && (
-        <section className="connection-panel">
-          <div className="section-heading">
-            <div>
-              <p className="eyebrow">MODEL CONTEXT PROTOCOL</p>
-              <h2>本地 MCP 连接</h2>
+        <nav className="sidenav" aria-label="工作台导航">
+          {NAV_ITEMS.map((item) => (
+            <button
+              key={item.id}
+              type="button"
+              className={activeView === item.id ? "nav-item active" : "nav-item"}
+              aria-current={activeView === item.id ? "page" : undefined}
+              onClick={() => setActiveView(item.id)}
+            >
+              <ViewIcon name={item.id} />
+              <span>{item.label}</span>
+              {item.id === "engagement" && pendingEngagementPlans.length > 0 && (
+                <em className="nav-badge">{pendingEngagementPlans.length}</em>
+              )}
+              {item.id === "customers" && accounts.length > 0 && (
+                <em className="nav-count">{accounts.length}</em>
+              )}
+            </button>
+          ))}
+        </nav>
+
+        <div className="sidebar-foot">
+          <span className="local-pill">
+            <i className={status?.state === "running" ? "pill-dot" : "pill-dot pending"} aria-hidden="true" />
+            本地模式
+          </span>
+          <p>数据仅存本机<br />无需注册 · 不会自动发送消息</p>
+        </div>
+      </aside>
+
+      <main className="content">
+        <div className="view" hidden={activeView !== "overview"}>
+          <section className="welcome">
+            <p className="eyebrow">YOUR CONVERSATION WORKSPACE</p>
+            <h1>
+              让每段沟通，<span className="accent-text">都有迹可循。</span>
+            </h1>
+            <p className="intro">
+              在本机整理会话、理解客户需求，并持续积累有证据来源的客户记忆。
+            </p>
+            <div className="hero-chips">
+              <span className="hero-chip"><i className="chip-dot" aria-hidden="true" />数据仅存本机</span>
+              <span className="hero-chip"><i className="chip-dot" aria-hidden="true" />MCP 仅监听 127.0.0.1</span>
+              <span className="hero-chip"><i className="chip-dot" aria-hidden="true" />无需注册</span>
+              <span className="hero-chip"><i className="chip-dot" aria-hidden="true" />不会自动发送消息</span>
             </div>
-            <span className="connection-state">仅本机可访问</span>
+          </section>
+          <div className="stat-grid" aria-label="工作台概览">
+            <div className="stat-card accent">
+              <span>本地账号</span>
+              <strong>{accounts.length}</strong>
+              <small>已导入或已发现的微信账号</small>
+            </div>
+            <div className="stat-card warn">
+              <span>待确认策略</span>
+              <strong>{pendingEngagementPlans.length}</strong>
+              <small>审核通过后才会进入受限队列</small>
+            </div>
+            <div className="stat-card">
+              <span>未读通知</span>
+              <strong>{engagementNotifications.length}</strong>
+              <small>互动与投递提醒</small>
+            </div>
+            <div className="stat-card">
+              <span>待发送队列</span>
+              <strong>{engagementReadiness ? engagementReadiness.queue.queued + engagementReadiness.queue.sending : "—"}</strong>
+              <small>{engagementReadiness ? `已确认送达 ${engagementReadiness.queue.sent} 条` : "正在读取服务状态"}</small>
+            </div>
           </div>
-          <div className="connection-field">
-            <span>Endpoint</span>
-            <code>{connection.endpoint}</code>
-          </div>
-          <div className="connection-field token-field">
-            <span>访问 Token</span>
-            <code>{tokenVisible ? connection.token : "••••••••••••••••"}</code>
-            <button type="button" onClick={() => setTokenVisible((visible) => !visible)} aria-label={tokenVisible ? "隐藏 Token" : "显示 Token"}>
-              {tokenVisible ? "隐藏 Token" : "显示 Token"}
-            </button>
-            <button type="button" onClick={copyToken}>复制 Token</button>
-          </div>
-          <p className="connection-note">
-            Token 保存在本机应用数据目录的 mcp.token 文件中。不要分享给其他人。
-          </p>
-        </section>
-      )}
-
-      <section className="import-panel">
-        <div className="section-heading">
-          <div>
-            <p className="eyebrow">LOCAL DATA INGESTION</p>
-            <h2>导入微信会话</h2>
-          </div>
-          <span className="connection-state">本地处理</span>
-        </div>
-        <p className="import-description">
-          选择符合 wxflow JSON Bundle v1 格式的文件。数据会先校验，再写入本机 SQLite；不会上传到云端，也不会修改微信。
-        </p>
-        <label className={importing ? "import-button disabled" : "import-button"}>
-          {importing ? "正在导入…" : "选择 JSON 文件"}
-          <input type="file" accept=".json,application/json" disabled={importing} onChange={handleImport} />
-        </label>
-        {importMessage && <p className="import-success">{importMessage}</p>}
-        {importError && <p className="error-text">{importError}</p>}
-      </section>
-
-      <section className="status-panel accounts-panel">
-        <div className="section-heading">
-          <div><p className="eyebrow">WECHAT ACCOUNTS</p><h2>微信账号</h2></div>
-          <span className="connection-state">{accounts.length} 个账号</span>
-        </div>
-        {accounts.length === 0 ? (
-          <p className="muted">尚无已导入账号。导入包含多个账号的 Bundle 后，会分别显示在这里。</p>
-        ) : (
-          <div className="account-list">
-            {accounts.map((account) => (
-              <article className="account-row" key={account.id}>
-                <div className="account-main">
-                  <strong>{account.displayName || account.sourceAccountId}</strong>
-                  <span>{account.sourceType} · 实例 {account.sourceInstanceId} · {account.sourceAccountId}</span>
+          <div className="panel-grid">
+            <section id="runtime" className="status-panel">
+              <div className="section-heading">
+                <div>
+                  <p className="eyebrow">RUNTIME</p>
+                  <h2>本地服务</h2>
                 </div>
-                <span className={account.archivedAt ? "account-state" : account.syncState === "completed" ? "account-state complete" : account.syncState === "failed" ? "account-state failed" : "account-state"}>{account.archivedAt ? "已归档" : account.syncState}</span>
-                <button type="button" className="secondary-button" onClick={() => void toggleAccountArchive(account)}>{account.archivedAt ? "恢复账号" : "归档账号"}</button>
-                {account.archivedAt && <p className="muted account-error">归档于 {account.archivedAt}；本地消息和客户历史均保留。</p>}
-                {account.syncState === "running" && account.syncStage && <small className="muted">同步阶段：{({ contacts: "联系人", conversations: "会话", messages: "消息" } as Record<string, string>)[account.syncStage] ?? account.syncStage}</small>}
-                 {account.lastSyncError && <p className="error-text account-error">{account.lastSyncError}</p>}
-              </article>
-            ))}
-          </div>
-        )}
-      </section>
-
-      <section className="status-panel timeline-panel">
-        <div className="section-heading">
-          <div><p className="eyebrow">CUSTOMER CONVERSATIONS</p><h2>客户会话时间线</h2></div>
-          <span className="connection-state">本地只读</span>
-        </div>
-        <p className="import-description">按账号查看已导入的会话。消息正文、发送方向、时间和已关联附件来自本地客户库；不会读取或修改微信原始数据。</p>
-        <div className="timeline-controls">
-          <label>
-            <span>微信账号</span>
-            <select value={selectedLocalAccountId} onChange={(event) => void loadLocalConversations(event.target.value)}>
-              <option value="">选择本地账号</option>
-              {accounts.map((account) => (
-                <option key={account.id} value={account.id}>
-                  {(account.displayName || account.sourceAccountId) + " · " + account.sourceType}
-                </option>
-              ))}
-            </select>
-          </label>
-          <label>
-            <span>会话</span>
-            <select value={selectedLocalConversationId} onChange={(event) => void loadLocalTimeline(event.target.value)} disabled={!localConversations.length}>
-              <option value="">选择会话</option>
-              {localConversations.map((conversation) => (
-                <option key={conversation.id} value={conversation.id}>
-                  {(conversation.title || conversation.id) + " · " + conversation.messageCount + " 条"}
-                </option>
-              ))}
-            </select>
-          </label>
-          <button type="button" disabled={!selectedLocalAccountId || timelineLoading} onClick={() => void loadLocalConversations(selectedLocalAccountId)}>
-            {timelineLoading ? "读取中…" : "刷新会话"}
-          </button>
-        </div>
-        {timelineError && <p className="error-text">{timelineError}</p>}
-        {selectedLocalAccountId && !localConversations.length && !timelineLoading && !timelineError && (
-          <p className="muted">该账号暂时没有已导入的会话。</p>
-        )}
-        {selectedLocalConversationId && (
-          <div className="timeline-list">
-            {!localTimeline.length && !timelineLoading && <p className="muted">该会话没有已导入的消息。</p>}
-            {localTimeline.map((message) => {
-              const nativeAccount = nativeAccounts.find((item) =>
-                accounts.find((account) => account.id === selectedLocalAccountId)?.sourceAccountId === item.accountId
-              );
-              const mediaMetadata = nativeAccount ? mediaAccountMetadata[nativeAccount.accountPath] : undefined;
-              const decodeCandidates = mediaMetadata
-                ? mediaMetadata.uinCandidates.slice(0, 3).flatMap((uin) =>
-                    mediaMetadata.accountNameCandidates.slice(0, 2).map((name) => ({ uin: uin.value, accountName: name.value }))
-                  )
-                : [];
-              return (
-                <article className="timeline-message" key={message.id}>
-                  <div className="timeline-message-heading">
-                    <strong>{message.senderName || (message.direction === "outgoing" ? "我方账号" : "发送者未知")}</strong>
-                    <span>{message.direction === "outgoing" ? "发出" : message.direction === "incoming" ? "收到" : "方向未知"} · {message.messageType}</span>
-                    <time>{message.createdAt}</time>
-                  </div>
-                  <p className="timeline-body">{message.contentText || "（无文本内容）"}</p>
-                  {!!message.attachments.length && (
-                    <div className="timeline-attachments">
-                      {message.attachments.map((attachment) => {
-                        const previewButtons = attachment.resourceKind === "image" && nativeAccount && attachment.relativePath
-                          ? decodeCandidates.map((candidate) => {
-                              const previewKey = nativeAccount.accountPath + "::" + attachment.relativePath + "::" + candidate.uin + "::" + candidate.accountName;
-                              const decoded = decodedImagePreviews[previewKey];
-                              return (
-                                <div className="timeline-preview" key={previewKey}>
-                                  <button type="button" onClick={() => void decodeWechatImage(nativeAccount, attachment.relativePath!, candidate.uin, candidate.accountName)}>
-                                    {decoded ? "重新解码图片" : "解码并预览图片"}
-                                  </button>
-                                  {decoded && <img src={convertFileSrc(decoded.cachePath)} alt="微信图片附件预览" />}
-                                  {mediaDecodeErrors[previewKey] && <small className="error-text">{mediaDecodeErrors[previewKey]}</small>}
-                                </div>
-                              );
-                            })
-                          : [];
-                        return (
-                          <div className="timeline-attachment" key={attachment.id}>
-                            <strong>{({ image: "图片", video: "视频", file: "文件", voice: "语音", unknown: "未知资源" } as Record<string, string>)[attachment.resourceKind] || attachment.resourceKind}</strong>
-                            <span>{attachment.matchStatus === "matched" ? "已匹配" : attachment.matchStatus === "shared" ? "共享资源" : attachment.matchStatus === "ambiguous" ? "关联有歧义" : attachment.matchStatus === "missing" ? "文件缺失" : "尚未确认"}</span>
-                            {attachment.relativePath && <small>{attachment.relativePath}</small>}
-                            {attachment.resourceIdentifier && <small>标识：{attachment.resourceIdentifier}</small>}
-                            {attachment.fileSizeBytes !== null && <small>{attachment.fileSizeBytes.toLocaleString()} bytes</small>}
-                            {attachment.resourceKind === "voice" && <small>语音格式尚未确认，暂不播放；保留原始索引和关联证据。</small>}
-                            {attachment.relativePath && nativeAccount && attachment.resourceKind !== "voice" && (
-                              <button
-                                type="button"
-                                onClick={() => void invoke("open_local_wechat_attachment", {
-                                  accountRoot: nativeAccount.accountPath,
-                                  relativePath: attachment.relativePath,
-                                }).catch((reason: unknown) => setTimelineError(reason instanceof Error ? reason.message : String(reason)))}
-                              >
-                                在系统中打开原文件
-                              </button>
-                            )}
-                            {attachment.resourceKind === "image" && !mediaMetadata && nativeAccount && <small>先在下方“本机微信数据发现”中点击“发现图片解码参数”，再返回此处预览。</small>}
-                            {previewButtons}
-                          </div>
-                        );
-                      })}
-                    </div>
-                  )}
-                </article>
-              );
-            })}
-          </div>
-        )}
-      </section>
-
-      <section className="status-panel providers-panel">
-        <div className="section-heading">
-          <div><p className="eyebrow">NATIVE WECHAT ENGINE</p><h2>本机微信数据发现</h2></div>
-          <button type="button" disabled={discovering} onClick={scanWechatData}>
-            {discovering ? "扫描中…" : "重新扫描"}
-          </button>
-          <button type="button" disabled={checkingKeyReadiness} onClick={() => void checkKeyAcquisitionReadiness()}>
-            {checkingKeyReadiness ? "检测中…" : "检测密钥获取环境"}
-          </button>
-          <button type="button" disabled={runningDoctor} onClick={() => void runWechatDoctor()}>
-            {runningDoctor ? "诊断中…" : "生成本机诊断报告"}
-          </button>
-        </div>
-        <p className="import-description">
-          wxflow 直接发现本机微信数据。结构检查会先复制数据库和 WAL 到本地私有缓存，再只读打开快照；不会写入微信原始目录。
-        </p>
-        {discoveryError && <p className="error-text">{discoveryError}</p>}
-        {keyReadinessError && <p className="error-text">{keyReadinessError}</p>}
-        {doctorError && <p className="error-text">{doctorError}</p>}
-        {doctorReport && (
-          <div className="schema-report">
-            <strong>本机诊断报告 · {doctorReport.platform} · wxflow {doctorReport.appVersion}</strong>
-            <small>系统：{doctorReport.operatingSystem} / {doctorReport.architecture}；微信进程：{doctorReport.wechatProcessCount}；账号目录：{doctorReport.accountCount}</small>
-            <small>密钥获取：{doctorReport.keyBackendImplemented ? "已实现" : "尚未实现"} · {doctorReport.keyBackendStrategy}</small>
-            {doctorReport.accounts.map((account) => (
-              <small key={account.accountLabel}>
-                {account.accountLabel}：数据库 {account.databaseCount} 个（明文 {account.plainSqliteCount}、加密/未知 {account.encryptedOrUnknownCount}、不可读 {account.unreadableCount}）；类别 {account.categories.join("、") || "无"}
-              </small>
-            ))}
-            {doctorReport.wechatProcesses.map((process) => (
-              <small key={process.pid}>进程 {process.processName} · PID {process.pid} · {process.bundleVersion ?? "版本未知"} · {process.architectures.join("/") || "架构未知"}</small>
-            ))}
-            {doctorReport.warnings.map((warning, index) => <small className="error-text" key={index}>{warning}</small>)}
-            <button type="button" onClick={() => void copyWechatDoctorReport()}>
-              复制诊断报告（不含聊天内容和密钥）
-            </button>
-          </div>
-        )}
-        {keyReadiness && (
-          <div className="schema-report">
-            <strong>密钥获取环境：{keyReadiness.platform} · {keyReadiness.strategy}</strong>
-            <span>{keyReadiness.message}</span>
-            <small>自动捕获后端：{keyReadiness.backendImplemented ? "已实现" : "尚未实现"}；权限要求：{keyReadiness.requiresElevatedPermission ? "需要用户授权" : "无特殊权限要求"}；是否需要重启微信：{keyReadiness.requiresWechatRestart ? "需要" : "不需要"}</small>
-            <small>检测到的微信主进程：{keyReadiness.processes.length ? keyReadiness.processes.map((process) => process.processName + " (PID " + process.pid + ")" + (process.bundleVersion ? " · 版本 " + process.bundleVersion : "") + (process.binaryArchitectures.length ? " · 架构 " + process.binaryArchitectures.join("/") : "")).join("；") : "未发现"}</small>
-            {keyReadiness.processes.map((process) => (
-              <div key={process.pid}>
-                {process.executablePath && <small>可执行文件：{process.executablePath}</small>}
-                <small>目标签名：get-task-allow {process.targetHasGetTaskAllow === true ? "已启用" : process.targetHasGetTaskAllow === false ? "未启用" : "无法判定"}；Hardened Runtime {process.targetHardenedRuntime === true ? "已启用" : process.targetHardenedRuntime === false ? "未启用" : "无法判定"}</small>
+                <span className={status?.state === "running" ? "status-dot" : "status-dot pending"} />
               </div>
-            ))}
-            {keyReadiness.limitations.map((item) => <small key={item}>{item}</small>)}
-          </div>
-        )}
-        <p className="import-description">
-          加密数据库的密钥候选按数据库分别填写；不同数据库的盐值不同，不会共用同一密钥。候选只在本次应用内存中使用，不保存到配置。
-        </p>
-        {nativeAccounts.length === 0 ? (
-          <p className="muted">暂未发现标准位置下的微信数据目录。请确认微信已安装并登录。</p>
-        ) : (
-          <div className="provider-list">
-            {nativeAccounts.map((account) => (
-              <article className="provider-row" key={account.accountPath}>
-                <div className="provider-main">
-                  <strong>{account.accountId}</strong>
-                  <span>{account.databases.length} 个数据库文件</span>
-                  <small>{account.dbStoragePath}</small>
-                  <button
-                    type="button"
-                    disabled={nativeImporting !== null}
-                    onClick={() => void importNativeWechatAccount(account)}
-                  >
-                    {nativeImporting === account.accountPath ? "正在导入消息…" : "导入消息到客户库"}
-                  </button>
-                  {nativeImportErrors[account.accountPath] && <small className="error-text">{nativeImportErrors[account.accountPath]}</small>}
-                  <button
-                    type="button"
-                    disabled={nativeContactImporting !== null}
-                    onClick={() => void importNativeWechatContacts(account)}
-                  >
-                    {nativeContactImporting === account.accountPath ? "正在导入联系人…" : "导入联系人资料"}
-                  </button>
-                  {nativeContactImportErrors[account.accountPath] && <small className="error-text">{nativeContactImportErrors[account.accountPath]}</small>}
-                  {nativeContactImportReports[account.accountPath] && (
-                    <div className="schema-report">
-                      <small>
-                        联系人库 {nativeContactImportReports[account.accountPath].databasesRead} 个；
-                        读取 {nativeContactImportReports[account.accountPath].contactsRead} 个；
-                        写入 {nativeContactImportReports[account.accountPath].contactsImported} 个联系人；保存 {nativeContactImportReports[account.accountPath].sourceObservationsSaved} 份原始资料快照。
-                      </small>
-                      <small>
-                        无效行 {nativeContactImportReports[account.accountPath].skippedInvalidRows}；
-                        超长字段 {nativeContactImportReports[account.accountPath].skippedOversizedFields}
-                      </small>
-                      {nativeContactImportReports[account.accountPath].shardErrors.map((failure) => <small className="error-text" key={failure}>分片未导入：{failure}</small>)}
-                    </div>
-                  )}
-                  {nativeImportReports[account.accountPath] && (
-                    <div className="schema-report">
-                      <strong>本地客户库导入完成</strong>
-                      <small>
-                        读取 {nativeImportReports[account.accountPath].report.sourceMessagesRead} 条；
-                        写入 {nativeImportReports[account.accountPath].report.sourceMessagesImported} 条消息；
-                        {nativeImportReports[account.accountPath].report.contactsImported} 个联系人映射；
-                        {nativeImportReports[account.accountPath].report.conversationsImported} 个会话映射
-                      </small>
-                      <small>
-                        跳过：无稳定 ID {nativeImportReports[account.accountPath].report.messagesWithoutStableId} 条；
-                        无时间戳 {nativeImportReports[account.accountPath].report.messagesWithoutTimestamp} 条；
-                        跨分片重复 {nativeImportReports[account.accountPath].report.duplicateMessagesReplayed} 条
-                      </small>
-                      {nativeImportReports[account.accountPath].shardErrors.map((failure) => <small className="error-text" key={failure}>分片未导入：{failure}</small>)}
-                    </div>
-                  )}
-                  <button type="button" onClick={() => void inspectMediaAccountMetadata(account)}>发现图片解码参数</button>
-                  {mediaMetadataErrors[account.accountPath] && <small className="error-text">{mediaMetadataErrors[account.accountPath]}</small>}
-                  {mediaAccountMetadata[account.accountPath] && (
-                    <div className="schema-report">
-                      <small>UIN 候选：{mediaAccountMetadata[account.accountPath].uinCandidates.map((item) => item.value).join("、") || "未发现"}</small>
-                      <small>账号名候选：{mediaAccountMetadata[account.accountPath].accountNameCandidates.map((item) => item.value + "（" + item.derivation + "）").join("、")}</small>
-                      {mediaAccountMetadata[account.accountPath].uinCandidates.map((item) => <small key={item.value}>UIN {item.value} · 来源 {item.sourceFile}</small>)}
-                    </div>
-                  )}
-                  <small>
-                    {account.databases.filter((db) => db.format === "plain_sqlite").length} 个明文 SQLite；
-                    {account.databases.filter((db) => db.format === "encrypted_or_unknown").length} 个加密或未知格式；
-                    {account.databases.filter((db) => db.format === "unreadable").length} 个不可读取
-                  </small>
+              {error ? (
+                <p className="error-text">读取服务状态失败：{error}</p>
+              ) : status ? (
+                <div className="status-grid">
+                  <StatusItem label="运行模式" value={status.mode} />
+                  <StatusItem label="应用状态" value={status.state} />
+                  <StatusItem label="本地数据库" value={status.database} />
+                  <StatusItem label="MCP 服务" value={status.mcp} />
                 </div>
-                <div className="provider-meta">
-                  <span className="provider-enabled">已发现</span>
-                  <span>已接入只读结构检查</span>
-                </div>
-              </article>
-            ))}
-          </div>
-        )}
-        {nativeAccounts.some((account) => account.databases.length > 0) && (
-          <details className="database-inventory">
-            <summary>查看数据库清单</summary>
-            {nativeAccounts.map((account) => (
-              <div key={account.accountPath}>
-                <strong>{account.accountId}</strong>
-                {account.databases.map((db) => (
-                  <div className="connection-field" key={db.relativePath}>
-                    <span>{db.category}</span>
-                    <code>{db.relativePath} · {db.format} · {db.sizeBytes.toLocaleString()} bytes</code>
-                    <label className="connection-field">
-                      <span>此数据库的临时密钥候选</span>
-                      <input
-                        type="password"
-                        autoComplete="off"
-                        value={databaseKeyCandidates[`${account.accountPath}::${db.relativePath}`] ?? ""}
-                        onChange={(event) => setDatabaseKeyCandidates((current) => ({
-                          ...current,
-                          [`${account.accountPath}::${db.relativePath}`]: event.currentTarget.value,
-                        }))}
-                        placeholder="64 位原始密钥，或 96 位密钥 + salt；明文 SQLite 留空"
-                      />
-                    </label>
-                    <button
-                      type="button"
-                      disabled={inspectingDatabase !== null}
-                      onClick={() => void inspectWechatDatabase(account, db)}
-                    >
-                      {inspectingDatabase === `${account.accountPath}::${db.relativePath}` ? "检查中…" : "识别表结构"}
-                    </button>
-                    {schemaErrors[`${account.accountPath}::${db.relativePath}`] && (
-                      <p className="error-text">{schemaErrors[`${account.accountPath}::${db.relativePath}`]}</p>
-                    )}
-                    {db.category === "message" && (
-                      <button
-                        type="button"
-                        disabled={inspectingDatabase !== null}
-                        onClick={() => void readWechatMessages(account, db)}
-                      >
-                        {inspectingDatabase === `${account.accountPath}::${db.relativePath}` ? "读取中…" : "读取前 20 条消息"}
-                      </button>
-                    )}
-                    {db.category === "resource" && (
-                      <button
-                        type="button"
-                        disabled={inspectingDatabase !== null}
-                        onClick={() => void readWechatResources(account, db)}
-                      >
-                        {inspectingDatabase === `${account.accountPath}::${db.relativePath}` ? "读取中…" : "解析媒体资源索引"}
-                      </button>
-                    )}
-                    {db.category === "resource" && (
-                      <button
-                        type="button"
-                        disabled={inspectingDatabase !== null || !account.databases.some((item) => item.category === "message")}
-                        onClick={() => void linkWechatResourcesToMessages(account, db)}
-                      >
-                        {inspectingDatabase === `${account.accountPath}::${db.relativePath}` ? "关联中…" : "关联消息分片"}
-                      </button>
-                    )}
+              ) : (
+                <p className="muted">正在读取本地服务状态…</p>
+              )}
+            </section>
 
-                    {db.category === "resource" && (
-                      <button
-                        type="button"
-                        disabled={inspectingDatabase !== null || !account.databases.some((item) => item.category === "message")}
-                        onClick={() => void persistWechatMessageResources(account, db)}
-                      >
-                        {inspectingDatabase === `${account.accountPath}::${db.relativePath}` ? "保存资源关联中…" : "保存消息媒体关联到客户库"}
-                      </button>
-                    )}
-                    {resourcePersistenceErrors[`${account.accountPath}::${db.relativePath}`] && (
-                      <p className="error-text">{resourcePersistenceErrors[`${account.accountPath}::${db.relativePath}`]}</p>
-                    )}
-                    {resourcePersistenceReports[`${account.accountPath}::${db.relativePath}`] && (
-                      <div className="schema-report">
-                        <strong>已持久化 {resourcePersistenceReports[`${account.accountPath}::${db.relativePath}`].attachmentsSaved} 条消息资源关联</strong>
-                        <small>
-                          资源行 {resourcePersistenceReports[`${account.accountPath}::${db.relativePath}`].resourceRows}；
-                          匹配消息 {resourcePersistenceReports[`${account.accountPath}::${db.relativePath}`].matchedMessages}；
-                          待保存候选 {resourcePersistenceReports[`${account.accountPath}::${db.relativePath}`].attachmentCandidates}
-                        </small>
-                        <small>
-                          歧义 {resourcePersistenceReports[`${account.accountPath}::${db.relativePath}`].ambiguousResources}；
-                          未匹配 {resourcePersistenceReports[`${account.accountPath}::${db.relativePath}`].unmatchedResources}
-                        </small>
-                        {resourcePersistenceReports[`${account.accountPath}::${db.relativePath}`].shardErrors.map((failure) => (
-                          <small className="error-text" key={failure}>分片跳过：{failure}</small>
-                        ))}
-                      </div>
-                    )}
-                    {messageLinkErrors[`${account.accountPath}::${db.relativePath}`] && (
-                      <p className="error-text">{messageLinkErrors[`${account.accountPath}::${db.relativePath}`]}</p>
-                    )}
-                    {messageLinkPreviews[`${account.accountPath}::${db.relativePath}`] && (
-                      <div className="schema-report">
-                        <strong>
-                          消息关联：{messageLinkPreviews[`${account.accountPath}::${db.relativePath}`].matchedCount} 条匹配，
-                          {messageLinkPreviews[`${account.accountPath}::${db.relativePath}`].ambiguousCount} 条歧义，
-                          {messageLinkPreviews[`${account.accountPath}::${db.relativePath}`].unmatchedCount} 条未匹配
-                        </strong>
-                        <small>
-                          资源记录 {messageLinkPreviews[`${account.accountPath}::${db.relativePath}`].resourceCount} 条；
-                          消息行 {messageLinkPreviews[`${account.accountPath}::${db.relativePath}`].messageCount} 条；
-                          分片 {messageLinkPreviews[`${account.accountPath}::${db.relativePath}`].messageDatabases.length} 个
-                        </small>
-                        {messageLinkPreviews[`${account.accountPath}::${db.relativePath}`].messageShardErrors.map((failure) => (
-                          <small className="error-text" key={failure}>分片跳过：{failure}</small>
-                        ))}
-                        {messageLinkPreviews[`${account.accountPath}::${db.relativePath}`].links.slice(0, 20).map((link) => (
-                          <small key={link.resourceMessageId}>
-                            资源消息 {link.resourceMessageId} · {link.chatUsername ?? "会话未知"} · {link.status} ·
-                            {link.message ? ` ${link.message.tableName} / local:${link.message.localId ?? "?"} / server:${link.message.serverId ?? "?"}` : ` 候选 ${link.candidateCount} 条`}
-                          </small>
-                        ))}
-                      </div>
-                    )}
-                    {resourceErrors[`${account.accountPath}::${db.relativePath}`] && (
-                      <p className="error-text">{resourceErrors[`${account.accountPath}::${db.relativePath}`]}</p>
-                    )}
-                    {resourcePreviews[`${account.accountPath}::${db.relativePath}`] && (
-                      <div className="schema-report">
-                        <strong>
-                          媒体索引：{resourcePreviews[`${account.accountPath}::${db.relativePath}`].index.resources.length} 条消息资源，
-                          {resourcePreviews[`${account.accountPath}::${db.relativePath}`].index.details.length} 条资源明细
-                        </strong>
-                        <small>
-                          会话映射 {resourcePreviews[`${account.accountPath}::${db.relativePath}`].index.chatNameMapEntries} 条；
-                          跳过超限 {resourcePreviews[`${account.accountPath}::${db.relativePath}`].index.skippedOversizedRows} 条；
-                          无效记录 {resourcePreviews[`${account.accountPath}::${db.relativePath}`].index.skippedInvalidRows} 条
-                        </small>
-                        {resourcePreviews[`${account.accountPath}::${db.relativePath}`].index.resources.slice(0, 20).map((resource) => (
-                          <small key={resource.messageId}>
-                            消息 {resource.messageId} · {resource.chatUsername ?? `chat_id ${resource.chatId ?? "未知"}`} · MD5 {resource.resourceMd5 ?? "未解析"}
-                          </small>
-                        ))}
-                        {resourcePreviews[`${account.accountPath}::${db.relativePath}`].index.details.slice(0, 20).map((detail, index) => (
-                          <small key={`${detail.resourceId ?? "resource"}:${detail.messageId ?? index}`}>
-                            资源 {detail.resourceId ?? "未知"} · 消息 {detail.messageId ?? "未知"} · {detail.filename ?? detail.displayName ?? "文件名未解析"} · {detail.size ?? "大小未知"} bytes
-                          </small>
-                        ))}
-                        <strong>
-                          本地媒体文件匹配：扫描 {resourcePreviews[`${account.accountPath}::${db.relativePath}`].attribution.scannedFileCount} 个文件；
-                          图片/视频索引命中 {resourcePreviews[`${account.accountPath}::${db.relativePath}`].attribution.resourceMatches.filter((item) => item.candidates.length > 0).length} 条；
-                          文件名索引命中 {resourcePreviews[`${account.accountPath}::${db.relativePath}`].attribution.fileMatches.filter((item) => item.candidates.length > 0).length} 条
-                        </strong>
-                        {resourcePreviews[`${account.accountPath}::${db.relativePath}`].attribution.resourceMatches.slice(0, 20).map((match) => (
-                          <div key={match.messageId}>
-                            <small>{match.chatUsername ?? "会话未知"} · 消息 {match.messageId} · {match.status}</small>
-                            {match.candidates.map((file) => {
-                              const metadata = mediaAccountMetadata[account.accountPath];
-                              const combinations = metadata ? metadata.uinCandidates.slice(0, 3).flatMap((uin) =>
-                                metadata.accountNameCandidates.slice(0, 2).map((name) => ({ uin: uin.value, accountName: name.value }))
-                              ) : [];
-                              return (
-                                <div key={file.relativePath}>
-                                  <small>{file.relativePath} · {file.sizeBytes.toLocaleString()} bytes</small>
-                                  {file.kind === "image" && combinations.map((candidate) => {
-                                    const previewKey = account.accountPath + "::" + file.relativePath + "::" + candidate.uin + "::" + candidate.accountName;
-                                    const decoded = decodedImagePreviews[previewKey];
-                                    return (
-                                      <div key={previewKey}>
-                                        <button type="button" onClick={() => void decodeWechatImage(account, file.relativePath, candidate.uin, candidate.accountName)}>尝试图片解码 · UIN {candidate.uin} · {candidate.accountName}</button>
-                                        {mediaDecodeErrors[previewKey] && <small className="error-text">{mediaDecodeErrors[previewKey]}</small>}
-                                        {decoded && <div><small>{decoded.format} · {decoded.sizeBytes.toLocaleString()} bytes</small><img src={convertFileSrc(decoded.cachePath)} alt="微信本地图片预览" style={{ maxWidth: "240px", maxHeight: "240px", objectFit: "contain" }} /></div>}
-                                      </div>
-                                    );
-                                  })}
-                                </div>
-                              );
-                            })}
-                          </div>
-                        ))}
-                        <strong>语音资源：{resourcePreviews[account.accountPath + "::" + db.relativePath].index.voiceResources.length} 条索引</strong>
-                        {resourcePreviews[account.accountPath + "::" + db.relativePath].index.voiceResources.slice(0, 20).map((voice, index) => (
-                          <small key={voice.localId ?? voice.messageId ?? index}>
-                            {voice.tableName} · 消息 {voice.messageId ?? "未知"} · data_index {voice.dataIndex ?? "未解析"} · 时长 {voice.duration ?? "未知"} · 数据 {voice.voiceDataBytes ?? "未知"} bytes
-                          </small>
-                        ))}
-                        {resourcePreviews[`${account.accountPath}::${db.relativePath}`].attribution.fileMatches.slice(0, 20).map((match, index) => (
-                          <small key={`${match.messageId ?? "unknown"}:${match.requestedFilename}:${index}`}>
-                            文件 {match.requestedFilename} · 消息 {match.messageId ?? "未知"} · {match.status} · {match.candidates.map((file) => file.relativePath).join("、") || "本地文件未命中"}
-                          </small>
-                        ))}
-                      </div>
-                    )}
-                    {messageErrors[`${account.accountPath}::${db.relativePath}`] && (
-                      <p className="error-text">{messageErrors[`${account.accountPath}::${db.relativePath}`]}</p>
-                    )}
-                    {messagePreviews[`${account.accountPath}::${db.relativePath}`] && (
-                      <div className="schema-report">
-                        <strong>读取到 {messagePreviews[`${account.accountPath}::${db.relativePath}`].length} 条预览消息</strong>
-                        {messagePreviews[`${account.accountPath}::${db.relativePath}`].map((message) => (
-                          <small key={`${message.tableName}:${message.localId}`}>
-                            {message.createTime ?? "无时间"} · {message.conversationUsername ?? message.conversationRef} · 类型 {message.localType ?? "未知"} · {message.payloadKind} · {message.senderUsername ?? "发送者未解析"} · {message.xmlMetadata?.title ? `标题：${message.xmlMetadata.title} · ` : ""}{message.xmlMetadata?.description ? `摘要：${message.xmlMetadata.description} · ` : ""}{message.xmlMetadata?.fileExtension ? `文件：${message.xmlMetadata.fileExtension} · ` : ""}{message.content ?? `[内容状态：${message.contentStatus}]`}
-                          </small>
-                        ))}
-                      </div>
-                    )}
-                    {schemaReports[`${account.accountPath}::${db.relativePath}`] && (
-                      <div className="schema-report">
-                        <strong>{schemaReports[`${account.accountPath}::${db.relativePath}`].databaseRole}</strong>
-                        <span>{schemaReports[`${account.accountPath}::${db.relativePath}`].tables.length} 张表；未知结构 {schemaReports[`${account.accountPath}::${db.relativePath}`].unknownTableCount} 张</span>
-                        {schemaReports[`${account.accountPath}::${db.relativePath}`].tables.map((table) => (
-                          <small key={table.tableName}>{table.tableName} · {table.role} · {table.confidence}</small>
-                        ))}
-                      </div>
-                    )}
+            {connection && (
+              <section id="mcp" className="connection-panel">
+                <div className="section-heading">
+                  <div>
+                    <p className="eyebrow">MODEL CONTEXT PROTOCOL</p>
+                    <h2>本地 MCP 连接</h2>
                   </div>
+                  <span className="connection-state">仅本机可访问</span>
+                </div>
+                <div className="connection-field">
+                  <span>Endpoint</span>
+                  <code>{connection.endpoint}</code>
+                </div>
+                <div className="connection-field token-field">
+                  <span>访问 Token</span>
+                  <code>{tokenVisible ? connection.token : "••••••••••••••••"}</code>
+                  <div className="token-actions">
+                    <button type="button" onClick={() => setTokenVisible((visible) => !visible)} aria-label={tokenVisible ? "隐藏 Token" : "显示 Token"}>
+                      {tokenVisible ? "隐藏 Token" : "显示 Token"}
+                    </button>
+                    <button type="button" onClick={copyToken}>复制 Token</button>
+                  </div>
+                </div>
+                <p className="connection-note">
+                  Token 保存在本机应用数据目录的 mcp.token 文件中。不要分享给其他人。
+                </p>
+              </section>
+            )}
+          </div>
+          <section id="import" className="import-panel">
+            <div className="section-heading">
+              <div>
+                <p className="eyebrow">LOCAL DATA INGESTION</p>
+                <h2>导入微信会话</h2>
+              </div>
+              <span className="connection-state">本地处理</span>
+            </div>
+            <p className="import-description">
+              选择符合 wxflow JSON Bundle v1 格式的文件。数据会先校验，再写入本机 SQLite；不会上传到云端，也不会修改微信。
+            </p>
+            <label className={importing ? "import-button disabled" : "import-button"}>
+              {importing ? "正在导入…" : "选择 JSON 文件"}
+              <input type="file" accept=".json,application/json" disabled={importing} onChange={handleImport} />
+            </label>
+            {importMessage && <p className="import-success">{importMessage}</p>}
+            {importError && <p className="error-text">{importError}</p>}
+          </section>
+          <section className="next-step">
+            <div className="next-icon">01</div>
+            <div>
+              <h3>连接微信数据源</h3>
+              <p>自研数据引擎已具备账号发现、数据库快照、SQLCipher 只读打开和结构指纹识别。下一阶段接入平台密钥获取并解析联系人、会话与消息分片。</p>
+            </div>
+            <span className="coming-soon">密钥捕获后端开发中</span>
+          </section>
+        </div>
+
+        <div className="view" hidden={activeView !== "engagement"}>
+          <section id="engagement" className="status-panel engagement-panel">
+            <div className="section-heading">
+              <div><p className="eyebrow">ENGAGEMENT</p><h2>客户互动与待确认策略</h2></div>
+              <span className="connection-state">{pendingEngagementPlans.length} 项策略 · {engagementNotifications.length} 条通知</span>
+            </div>
+            <p className="muted">助手可在后台生成批量互动方案；你只需审核策略范围和抽样内容。未确认的方案不会发送。确认后进入受限队列，不代表已经送达。</p>
+            {wechatAutomationReadiness && <div className="schema-report">
+              <strong>本机微信自动化环境：{wechatAutomationReadiness.readyForUiInspection ? "可进行界面探测" : "尚未就绪"}</strong>
+              <small>平台：{wechatAutomationReadiness.platform} · 微信进程：{wechatAutomationReadiness.wechatProcessDetected ? "已检测到" : "未检测到"} · 辅助功能权限：{wechatAutomationReadiness.accessibilityPermission ? "已授权" : "未授权"}</small>
+              <small>{wechatAutomationReadiness.reason}</small>
+              <small>界面探测就绪不等于发送就绪；只有通过收件人核验和真实回执验证后才会开放发送。</small>
+              <button type="button" disabled={engagementBusy || !wechatAutomationReadiness.readyForUiInspection} onClick={() => void inspectWeChatAccessibilityTree()}>只读检查微信控件树</button>
+              {wechatAccessibilityTree && <>
+                <button type="button" disabled={engagementBusy} onClick={() => void copyWeChatAccessibilityTree()}>复制诊断结果（分享前请检查）</button>
+                <pre className="engagement-accessibility-tree">{wechatAccessibilityTree}</pre>
+              </>}
+            </div>}
+            {engagementReadiness && <div className="schema-report">
+              <strong>微信发送通道：{engagementReadiness.automaticSendReady ? "已登记安全能力" : "尚未接通"}</strong>
+              <small>{engagementReadiness.reason}</small>
+              <small>当前平台：{engagementReadiness.hostPlatform} · 队列：待发送 {engagementReadiness.queue.queued} / 发送中 {engagementReadiness.queue.sending} / 已确认送达 {engagementReadiness.queue.sent} / 结果待核对 {engagementReadiness.queue.outcomeUnknown} / 失败 {engagementReadiness.queue.failed}</small>
+              <small>即使策略已批准，发送执行器仍保持关闭；不会把排队状态误报为发送成功。</small>
+            </div>}
+            {pendingDeliveryHolds.length > 0 && <div className="schema-report">
+              <strong>需要人工核对的发送任务（{pendingDeliveryHolds.length}）</strong>
+              <small>发送结果不确定时不会自动重发。请先查看微信聊天记录，再选择核对结果。</small>
+              {pendingDeliveryHolds.map((item) => <div className="engagement-draft" key={item.itemId}>
+                <strong>{item.recipientName} · {item.planTitle}</strong>
+                <p>{item.messageText}</p>
+                <small>尝试次数：{item.attemptCount} · 原因：{item.reason}</small>
+                {item.resolution === "pending" ? <div className="engagement-actions">
+                  <button type="button" disabled={engagementBusy} onClick={() => void reconcileDeliveryHold(item.itemId, "sent")}>我已核实：微信中已发送</button>
+                  <button type="button" disabled={engagementBusy} onClick={() => void reconcileDeliveryHold(item.itemId, "not_sent")}>我已核实：微信中未发送</button>
+                </div> : <div className="engagement-actions">
+                  <small>已核实未发送；不会自动重发。</small>
+                  <button type="button" disabled={engagementBusy} onClick={() => void retryReconciledDelivery(item.itemId)}>确认重新排队</button>
+                </div>}
+              </div>)}
+            </div>}
+            {engagementError && <p className="error-text">{engagementError}</p>}
+            {engagementNotifications.length > 0 && <div className="schema-report">
+              <strong>通知</strong>
+              {engagementNotifications.map((item) => <div key={item.notificationId} className="engagement-notification">
+                <div><strong>{item.title}</strong><small>{item.body} · {item.createdAt}</small></div>
+                <button type="button" onClick={() => void markEngagementNotificationRead(item.notificationId)}>已读</button>
+              </div>)}
+            </div>}
+            {pendingEngagementPlans.length > 0 ? pendingEngagementPlans.map((plan) => <div className="schema-report" key={plan.planId}>
+              <strong>{plan.title} · {plan.recipientCount.toLocaleString()} 位客户</strong>
+              <small>目标：{plan.objective}</small><small>策略依据：{plan.rationale}</small>
+              <small>限速：每天 {plan.maxPerDay} 条、每小时 {plan.maxPerHour} 条；免打扰：{plan.quietHoursStart && plan.quietHoursEnd ? plan.quietHoursStart + "-" + plan.quietHoursEnd + "（" + (plan.quietHoursTimezone || "时区未配置") + "）" : "未设置"}</small>
+              <small>当前状态：{plan.status === "pending_approval" ? "待确认" : plan.status === "approved" ? "执行已授权" : "已暂停"}</small>
+              <div className="engagement-actions">
+                <button type="button" disabled={engagementBusy} onClick={() => void openEngagementPreview(plan.planId)}>查看方案抽样与证据</button>
+                {plan.status === "approved" && <button type="button" disabled={engagementBusy} onClick={() => void controlEngagementPlan(plan.planId, "pause")}>暂停</button>}
+                {plan.status === "paused" && <button type="button" disabled={engagementBusy} onClick={() => void controlEngagementPlan(plan.planId, "resume")}>恢复</button>}
+                <button type="button" disabled={engagementBusy} onClick={() => void controlEngagementPlan(plan.planId, "cancel")}>取消策略</button>
+              </div>
+            </div>) : <p className="muted">目前没有待确认的互动策略。</p>}
+            {engagementPreview && <div className="schema-report engagement-preview">
+              <strong>方案预览：{engagementPreview.title}</strong>
+              <small>整批 {engagementPreview.recipientCount.toLocaleString()} 位客户；当前筛选 {engagementPreview.totalMatching.toLocaleString()} 位。</small>
+              <small>当前筛选汇总：待确认 {engagementPreview.summary.awaitingApproval} · 待发送 {engagementPreview.summary.queued} · 已确认发送 {engagementPreview.summary.sent} · 已预约 {engagementPreview.summary.scheduled} · 有证据 {engagementPreview.summary.withEvidence}</small>
+              <small>{engagementPreview.approvalScope}</small>
+              <div className="engagement-actions">
+                <input aria-label="按客户名称或备注筛选" placeholder="筛选客户名称 / 备注" value={engagementRecipientQuery} onChange={(event) => setEngagementRecipientQuery(event.target.value)} />
+                <button type="button" disabled={engagementBusy} onClick={() => void openEngagementPreview(engagementPreview.planId, 0)}>筛选</button>
+              </div>
+              {engagementPreview.items.map((item) => <div className="engagement-draft" key={item.itemId}>
+                <strong>{item.recipientName}</strong><small>{item.rationale}</small><p>{item.messageText}</p>
+                <small>状态：{item.status} · 预约：{item.scheduledAt ?? "未预约"}</small>
+                {item.evidence.map((evidence) => <small key={evidence.messageId}>依据：{evidence.content ?? "非文本消息"} · {evidence.createdAt}</small>)}
+              </div>)}
+              <div className="engagement-actions">
+                <button type="button" disabled={engagementBusy || engagementPreview.offset===0} onClick={() => void openEngagementPreview(engagementPreview.planId, Math.max(0,engagementPreview.offset-engagementPreview.limit))}>上一页</button>
+                <small>{engagementPreview.totalMatching===0 ? 0 : engagementPreview.offset+1}–{Math.min(engagementPreview.offset+engagementPreview.items.length,engagementPreview.totalMatching)} / {engagementPreview.totalMatching}</small>
+                <button type="button" disabled={engagementBusy || !engagementPreview.hasMore} onClick={() => void openEngagementPreview(engagementPreview.planId,engagementPreview.offset+engagementPreview.limit)}>下一页</button>
+              </div>
+              {engagementPreview.status === "pending_approval" && <div className="engagement-actions">
+                <button type="button" disabled={engagementBusy} onClick={() => void reviewEngagementPlan(engagementPreview.planId, "approve")}>确认整批策略并排队</button>
+                <button type="button" disabled={engagementBusy} onClick={() => void reviewEngagementPlan(engagementPreview.planId, "reject")}>拒绝整批策略</button>
+              </div>}
+              <small>确认范围是整批不可变方案，不是当前页。发送执行器与微信发送适配器尚未接通，当前不会实际发送。</small>
+            </div>}
+          </section>
+        </div>
+
+        <div className="view" hidden={activeView !== "customers"}>
+          <section id="accounts" className="status-panel accounts-panel">
+            <div className="section-heading">
+              <div><p className="eyebrow">WECHAT ACCOUNTS</p><h2>微信账号</h2></div>
+              <span className="connection-state">{accounts.length} 个账号</span>
+            </div>
+            {accounts.length === 0 ? (
+              <p className="muted">尚无已导入账号。导入包含多个账号的 Bundle 后，会分别显示在这里。</p>
+            ) : (
+              <div className="account-list">
+                {accounts.map((account) => (
+                  <article className="account-row" key={account.id}>
+                    <div className="account-main">
+                      <strong>{account.displayName || account.sourceAccountId}</strong>
+                      <span>{account.sourceType} · 实例 {account.sourceInstanceId} · {account.sourceAccountId}</span>
+                    </div>
+                    <span className={account.archivedAt ? "account-state" : account.syncState === "completed" ? "account-state complete" : account.syncState === "failed" ? "account-state failed" : "account-state"}>{account.archivedAt ? "已归档" : account.syncState}</span>
+                    <button type="button" className="secondary-button" onClick={() => void toggleAccountArchive(account)}>{account.archivedAt ? "恢复账号" : "归档账号"}</button>
+                    {account.archivedAt && <p className="muted account-error">归档于 {account.archivedAt}；本地消息和客户历史均保留。</p>}
+                    {account.syncState === "running" && account.syncStage && <small className="muted">同步阶段：{({ contacts: "联系人", conversations: "会话", messages: "消息" } as Record<string, string>)[account.syncStage] ?? account.syncStage}</small>}
+                     {account.lastSyncError && <p className="error-text account-error">{account.lastSyncError}</p>}
+                  </article>
                 ))}
               </div>
-            ))}
-          </details>
-        )}
-      </section>
-
-      <section className="next-step">
-        <div className="next-icon">01</div>
-        <div>
-          <h3>连接微信数据源</h3>
-          <p>自研数据引擎已具备账号发现、数据库快照、SQLCipher 只读打开和结构指纹识别。下一阶段接入平台密钥获取并解析联系人、会话与消息分片。</p>
+            )}
+          </section>
+          <section id="timeline" className="status-panel timeline-panel">
+            <div className="section-heading">
+              <div><p className="eyebrow">CUSTOMER CONVERSATIONS</p><h2>客户会话时间线</h2></div>
+              <span className="connection-state">本地只读</span>
+            </div>
+            <p className="import-description">按账号查看已导入的会话。消息正文、发送方向、时间和已关联附件来自本地客户库；不会读取或修改微信原始数据。</p>
+            <div className="timeline-controls">
+              <label>
+                <span>微信账号</span>
+                <select value={selectedLocalAccountId} onChange={(event) => void loadLocalConversations(event.target.value)}>
+                  <option value="">选择本地账号</option>
+                  {accounts.map((account) => (
+                    <option key={account.id} value={account.id}>
+                      {(account.displayName || account.sourceAccountId) + " · " + account.sourceType}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <label>
+                <span>会话</span>
+                <select value={selectedLocalConversationId} onChange={(event) => void loadLocalTimeline(event.target.value)} disabled={!localConversations.length}>
+                  <option value="">选择会话</option>
+                  {localConversations.map((conversation) => (
+                    <option key={conversation.id} value={conversation.id}>
+                      {(conversation.title || conversation.id) + " · " + conversation.messageCount + " 条"}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <button type="button" disabled={!selectedLocalAccountId || timelineLoading} onClick={() => void loadLocalConversations(selectedLocalAccountId)}>
+                {timelineLoading ? "读取中…" : "刷新会话"}
+              </button>
+            </div>
+            {timelineError && <p className="error-text">{timelineError}</p>}
+            {selectedLocalAccountId && !localConversations.length && !timelineLoading && !timelineError && (
+              <p className="muted">该账号暂时没有已导入的会话。</p>
+            )}
+            {selectedLocalConversationId && (
+              <div className="timeline-list">
+                {!localTimeline.length && !timelineLoading && <p className="muted">该会话没有已导入的消息。</p>}
+                {localTimeline.map((message) => {
+                  const nativeAccount = nativeAccounts.find((item) =>
+                    accounts.find((account) => account.id === selectedLocalAccountId)?.sourceAccountId === item.accountId
+                  );
+                  const mediaMetadata = nativeAccount ? mediaAccountMetadata[nativeAccount.accountPath] : undefined;
+                  const decodeCandidates = mediaMetadata
+                    ? mediaMetadata.uinCandidates.slice(0, 3).flatMap((uin) =>
+                        mediaMetadata.accountNameCandidates.slice(0, 2).map((name) => ({ uin: uin.value, accountName: name.value }))
+                      )
+                    : [];
+                  return (
+                    <article className={`timeline-message ${message.direction === "outgoing" ? "outgoing" : message.direction === "incoming" ? "incoming" : ""}`} key={message.id}>
+                      <div className="timeline-message-heading">
+                        <strong>{message.senderName || (message.direction === "outgoing" ? "我方账号" : "发送者未知")}</strong>
+                        <span>{message.direction === "outgoing" ? "发出" : message.direction === "incoming" ? "收到" : "方向未知"} · {message.messageType}</span>
+                        <time>{message.createdAt}</time>
+                      </div>
+                      <p className="timeline-body">{message.contentText || "（无文本内容）"}</p>
+                      {!!message.attachments.length && (
+                        <div className="timeline-attachments">
+                          {message.attachments.map((attachment) => {
+                            const previewButtons = attachment.resourceKind === "image" && nativeAccount && attachment.relativePath
+                              ? decodeCandidates.map((candidate) => {
+                                  const previewKey = nativeAccount.accountPath + "::" + attachment.relativePath + "::" + candidate.uin + "::" + candidate.accountName;
+                                  const decoded = decodedImagePreviews[previewKey];
+                                  return (
+                                    <div className="timeline-preview" key={previewKey}>
+                                      <button type="button" onClick={() => void decodeWechatImage(nativeAccount, attachment.relativePath!, candidate.uin, candidate.accountName)}>
+                                        {decoded ? "重新解码图片" : "解码并预览图片"}
+                                      </button>
+                                      {decoded && <img className="timeline-preview-image" src={convertFileSrc(decoded.cachePath)} alt="微信图片附件预览" />}
+                                      {mediaDecodeErrors[previewKey] && <small className="error-text">{mediaDecodeErrors[previewKey]}</small>}
+                                    </div>
+                                  );
+                                })
+                              : [];
+                            return (
+                              <div className="timeline-attachment" key={attachment.id}>
+                                <strong>{({ image: "图片", video: "视频", file: "文件", voice: "语音", unknown: "未知资源" } as Record<string, string>)[attachment.resourceKind] || attachment.resourceKind}</strong>
+                                <span>{attachment.matchStatus === "matched" ? "已匹配" : attachment.matchStatus === "shared" ? "共享资源" : attachment.matchStatus === "ambiguous" ? "关联有歧义" : attachment.matchStatus === "missing" ? "文件缺失" : "尚未确认"}</span>
+                                {attachment.relativePath && <small>{attachment.relativePath}</small>}
+                                {attachment.resourceIdentifier && <small>标识：{attachment.resourceIdentifier}</small>}
+                                {attachment.fileSizeBytes !== null && <small>{attachment.fileSizeBytes.toLocaleString()} bytes</small>}
+                                {attachment.resourceKind === "voice" && <small>语音格式尚未确认，暂不播放；保留原始索引和关联证据。</small>}
+                                {attachment.relativePath && nativeAccount && attachment.resourceKind !== "voice" && (
+                                  <button
+                                    type="button"
+                                    onClick={() => void invoke("open_local_wechat_attachment", {
+                                      accountRoot: nativeAccount.accountPath,
+                                      relativePath: attachment.relativePath,
+                                    }).catch((reason: unknown) => setTimelineError(reason instanceof Error ? reason.message : String(reason)))}
+                                  >
+                                    在系统中打开原文件
+                                  </button>
+                                )}
+                                {attachment.resourceKind === "image" && !mediaMetadata && nativeAccount && <small>先在下方“本机微信数据发现”中点击“发现图片解码参数”，再返回此处预览。</small>}
+                                {previewButtons}
+                              </div>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </article>
+                  );
+                })}
+              </div>
+            )}
+          </section>
         </div>
-        <span className="coming-soon">密钥捕获后端开发中</span>
-      </section>
 
-      <footer>数据默认保存在此设备 · 无需注册 · 不会自动发送消息</footer>
-    </main>
+        <div className="view" hidden={activeView !== "engine"}>
+          <section id="native" className="status-panel providers-panel">
+            <div className="section-heading">
+              <div><p className="eyebrow">NATIVE WECHAT ENGINE</p><h2>本机微信数据发现</h2></div>
+              <button type="button" disabled={discovering} onClick={scanWechatData}>
+                {discovering ? "扫描中…" : "重新扫描"}
+              </button>
+              <button type="button" disabled={checkingKeyReadiness} onClick={() => void checkKeyAcquisitionReadiness()}>
+                {checkingKeyReadiness ? "检测中…" : "检测密钥获取环境"}
+              </button>
+              <button type="button" disabled={runningDoctor} onClick={() => void runWechatDoctor()}>
+                {runningDoctor ? "诊断中…" : "生成本机诊断报告"}
+              </button>
+            </div>
+            <p className="import-description">
+              wxflow 直接发现本机微信数据。结构检查会先复制数据库和 WAL 到本地私有缓存，再只读打开快照；不会写入微信原始目录。
+            </p>
+            {discoveryError && <p className="error-text">{discoveryError}</p>}
+            {keyReadinessError && <p className="error-text">{keyReadinessError}</p>}
+            {doctorError && <p className="error-text">{doctorError}</p>}
+            {doctorReport && (
+              <div className="schema-report">
+                <strong>本机诊断报告 · {doctorReport.platform} · wxflow {doctorReport.appVersion}</strong>
+                <small>系统：{doctorReport.operatingSystem} / {doctorReport.architecture}；微信进程：{doctorReport.wechatProcessCount}；账号目录：{doctorReport.accountCount}</small>
+                <small>密钥获取：{doctorReport.keyBackendImplemented ? "已实现" : "尚未实现"} · {doctorReport.keyBackendStrategy}</small>
+                {doctorReport.accounts.map((account) => (
+                  <small key={account.accountLabel}>
+                    {account.accountLabel}：数据库 {account.databaseCount} 个（明文 {account.plainSqliteCount}、加密/未知 {account.encryptedOrUnknownCount}、不可读 {account.unreadableCount}）；类别 {account.categories.join("、") || "无"}
+                  </small>
+                ))}
+                {doctorReport.wechatProcesses.map((process) => (
+                  <small key={process.pid}>进程 {process.processName} · PID {process.pid} · {process.bundleVersion ?? "版本未知"} · {process.architectures.join("/") || "架构未知"}</small>
+                ))}
+                {doctorReport.warnings.map((warning, index) => <small className="error-text" key={index}>{warning}</small>)}
+                <button type="button" onClick={() => void copyWechatDoctorReport()}>
+                  复制诊断报告（不含聊天内容和密钥）
+                </button>
+              </div>
+            )}
+            {keyReadiness && (
+              <div className="schema-report">
+                <strong>密钥获取环境：{keyReadiness.platform} · {keyReadiness.strategy}</strong>
+                <span>{keyReadiness.message}</span>
+                <small>自动捕获后端：{keyReadiness.backendImplemented ? "已实现" : "尚未实现"}；权限要求：{keyReadiness.requiresElevatedPermission ? "需要用户授权" : "无特殊权限要求"}；是否需要重启微信：{keyReadiness.requiresWechatRestart ? "需要" : "不需要"}</small>
+                <small>检测到的微信主进程：{keyReadiness.processes.length ? keyReadiness.processes.map((process) => process.processName + " (PID " + process.pid + ")" + (process.bundleVersion ? " · 版本 " + process.bundleVersion : "") + (process.binaryArchitectures.length ? " · 架构 " + process.binaryArchitectures.join("/") : "")).join("；") : "未发现"}</small>
+                {keyReadiness.processes.map((process) => (
+                  <div key={process.pid}>
+                    {process.executablePath && <small>可执行文件：{process.executablePath}</small>}
+                    <small>目标签名：get-task-allow {process.targetHasGetTaskAllow === true ? "已启用" : process.targetHasGetTaskAllow === false ? "未启用" : "无法判定"}；Hardened Runtime {process.targetHardenedRuntime === true ? "已启用" : process.targetHardenedRuntime === false ? "未启用" : "无法判定"}</small>
+                  </div>
+                ))}
+                {keyReadiness.limitations.map((item) => <small key={item}>{item}</small>)}
+              </div>
+            )}
+            <p className="import-description">
+              加密数据库的密钥候选按数据库分别填写；不同数据库的盐值不同，不会共用同一密钥。候选只在本次应用内存中使用，不保存到配置。
+            </p>
+            {nativeAccounts.length === 0 ? (
+              <p className="muted">暂未发现标准位置下的微信数据目录。请确认微信已安装并登录。</p>
+            ) : (
+              <div className="provider-list">
+                {nativeAccounts.map((account) => (
+                  <article className="provider-row" key={account.accountPath}>
+                    <div className="provider-main">
+                      <strong>{account.accountId}</strong>
+                      <span>{account.databases.length} 个数据库文件</span>
+                      <small>{account.dbStoragePath}</small>
+                      <button
+                        type="button"
+                        disabled={nativeImporting !== null}
+                        onClick={() => void importNativeWechatAccount(account)}
+                      >
+                        {nativeImporting === account.accountPath ? "正在导入消息…" : "导入消息到客户库"}
+                      </button>
+                      {nativeImportErrors[account.accountPath] && <small className="error-text">{nativeImportErrors[account.accountPath]}</small>}
+                      <button
+                        type="button"
+                        disabled={nativeContactImporting !== null}
+                        onClick={() => void importNativeWechatContacts(account)}
+                      >
+                        {nativeContactImporting === account.accountPath ? "正在导入联系人…" : "导入联系人资料"}
+                      </button>
+                      {nativeContactImportErrors[account.accountPath] && <small className="error-text">{nativeContactImportErrors[account.accountPath]}</small>}
+                      {nativeContactImportReports[account.accountPath] && (
+                        <div className="schema-report">
+                          <small>
+                            联系人库 {nativeContactImportReports[account.accountPath].databasesRead} 个；
+                            读取 {nativeContactImportReports[account.accountPath].contactsRead} 个；
+                            写入 {nativeContactImportReports[account.accountPath].contactsImported} 个联系人；保存 {nativeContactImportReports[account.accountPath].sourceObservationsSaved} 份原始资料快照。
+                          </small>
+                          <small>
+                            无效行 {nativeContactImportReports[account.accountPath].skippedInvalidRows}；
+                            超长字段 {nativeContactImportReports[account.accountPath].skippedOversizedFields}
+                          </small>
+                          {nativeContactImportReports[account.accountPath].shardErrors.map((failure) => <small className="error-text" key={failure}>分片未导入：{failure}</small>)}
+                        </div>
+                      )}
+                      {nativeImportReports[account.accountPath] && (
+                        <div className="schema-report">
+                          <strong>本地客户库导入完成</strong>
+                          <small>
+                            读取 {nativeImportReports[account.accountPath].report.sourceMessagesRead} 条；
+                            写入 {nativeImportReports[account.accountPath].report.sourceMessagesImported} 条消息；
+                            {nativeImportReports[account.accountPath].report.contactsImported} 个联系人映射；
+                            {nativeImportReports[account.accountPath].report.conversationsImported} 个会话映射
+                          </small>
+                          <small>
+                            跳过：无稳定 ID {nativeImportReports[account.accountPath].report.messagesWithoutStableId} 条；
+                            无时间戳 {nativeImportReports[account.accountPath].report.messagesWithoutTimestamp} 条；
+                            跨分片重复 {nativeImportReports[account.accountPath].report.duplicateMessagesReplayed} 条
+                          </small>
+                          {nativeImportReports[account.accountPath].shardErrors.map((failure) => <small className="error-text" key={failure}>分片未导入：{failure}</small>)}
+                        </div>
+                      )}
+                      <button type="button" onClick={() => void inspectMediaAccountMetadata(account)}>发现图片解码参数</button>
+                      {mediaMetadataErrors[account.accountPath] && <small className="error-text">{mediaMetadataErrors[account.accountPath]}</small>}
+                      {mediaAccountMetadata[account.accountPath] && (
+                        <div className="schema-report">
+                          <small>UIN 候选：{mediaAccountMetadata[account.accountPath].uinCandidates.map((item) => item.value).join("、") || "未发现"}</small>
+                          <small>账号名候选：{mediaAccountMetadata[account.accountPath].accountNameCandidates.map((item) => item.value + "（" + item.derivation + "）").join("、")}</small>
+                          {mediaAccountMetadata[account.accountPath].uinCandidates.map((item) => <small key={item.value}>UIN {item.value} · 来源 {item.sourceFile}</small>)}
+                        </div>
+                      )}
+                      <small>
+                        {account.databases.filter((db) => db.format === "plain_sqlite").length} 个明文 SQLite；
+                        {account.databases.filter((db) => db.format === "encrypted_or_unknown").length} 个加密或未知格式；
+                        {account.databases.filter((db) => db.format === "unreadable").length} 个不可读取
+                      </small>
+                    </div>
+                    <div className="provider-meta">
+                      <span className="provider-enabled">已发现</span>
+                      <span>已接入只读结构检查</span>
+                    </div>
+                  </article>
+                ))}
+              </div>
+            )}
+            {nativeAccounts.some((account) => account.databases.length > 0) && (
+              <details className="database-inventory">
+                <summary>查看数据库清单</summary>
+                {nativeAccounts.map((account) => (
+                  <div key={account.accountPath}>
+                    <strong>{account.accountId}</strong>
+                    {account.databases.map((db) => (
+                      <div className="connection-field" key={db.relativePath}>
+                        <span>{db.category}</span>
+                        <code>{db.relativePath} · {db.format} · {db.sizeBytes.toLocaleString()} bytes</code>
+                        <label className="connection-field">
+                          <span>此数据库的临时密钥候选</span>
+                          <input
+                            type="password"
+                            autoComplete="off"
+                            value={databaseKeyCandidates[`${account.accountPath}::${db.relativePath}`] ?? ""}
+                            onChange={(event) => setDatabaseKeyCandidates((current) => ({
+                              ...current,
+                              [`${account.accountPath}::${db.relativePath}`]: event.currentTarget.value,
+                            }))}
+                            placeholder="64 位原始密钥，或 96 位密钥 + salt；明文 SQLite 留空"
+                          />
+                        </label>
+                        <button
+                          type="button"
+                          disabled={inspectingDatabase !== null}
+                          onClick={() => void inspectWechatDatabase(account, db)}
+                        >
+                          {inspectingDatabase === `${account.accountPath}::${db.relativePath}` ? "检查中…" : "识别表结构"}
+                        </button>
+                        {schemaErrors[`${account.accountPath}::${db.relativePath}`] && (
+                          <p className="error-text">{schemaErrors[`${account.accountPath}::${db.relativePath}`]}</p>
+                        )}
+                        {db.category === "message" && (
+                          <button
+                            type="button"
+                            disabled={inspectingDatabase !== null}
+                            onClick={() => void readWechatMessages(account, db)}
+                          >
+                            {inspectingDatabase === `${account.accountPath}::${db.relativePath}` ? "读取中…" : "读取前 20 条消息"}
+                          </button>
+                        )}
+                        {db.category === "resource" && (
+                          <button
+                            type="button"
+                            disabled={inspectingDatabase !== null}
+                            onClick={() => void readWechatResources(account, db)}
+                          >
+                            {inspectingDatabase === `${account.accountPath}::${db.relativePath}` ? "读取中…" : "解析媒体资源索引"}
+                          </button>
+                        )}
+                        {db.category === "resource" && (
+                          <button
+                            type="button"
+                            disabled={inspectingDatabase !== null || !account.databases.some((item) => item.category === "message")}
+                            onClick={() => void linkWechatResourcesToMessages(account, db)}
+                          >
+                            {inspectingDatabase === `${account.accountPath}::${db.relativePath}` ? "关联中…" : "关联消息分片"}
+                          </button>
+                        )}
+
+                        {db.category === "resource" && (
+                          <button
+                            type="button"
+                            disabled={inspectingDatabase !== null || !account.databases.some((item) => item.category === "message")}
+                            onClick={() => void persistWechatMessageResources(account, db)}
+                          >
+                            {inspectingDatabase === `${account.accountPath}::${db.relativePath}` ? "保存资源关联中…" : "保存消息媒体关联到客户库"}
+                          </button>
+                        )}
+                        {resourcePersistenceErrors[`${account.accountPath}::${db.relativePath}`] && (
+                          <p className="error-text">{resourcePersistenceErrors[`${account.accountPath}::${db.relativePath}`]}</p>
+                        )}
+                        {resourcePersistenceReports[`${account.accountPath}::${db.relativePath}`] && (
+                          <div className="schema-report">
+                            <strong>已持久化 {resourcePersistenceReports[`${account.accountPath}::${db.relativePath}`].attachmentsSaved} 条消息资源关联</strong>
+                            <small>
+                              资源行 {resourcePersistenceReports[`${account.accountPath}::${db.relativePath}`].resourceRows}；
+                              匹配消息 {resourcePersistenceReports[`${account.accountPath}::${db.relativePath}`].matchedMessages}；
+                              待保存候选 {resourcePersistenceReports[`${account.accountPath}::${db.relativePath}`].attachmentCandidates}
+                            </small>
+                            <small>
+                              歧义 {resourcePersistenceReports[`${account.accountPath}::${db.relativePath}`].ambiguousResources}；
+                              未匹配 {resourcePersistenceReports[`${account.accountPath}::${db.relativePath}`].unmatchedResources}
+                            </small>
+                            {resourcePersistenceReports[`${account.accountPath}::${db.relativePath}`].shardErrors.map((failure) => (
+                              <small className="error-text" key={failure}>分片跳过：{failure}</small>
+                            ))}
+                          </div>
+                        )}
+                        {messageLinkErrors[`${account.accountPath}::${db.relativePath}`] && (
+                          <p className="error-text">{messageLinkErrors[`${account.accountPath}::${db.relativePath}`]}</p>
+                        )}
+                        {messageLinkPreviews[`${account.accountPath}::${db.relativePath}`] && (
+                          <div className="schema-report">
+                            <strong>
+                              消息关联：{messageLinkPreviews[`${account.accountPath}::${db.relativePath}`].matchedCount} 条匹配，
+                              {messageLinkPreviews[`${account.accountPath}::${db.relativePath}`].ambiguousCount} 条歧义，
+                              {messageLinkPreviews[`${account.accountPath}::${db.relativePath}`].unmatchedCount} 条未匹配
+                            </strong>
+                            <small>
+                              资源记录 {messageLinkPreviews[`${account.accountPath}::${db.relativePath}`].resourceCount} 条；
+                              消息行 {messageLinkPreviews[`${account.accountPath}::${db.relativePath}`].messageCount} 条；
+                              分片 {messageLinkPreviews[`${account.accountPath}::${db.relativePath}`].messageDatabases.length} 个
+                            </small>
+                            {messageLinkPreviews[`${account.accountPath}::${db.relativePath}`].messageShardErrors.map((failure) => (
+                              <small className="error-text" key={failure}>分片跳过：{failure}</small>
+                            ))}
+                            {messageLinkPreviews[`${account.accountPath}::${db.relativePath}`].links.slice(0, 20).map((link) => (
+                              <small key={link.resourceMessageId}>
+                                资源消息 {link.resourceMessageId} · {link.chatUsername ?? "会话未知"} · {link.status} ·
+                                {link.message ? ` ${link.message.tableName} / local:${link.message.localId ?? "?"} / server:${link.message.serverId ?? "?"}` : ` 候选 ${link.candidateCount} 条`}
+                              </small>
+                            ))}
+                          </div>
+                        )}
+                        {resourceErrors[`${account.accountPath}::${db.relativePath}`] && (
+                          <p className="error-text">{resourceErrors[`${account.accountPath}::${db.relativePath}`]}</p>
+                        )}
+                        {resourcePreviews[`${account.accountPath}::${db.relativePath}`] && (
+                          <div className="schema-report">
+                            <strong>
+                              媒体索引：{resourcePreviews[`${account.accountPath}::${db.relativePath}`].index.resources.length} 条消息资源，
+                              {resourcePreviews[`${account.accountPath}::${db.relativePath}`].index.details.length} 条资源明细
+                            </strong>
+                            <small>
+                              会话映射 {resourcePreviews[`${account.accountPath}::${db.relativePath}`].index.chatNameMapEntries} 条；
+                              跳过超限 {resourcePreviews[`${account.accountPath}::${db.relativePath}`].index.skippedOversizedRows} 条；
+                              无效记录 {resourcePreviews[`${account.accountPath}::${db.relativePath}`].index.skippedInvalidRows} 条
+                            </small>
+                            {resourcePreviews[`${account.accountPath}::${db.relativePath}`].index.resources.slice(0, 20).map((resource) => (
+                              <small key={resource.messageId}>
+                                消息 {resource.messageId} · {resource.chatUsername ?? `chat_id ${resource.chatId ?? "未知"}`} · MD5 {resource.resourceMd5 ?? "未解析"}
+                              </small>
+                            ))}
+                            {resourcePreviews[`${account.accountPath}::${db.relativePath}`].index.details.slice(0, 20).map((detail, index) => (
+                              <small key={`${detail.resourceId ?? "resource"}:${detail.messageId ?? index}`}>
+                                资源 {detail.resourceId ?? "未知"} · 消息 {detail.messageId ?? "未知"} · {detail.filename ?? detail.displayName ?? "文件名未解析"} · {detail.size ?? "大小未知"} bytes
+                              </small>
+                            ))}
+                            <strong>
+                              本地媒体文件匹配：扫描 {resourcePreviews[`${account.accountPath}::${db.relativePath}`].attribution.scannedFileCount} 个文件；
+                              图片/视频索引命中 {resourcePreviews[`${account.accountPath}::${db.relativePath}`].attribution.resourceMatches.filter((item) => item.candidates.length > 0).length} 条；
+                              文件名索引命中 {resourcePreviews[`${account.accountPath}::${db.relativePath}`].attribution.fileMatches.filter((item) => item.candidates.length > 0).length} 条
+                            </strong>
+                            {resourcePreviews[`${account.accountPath}::${db.relativePath}`].attribution.resourceMatches.slice(0, 20).map((match) => (
+                              <div key={match.messageId}>
+                                <small>{match.chatUsername ?? "会话未知"} · 消息 {match.messageId} · {match.status}</small>
+                                {match.candidates.map((file) => {
+                                  const metadata = mediaAccountMetadata[account.accountPath];
+                                  const combinations = metadata ? metadata.uinCandidates.slice(0, 3).flatMap((uin) =>
+                                    metadata.accountNameCandidates.slice(0, 2).map((name) => ({ uin: uin.value, accountName: name.value }))
+                                  ) : [];
+                                  return (
+                                    <div key={file.relativePath}>
+                                      <small>{file.relativePath} · {file.sizeBytes.toLocaleString()} bytes</small>
+                                      {file.kind === "image" && combinations.map((candidate) => {
+                                        const previewKey = account.accountPath + "::" + file.relativePath + "::" + candidate.uin + "::" + candidate.accountName;
+                                        const decoded = decodedImagePreviews[previewKey];
+                                        return (
+                                          <div key={previewKey}>
+                                            <button type="button" onClick={() => void decodeWechatImage(account, file.relativePath, candidate.uin, candidate.accountName)}>尝试图片解码 · UIN {candidate.uin} · {candidate.accountName}</button>
+                                            {mediaDecodeErrors[previewKey] && <small className="error-text">{mediaDecodeErrors[previewKey]}</small>}
+                                            {decoded && <div><small>{decoded.format} · {decoded.sizeBytes.toLocaleString()} bytes</small><img className="timeline-preview-image" src={convertFileSrc(decoded.cachePath)} alt="微信本地图片预览" /></div>}
+                                          </div>
+                                        );
+                                      })}
+                                    </div>
+                                  );
+                                })}
+                              </div>
+                            ))}
+                            <strong>语音资源：{resourcePreviews[account.accountPath + "::" + db.relativePath].index.voiceResources.length} 条索引</strong>
+                            {resourcePreviews[account.accountPath + "::" + db.relativePath].index.voiceResources.slice(0, 20).map((voice, index) => (
+                              <small key={voice.localId ?? voice.messageId ?? index}>
+                                {voice.tableName} · 消息 {voice.messageId ?? "未知"} · data_index {voice.dataIndex ?? "未解析"} · 时长 {voice.duration ?? "未知"} · 数据 {voice.voiceDataBytes ?? "未知"} bytes
+                              </small>
+                            ))}
+                            {resourcePreviews[`${account.accountPath}::${db.relativePath}`].attribution.fileMatches.slice(0, 20).map((match, index) => (
+                              <small key={`${match.messageId ?? "unknown"}:${match.requestedFilename}:${index}`}>
+                                文件 {match.requestedFilename} · 消息 {match.messageId ?? "未知"} · {match.status} · {match.candidates.map((file) => file.relativePath).join("、") || "本地文件未命中"}
+                              </small>
+                            ))}
+                          </div>
+                        )}
+                        {messageErrors[`${account.accountPath}::${db.relativePath}`] && (
+                          <p className="error-text">{messageErrors[`${account.accountPath}::${db.relativePath}`]}</p>
+                        )}
+                        {messagePreviews[`${account.accountPath}::${db.relativePath}`] && (
+                          <div className="schema-report">
+                            <strong>读取到 {messagePreviews[`${account.accountPath}::${db.relativePath}`].length} 条预览消息</strong>
+                            {messagePreviews[`${account.accountPath}::${db.relativePath}`].map((message) => (
+                              <small key={`${message.tableName}:${message.localId}`}>
+                                {message.createTime ?? "无时间"} · {message.conversationUsername ?? message.conversationRef} · 类型 {message.localType ?? "未知"} · {message.payloadKind} · {message.senderUsername ?? "发送者未解析"} · {message.xmlMetadata?.title ? `标题：${message.xmlMetadata.title} · ` : ""}{message.xmlMetadata?.description ? `摘要：${message.xmlMetadata.description} · ` : ""}{message.xmlMetadata?.fileExtension ? `文件：${message.xmlMetadata.fileExtension} · ` : ""}{message.content ?? `[内容状态：${message.contentStatus}]`}
+                              </small>
+                            ))}
+                          </div>
+                        )}
+                        {schemaReports[`${account.accountPath}::${db.relativePath}`] && (
+                          <div className="schema-report">
+                            <strong>{schemaReports[`${account.accountPath}::${db.relativePath}`].databaseRole}</strong>
+                            <span>{schemaReports[`${account.accountPath}::${db.relativePath}`].tables.length} 张表；未知结构 {schemaReports[`${account.accountPath}::${db.relativePath}`].unknownTableCount} 张</span>
+                            {schemaReports[`${account.accountPath}::${db.relativePath}`].tables.map((table) => (
+                              <small key={table.tableName}>{table.tableName} · {table.role} · {table.confidence}</small>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                ))}
+              </details>
+            )}
+          </section>
+        </div>
+
+        <footer>数据默认保存在此设备 · 无需注册 · 不会自动发送消息</footer>
+      </main>
+    </div>
   );
 }
 
