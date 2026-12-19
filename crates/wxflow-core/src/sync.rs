@@ -31,7 +31,7 @@ pub struct SyncStore {
 impl SyncStore {
     /// Shared by all clones of this store, so separately-created coordinators
     /// using the same application store serialize writes for one account.
-    pub(crate) async fn account_sync_lock(&self, local_account_id: &str) -> OwnedMutexGuard<()> {
+    pub async fn account_sync_lock(&self, local_account_id: &str) -> OwnedMutexGuard<()> {
         let lock = {
             let mut locks = self.account_locks.lock().await;
             locks.entry(local_account_id.to_owned())
