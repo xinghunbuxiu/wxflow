@@ -21,6 +21,253 @@ pub fn get_wechat_key_acquisition_readiness() -> Result<wxflow_core::wechat_key_
     wxflow_core::wechat_key_acquisition::inspect_key_acquisition_readiness()
 }
 
+#[derive(Debug, Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WeChatKeyCaptureResult {
+    pub key_candidate: String,
+    pub pid: u32,
+    pub elapsed_ms: u64,
+    pub target_module: String,
+    pub target_address: String,
+    pub target_kind: String,
+    pub verified_account_id: String,
+    pub verified_database: String,
+    pub encrypted_database_count: usize,
+}
+
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+#[derive(Debug, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct KeyHelperResult {
+    ok: bool,
+    key_candidate: Option<String>,
+    target_module: Option<String>,
+    target_address: Option<String>,
+    target_kind: Option<String>,
+    error_code: Option<String>,
+    error: Option<String>,
+}
+
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+fn shell_quote_argument(value: &str) -> String {
+    format!("'{}'", value.replace('\'', "'\\''"))
+}
+
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+fn applescript_escape(value: &str) -> String {
+    value.replace('\\', "\\\\").replace('"', "\\\"")
+}
+
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+fn wait_for_child_with_timeout(
+    mut child: std::process::Child,
+    timeout: std::time::Duration,
+) -> Result<std::process::Output, String> {
+    let started = std::time::Instant::now();
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) => {
+                return child
+                    .wait_with_output()
+                    .map_err(|error| format!("读取捕获助手输出失败：{error}"));
+            }
+            Ok(None) => {
+                if started.elapsed() >= timeout {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Err(format!(
+                        "等待管理员授权超时（已等待 {} 秒），请重新尝试",
+                        timeout.as_secs()
+                    ));
+                }
+                std::thread::sleep(std::time::Duration::from_millis(100));
+            }
+            Err(error) => {
+                let _ = child.kill();
+                return Err(format!("等待捕获助手失败：{error}"));
+            }
+        }
+    }
+}
+
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+fn verify_captured_database_key(
+    key_candidate: &str,
+    cache_root: &std::path::Path,
+) -> Result<(String, String, usize), String> {
+    let _format_check = wxflow_core::wechat_keys::DatabaseKeyCandidate::parse(key_candidate)?;
+    let accounts = wxflow_core::wechat::discover_accounts()?;
+    let mut candidates = Vec::new();
+    for account in &accounts {
+        for database in &account.databases {
+            if database.format == wxflow_core::wechat::DatabaseFileFormat::EncryptedOrUnknown {
+                candidates.push((account, database));
+            }
+        }
+    }
+    let encrypted_database_count = candidates.len();
+    // Prefer small, reliable databases first so key validation is fast and
+    // copies as little user data as possible into the private snapshot cache.
+    candidates.sort_by_key(|(_, database)| {
+        let category_rank = match database.category.as_str() {
+            "contact" => 0,
+            "session" => 1,
+            "message" => 2,
+            "resource" => 3,
+            _ => 4,
+        };
+        (category_rank, database.size_bytes)
+    });
+    let mut attempts = 0usize;
+    let mut last_error = None;
+    for (account, database) in candidates {
+        if attempts >= 24 {
+            break;
+        }
+        attempts += 1;
+        match wxflow_core::wechat_schema::open_database_file(
+            std::path::Path::new(&account.account_path),
+            &database.relative_path,
+            cache_root,
+            Some(key_candidate),
+        ) {
+            Ok(opened) => {
+                drop(opened);
+                return Ok((
+                    account.account_id.clone(),
+                    database.relative_path.clone(),
+                    encrypted_database_count,
+                ));
+            }
+            Err(error) => last_error = Some(error),
+        }
+    }
+    Err(match last_error {
+        Some(detail) => format!(
+            "捕获到 32 字节候选口令，但无法通过任一加密微信数据库校验（已尝试 {attempts} 个）：{detail}"
+        ),
+        None => "没有发现可用于校验的加密微信数据库".to_owned(),
+    })
+}
+
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+fn run_key_capture_blocking(
+    pid: u32,
+    timeout_seconds: u64,
+    cache_root: std::path::PathBuf,
+) -> Result<WeChatKeyCaptureResult, String> {
+    let started = std::time::Instant::now();
+    let helper_program = std::env::current_exe()
+        .map_err(|error| format!("无法定位当前应用可执行文件：{error}"))?;
+    let helper_program = helper_program.to_string_lossy();
+    let shell_command = format!(
+        "{} --wechat-key-helper --pid {pid} --timeout {timeout_seconds}",
+        shell_quote_argument(&helper_program)
+    );
+    let script = format!(
+        "do shell script \"{}\" with administrator privileges",
+        applescript_escape(&shell_command)
+    );
+    let child = std::process::Command::new("/usr/bin/osascript")
+        .arg("-e")
+        .arg(&script)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .map_err(|error| format!("无法启动管理员授权窗口：{error}"))?;
+    let output = wait_for_child_with_timeout(
+        child,
+        std::time::Duration::from_secs(timeout_seconds.saturating_add(120)),
+    )?;
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let summary: String = stderr.trim().chars().take(400).collect();
+        return Err(if summary.is_empty() {
+            "管理员授权被取消，或密钥捕获助手启动失败".to_owned()
+        } else {
+            format!("管理员授权被取消或失败：{summary}")
+        });
+    }
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let result_line = stdout
+        .lines()
+        .rev()
+        .map(str::trim)
+        .find(|line| !line.is_empty())
+        .ok_or_else(|| "密钥捕获助手没有返回结果".to_owned())?;
+    let helper: KeyHelperResult = serde_json::from_str(result_line)
+        .map_err(|_| "密钥捕获助手返回了无法解析的结果".to_owned())?;
+    if !helper.ok {
+        let code = helper.error_code.unwrap_or_else(|| "capture_failed".to_owned());
+        let message = helper.error.unwrap_or_else(|| "数据库密钥捕获失败".to_owned());
+        return Err(format!("密钥捕获失败（{code}）：{message}"));
+    }
+    let key_candidate = helper
+        .key_candidate
+        .ok_or_else(|| "密钥捕获助手没有返回密钥候选".to_owned())?;
+    let (verified_account_id, verified_database, encrypted_database_count) =
+        verify_captured_database_key(&key_candidate, &cache_root)?;
+    Ok(WeChatKeyCaptureResult {
+        key_candidate,
+        pid,
+        elapsed_ms: u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
+        target_module: helper.target_module.unwrap_or_default(),
+        target_address: helper.target_address.unwrap_or_default(),
+        target_kind: helper.target_kind.unwrap_or_default(),
+        verified_account_id,
+        verified_database,
+        encrypted_database_count,
+    })
+}
+
+#[tauri::command]
+pub async fn capture_wechat_database_key(
+    pid: Option<u32>,
+    timeout_seconds: Option<u64>,
+    app: tauri::AppHandle,
+) -> Result<WeChatKeyCaptureResult, String> {
+    #[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
+    {
+        let _ = (pid, timeout_seconds, app);
+        Err("当前版本只支持 macOS Apple Silicon（ARM64）的微信数据库密钥捕获".to_owned())
+    }
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    {
+        let timeout_seconds = timeout_seconds.unwrap_or(180).clamp(10, 600);
+        let target_pid = match pid {
+            Some(pid) if pid > 0 => pid,
+            _ => {
+                let processes = wxflow_core::wechat_key_acquisition::discover_wechat_processes()?;
+                processes
+                    .into_iter()
+                    .next()
+                    .map(|process| process.pid)
+                    .ok_or_else(|| {
+                        "未发现正在运行的微信主进程。请先启动微信并停留在登录窗口，再重试。"
+                            .to_owned()
+                    })?
+            }
+        };
+        if !wxflow_core::wechat_macos_capture::process_exists(target_pid) {
+            return Err(format!(
+                "微信进程（PID {target_pid}）已退出，请重新打开微信并停留在登录窗口后重试"
+            ));
+        }
+        let cache_root = app
+            .path()
+            .app_cache_dir()
+            .map_err(|error| format!("无法获取 wxflow 缓存目录：{error}"))?
+            .join("wechat-snapshots");
+        let result = tauri::async_runtime::spawn_blocking(move || {
+            run_key_capture_blocking(target_pid, timeout_seconds, cache_root)
+        })
+        .await
+        .map_err(|error| format!("密钥捕获任务异常结束：{error}"))??;
+        Ok(result)
+    }
+}
+
 #[tauri::command]
 pub fn discover_wechat_accounts() -> Result<Vec<wxflow_core::wechat::WeChatAccountDiscovery>, String> {
     wxflow_core::wechat::discover_accounts()

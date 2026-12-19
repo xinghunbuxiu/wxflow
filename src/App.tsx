@@ -286,6 +286,18 @@ type WeChatResourcePersistenceReport = {
 };
 
 
+type WeChatKeyCaptureResult = {
+  keyCandidate: string;
+  pid: number;
+  elapsedMs: number;
+  targetModule: string;
+  targetAddress: string;
+  targetKind: string;
+  verifiedAccountId: string;
+  verifiedDatabase: string;
+  encryptedDatabaseCount: number;
+};
+
 type KeyAcquisitionReadiness = {
   platform: string;
   strategy: string;
@@ -663,6 +675,9 @@ export default function App() {
   const [keyReadiness, setKeyReadiness] = useState<KeyAcquisitionReadiness | null>(null);
   const [keyReadinessError, setKeyReadinessError] = useState<string | null>(null);
   const [checkingKeyReadiness, setCheckingKeyReadiness] = useState(false);
+  const [capturingKey, setCapturingKey] = useState(false);
+  const [keyCaptureResult, setKeyCaptureResult] = useState<WeChatKeyCaptureResult | null>(null);
+  const [keyCaptureError, setKeyCaptureError] = useState<string | null>(null);
   const [doctorReport, setDoctorReport] = useState<WeChatDoctorReport | null>(null);
   const [runningDoctor, setRunningDoctor] = useState(false);
   const [doctorError, setDoctorError] = useState<string | null>(null);
@@ -949,6 +964,37 @@ export default function App() {
       setKeyReadinessError(reason instanceof Error ? reason.message : String(reason));
     } finally {
       setCheckingKeyReadiness(false);
+    }
+  };
+
+  const captureWechatDatabaseKey = async () => {
+    setCapturingKey(true);
+    setKeyCaptureError(null);
+    setKeyCaptureResult(null);
+    try {
+      const result = await invoke<WeChatKeyCaptureResult>("capture_wechat_database_key", {
+        pid: keyReadiness?.processes[0]?.pid ?? null,
+        timeoutSeconds: 180,
+      });
+      const discoveredAccounts = await invoke<WeChatAccountDiscovery[]>("discover_wechat_accounts");
+      setNativeAccounts(discoveredAccounts);
+      setKeyCaptureResult(result);
+      setDatabaseKeyCandidates((current) => {
+        const next = { ...current };
+        for (const account of discoveredAccounts) {
+          if (account.accountId !== result.verifiedAccountId) continue;
+          for (const database of account.databases) {
+            if (database.format === "encrypted_or_unknown") {
+              next[`${account.accountPath}::${database.relativePath}`] = result.keyCandidate;
+            }
+          }
+        }
+        return next;
+      });
+    } catch (reason) {
+      setKeyCaptureError(reason instanceof Error ? reason.message : String(reason));
+    } finally {
+      setCapturingKey(false);
     }
   };
 
@@ -1658,7 +1704,25 @@ export default function App() {
               <button type="button" disabled={runningDoctor} onClick={() => void runWechatDoctor()}>
                 {runningDoctor ? "诊断中…" : "生成本机诊断报告"}
               </button>
+              <button type="button" disabled={capturingKey} onClick={() => void captureWechatDatabaseKey()}>
+                {capturingKey ? "等待管理员授权并捕获密钥…" : "捕获数据库密钥"}
+              </button>
             </div>
+            <p className="import-description">
+              捕获数据库密钥会调用 macOS 管理员授权窗口（需要输入本机管理员密码）。授权后请在微信登录窗口点击「登录」或「进入微信」以触发密钥派生；捕获到的 32 字节原始密钥只保留在本次应用内存中，不写入配置或磁盘，并自动填充到校验通过的账号下各加密数据库。
+            </p>
+            {keyCaptureError && <p className="error-text">{keyCaptureError}</p>}
+            {keyCaptureResult && (
+              <div className="schema-report">
+                <strong>已捕获并通过数据库校验 · 账号 {keyCaptureResult.verifiedAccountId}</strong>
+                <small>
+                  目标 {keyCaptureResult.targetKind} · {keyCaptureResult.targetModule} @ {keyCaptureResult.targetAddress} · PID {keyCaptureResult.pid} · 耗时 {keyCaptureResult.elapsedMs} ms
+                </small>
+                <small>
+                  已用 {keyCaptureResult.verifiedDatabase} 校验成功（共发现 {keyCaptureResult.encryptedDatabaseCount} 个加密或未知格式数据库）；已将密钥候选填充到该账号的加密数据库输入框，请点击「导入消息到客户库」与「导入联系人资料」完成导入。
+                </small>
+              </div>
+            )}
             <p className="import-description">
               wxflow 直接发现本机微信数据。结构检查会先复制数据库和 WAL 到本地私有缓存，再只读打开快照；不会写入微信原始目录。
             </p>

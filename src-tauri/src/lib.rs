@@ -56,6 +56,116 @@ fn load_or_create_token(app_data_dir: &PathBuf) -> Result<String, Box<dyn std::e
     Ok(token)
 }
 
+#[derive(Debug, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct KeyHelperResponse {
+    ok: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pid: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    key_candidate: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    elapsed_ms: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    target_module: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    target_address: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    target_kind: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    error_code: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    error: Option<String>,
+}
+
+impl KeyHelperResponse {
+    fn failure(pid: Option<u32>, code: &str, message: String) -> Self {
+        Self {
+            ok: false,
+            pid,
+            key_candidate: None,
+            elapsed_ms: None,
+            target_module: None,
+            target_address: None,
+            target_kind: None,
+            error_code: Some(code.to_owned()),
+            error: Some(message),
+        }
+    }
+}
+
+fn parse_key_helper_args(args: &[String]) -> Result<(u32, u64), String> {
+    let mut pid = None;
+    let mut timeout_seconds = None;
+    let mut index = 0;
+    while index < args.len() {
+        match args[index].as_str() {
+            "--pid" => {
+                index += 1;
+                let value = args.get(index).ok_or("--pid 缺少参数")?;
+                pid = Some(value.parse::<u32>().map_err(|_| format!("无效的 PID：{value}"))?);
+            }
+            "--timeout" => {
+                index += 1;
+                let value = args.get(index).ok_or("--timeout 缺少参数")?;
+                timeout_seconds = Some(
+                    value
+                        .parse::<u64>()
+                        .map_err(|_| format!("无效的超时秒数：{value}"))?,
+                );
+            }
+            other => return Err(format!("未知参数：{other}")),
+        }
+        index += 1;
+    }
+    let pid = pid.ok_or("必须提供 --pid")?;
+    let timeout_seconds = timeout_seconds.ok_or("必须提供 --timeout")?;
+    if pid == 0 || timeout_seconds == 0 || timeout_seconds > 900 {
+        return Err("PID 必须大于 0，超时秒数必须在 1 到 900 之间".to_owned());
+    }
+    Ok((pid, timeout_seconds))
+}
+
+/// Runs the elevated key-capture helper mode and writes one JSON object to
+/// stdout. The helper intentionally exits with status 0 even on capture errors,
+/// so the invoking AppleScript `do shell script` call returns our structured
+/// error instead of replacing it with a generic shell failure.
+pub fn run_key_helper_cli(args: &[String]) -> i32 {
+    let (pid, timeout_seconds) = match parse_key_helper_args(args) {
+        Ok(parsed) => parsed,
+        Err(message) => {
+            let response = KeyHelperResponse::failure(None, "invalid_request", message);
+            println!("{}", serde_json::to_string(&response).unwrap_or_else(|_| {
+                "{\"ok\":false,\"errorCode\":\"internal_error\",\"error\":\"无法序列化助手结果\"}"
+                    .to_owned()
+            }));
+            return 0;
+        }
+    };
+    let response = match wxflow_core::wechat_macos_capture::capture_database_key(
+        pid,
+        std::time::Duration::from_secs(timeout_seconds),
+    ) {
+        Ok(captured) => KeyHelperResponse {
+            ok: true,
+            pid: Some(captured.pid),
+            key_candidate: Some(captured.expose_hex().to_owned()),
+            elapsed_ms: Some(u64::try_from(captured.elapsed.as_millis()).unwrap_or(u64::MAX)),
+            target_module: Some(captured.target_module.clone()),
+            target_address: Some(format!("{:#x}", captured.target_address)),
+            target_kind: Some(captured.target_kind.to_owned()),
+            error_code: None,
+            error: None,
+        },
+        Err(error) => KeyHelperResponse::failure(Some(pid), error.kind.code(), error.message),
+    };
+    let line = serde_json::to_string(&response).unwrap_or_else(|_| {
+        "{\"ok\":false,\"errorCode\":\"internal_error\",\"error\":\"无法序列化助手结果\"}".to_owned()
+    });
+    println!("{line}");
+    0
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let app = tauri::Builder::default()
@@ -89,6 +199,7 @@ pub fn run() {
             commands::discover_wechat_accounts,
             commands::run_wechat_doctor,
             commands::get_wechat_key_acquisition_readiness,
+            commands::capture_wechat_database_key,
             commands::inspect_wechat_database,
             commands::read_wechat_database_messages,
             commands::get_wechat_media_account_metadata,

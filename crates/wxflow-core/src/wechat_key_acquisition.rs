@@ -2,8 +2,9 @@
 //!
 //! This module deliberately does not read process memory. It discovers the
 //! foreground WeChat process and reports whether a native key-capture backend
-//! is available. The actual capture backend must be separately implemented
-//! and must return the 32-byte pre-KDF passphrase, not a derived SQLCipher key.
+//! is available. The macOS ARM64 capture backend lives in
+//! `crate::wechat_macos_capture` and returns the 32-byte pre-KDF passphrase,
+//! not a derived SQLCipher key.
 
 use serde::Serialize;
 use std::process::Command;
@@ -43,14 +44,14 @@ pub fn inspect_key_acquisition_readiness() -> Result<KeyAcquisitionReadiness, St
         match platform {
             "macos-arm64" => (
                 "arm64-in-process-breakpoint",
+                true,
+                true,
                 false,
-                true,
-                true,
-                "已支持微信主进程发现；ARM64 密钥捕获后端尚未接入。当前不能自动取得数据库主密钥。",
+                "已支持 macOS Apple Silicon 数据库密钥捕获：点击「捕获数据库密钥」并完成管理员授权后，请在微信登录窗口点击「登录」或「进入微信」触发密钥派生；密钥仅保存在本次应用内存中。",
                 vec![
-                    "不能用普通内存扫描替代密钥派生调用捕获；扫描到的派生子密钥不能直接当作 decrypt_key。",
-                    "后续捕获必须由用户明确启动，并在超时、取消或微信退出时恢复断点并分离进程。",
-                    "不得关闭 SIP、重签或修改微信应用来绕过系统保护。",
+                    "捕获使用临时软件断点，超时、取消、微信退出或完成捕获后都会恢复原指令并解除附加。",
+                    "不得关闭 SIP、重签或修改微信应用来绕过系统保护；未能自动捕获时仍可手动填写临时密钥候选。",
+                    "Windows x64 与 macOS Intel 密钥捕获后端尚未接入。",
                 ],
             ),
             "macos-intel" => (
