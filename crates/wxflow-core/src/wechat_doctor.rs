@@ -30,7 +30,7 @@ pub struct ProcessSummary {
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AccountSummary {
-    pub account_id: String,
+    pub account_label: String,
     pub database_count: usize,
     pub plain_sqlite_count: usize,
     pub encrypted_or_unknown_count: usize,
@@ -55,7 +55,7 @@ pub fn collect_doctor_report() -> Result<WeChatDoctorReport, String> {
         warnings.push("当前构建尚未实现自动数据库密钥获取；加密数据库无法仅凭文件发现完成解密。".to_owned());
     }
 
-    let accounts = discovered.into_iter().map(|account| {
+    let accounts = discovered.into_iter().enumerate().map(|(index, account)| {
         let plain_sqlite_count = account.databases.iter()
             .filter(|db| db.format == crate::wechat::DatabaseFileFormat::PlainSqlite).count();
         let encrypted_or_unknown_count = account.databases.iter()
@@ -67,7 +67,7 @@ pub fn collect_doctor_report() -> Result<WeChatDoctorReport, String> {
         categories.sort();
         categories.dedup();
         AccountSummary {
-            account_id: account.account_id,
+            account_label: format!("微信账号 {}", index + 1),
             database_count: account.databases.len(),
             plain_sqlite_count,
             encrypted_or_unknown_count,
@@ -112,13 +112,15 @@ mod tests {
             wechat_process_count: 0,
             wechat_processes: Vec::new(),
             account_count: 0,
-            accounts: Vec::new(),
+            accounts: vec![AccountSummary { account_label: "微信账号 1".to_owned(), database_count: 0, plain_sqlite_count: 0, encrypted_or_unknown_count: 0, unreadable_count: 0, categories: Vec::new() }],
             key_backend_implemented: false,
             key_backend_strategy: "not_available".to_owned(),
             warnings: Vec::new(),
         };
         let json = serde_json::to_string(&report).unwrap();
         assert!(!json.contains("accountPath"));
+        assert!(!json.contains("wxid_"));
+        assert!(json.contains("微信账号 1"));
         assert!(!json.contains("keyCandidate"));
         assert!(!json.contains("messageContent"));
     }
