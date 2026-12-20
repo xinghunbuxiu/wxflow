@@ -203,12 +203,50 @@ struct MarkEngagementNotificationReadArgs { notification_id: String }
 #[derive(Debug, schemars::JsonSchema, serde::Deserialize)]
 struct SaveConversationSummaryArgs { conversation_id: String, summary_text: String, time_range_start: Option<String>, time_range_end: Option<String>, model_provider: Option<String>, model_name: Option<String> }
 #[derive(Debug, schemars::JsonSchema, serde::Deserialize)]
+struct SaveDailyAnalysisReportArgs {
+    /// Local wxflow account ID covered by this report.
+    account_id: String,
+    /// Local calendar date in YYYY-MM-DD form.
+    report_date: String,
+    /// Human-readable report title.
+    title: String,
+    /// Complete consolidated report in Markdown. This is the one document the user edits and publishes.
+    content_markdown: String,
+    /// Customer insight candidate IDs included in the report snapshot.
+    customer_insight_candidate_ids: Vec<String>,
+    /// Group insight candidate IDs included in the report snapshot.
+    group_insight_candidate_ids: Vec<String>,
+    /// Pending engagement plan IDs included in the report snapshot.
+    engagement_plan_ids: Vec<String>,
+}
+#[derive(Debug, schemars::JsonSchema, serde::Deserialize)]
 struct ContactIdArgs { contact_id: String }
 #[derive(Debug, schemars::JsonSchema, serde::Deserialize)]
 struct ConversationIdArgs { conversation_id: String }
 
 #[derive(Debug, schemars::JsonSchema, serde::Deserialize)]
 struct CustomerAnalysisContextArgs { contact_id: String, conversation_id: Option<String>, message_limit: Option<i64> }
+#[derive(Debug, schemars::JsonSchema, serde::Deserialize)]
+struct GroupAnalysisContextArgs { conversation_id: String, message_limit: Option<i64> }
+#[derive(Debug, schemars::JsonSchema, serde::Deserialize)]
+struct ProposeGroupInsightArgs {
+    conversation_id: String,
+    /// active_member, topic, unanswered_question, opportunity, risk, or reply_suggestion.
+    candidate_type: String,
+    /// Concise observation or reply draft grounded in the cited group messages.
+    description: String,
+    /// Confidence from 0.0 to 1.0.
+    confidence: f64,
+    evidence_message_ids: Vec<String>,
+    contradicting_evidence_message_ids: Option<Vec<String>>,
+    context_evidence_message_ids: Option<Vec<String>>,
+    /// Optional conversation-scoped analysis run that produced this candidate.
+    analysis_run_id: Option<String>,
+}
+#[derive(Debug, schemars::JsonSchema, serde::Deserialize)]
+struct ProposeGroupInsightsArgs { candidates: Vec<ProposeGroupInsightArgs> }
+#[derive(Debug, schemars::JsonSchema, serde::Deserialize)]
+struct ReviewGroupInsightCandidateArgs { candidate_id: String, decision: String, note: Option<String> }
 #[derive(Debug, schemars::JsonSchema, serde::Deserialize)]
 struct StartCustomerAnalysisRunArgs { scope_type: String, scope_id: String, analysis_type: String, model_provider: Option<String>, model_name: Option<String> }
 #[derive(Debug, schemars::JsonSchema, serde::Deserialize)]
@@ -222,6 +260,50 @@ struct EventIdArgs { event_id: String }
 struct TaskIdArgs { task_id: String }
 #[derive(Debug, schemars::JsonSchema, serde::Deserialize)]
 struct UpdateCustomerEventArgs { event_id: String, status: String }
+
+fn is_report_date(value: &str) -> bool {
+    value.len() == 10
+        && value.as_bytes()[4] == b'-'
+        && value.as_bytes()[7] == b'-'
+        && value.chars().enumerate().all(|(index, ch)| index == 4 || index == 7 || ch.is_ascii_digit())
+}
+
+async fn send_report_webhook(
+    pool: &SqlitePool,
+    delivery_id: &str,
+    account_id: &str,
+    title: &str,
+    summary: &str,
+    content: &str,
+) -> Result<(), String> {
+    let setting = sqlx::query_as::<_, (i64, String, String, i64)>(
+        "SELECT enabled,channel,webhook_url,include_content FROM report_notification_setting WHERE account_id=?",
+    ).bind(account_id).fetch_optional(pool).await.map_err(|error| error.to_string())?;
+    let Some((enabled, channel, webhook_url, include_content)) = setting else { return Ok(()); };
+    if enabled != 1 || webhook_url.trim().is_empty() { return Ok(()); }
+    let text = if include_content == 1 { format!("{summary}\n\n{content}") } else { summary.to_owned() };
+    let payload = match channel.as_str() {
+        "feishu" => serde_json::json!({"msg_type":"text","content":{"text":format!("{title}\n{text}")}}),
+        "dingtalk" | "wecom" => serde_json::json!({"msgtype":"text","text":{"content":format!("{title}\n{text}")}}),
+        _ => serde_json::json!({"event":"ready_for_review","title":title,"summary":text}),
+    };
+    let outcome = match reqwest::Client::new().post(webhook_url.trim()).json(&payload).send().await {
+        Ok(response) if response.status().is_success() => Ok(()),
+        Ok(response) => Err(format!("webhook returned HTTP {}", response.status())),
+        Err(error) => Err(error.to_string()),
+    };
+    match &outcome {
+        Ok(()) => {
+            sqlx::query("UPDATE report_notification_delivery SET status='sent',attempt_count=attempt_count+1,last_error=NULL,sent_at=CURRENT_TIMESTAMP,updated_at=CURRENT_TIMESTAMP WHERE id=?")
+                .bind(delivery_id).execute(pool).await.map_err(|error| error.to_string())?;
+        }
+        Err(message) => {
+            sqlx::query("UPDATE report_notification_delivery SET status='failed',attempt_count=attempt_count+1,last_error=?,updated_at=CURRENT_TIMESTAMP WHERE id=?")
+                .bind(message).bind(delivery_id).execute(pool).await.map_err(|error| error.to_string())?;
+        }
+    }
+    outcome
+}
 
 #[tool_router(server_handler)]
 impl WxflowMcp {
@@ -1056,6 +1138,208 @@ impl WxflowMcp {
             }
         });
         serde_json::to_string(&result).map_err(json_error)
+    }
+
+    #[tool(description = "Save one complete daily analysis report for all tracked customers and groups in an account. The supplied insight and engagement-plan IDs become the immutable publication scope. This creates or replaces an external-AI draft only; it cannot overwrite a user-edited draft, publish the report, approve insights, approve strategies, queue messages, or send WeChat messages. When the user explicitly enabled a report webhook, wxflow sends a concise ready-for-review notification after the draft is committed.")]
+    async fn save_daily_analysis_report(&self, Parameters(args): Parameters<SaveDailyAnalysisReportArgs>) -> Result<String, rmcp::ErrorData> {
+        let account_id = args.account_id.trim();
+        let report_date = args.report_date.trim();
+        let title = args.title.trim();
+        let content = args.content_markdown.trim();
+        if account_id.is_empty() || !is_report_date(report_date) {
+            return Err(rmcp::ErrorData::invalid_params("account_id or report_date is invalid", None));
+        }
+        if title.is_empty() || title.chars().count() > 160 || content.is_empty() || content.chars().count() > 100_000 {
+            return Err(rmcp::ErrorData::invalid_params("title must contain 1-160 characters and content_markdown 1-100000 characters", None));
+        }
+        let item_total = args.customer_insight_candidate_ids.len() + args.group_insight_candidate_ids.len() + args.engagement_plan_ids.len();
+        if item_total > 10_000 {
+            return Err(rmcp::ErrorData::invalid_params("a report may reference at most 10000 items", None));
+        }
+        let account_exists: Option<i64> = sqlx::query_scalar("SELECT 1 FROM source_account WHERE id=?")
+            .bind(account_id).fetch_optional(&self.pool).await.map_err(db_error)?;
+        if account_exists.is_none() { return Err(rmcp::ErrorData::invalid_params("account_id was not found", None)); }
+
+        let mut tx = self.pool.begin().await.map_err(db_error)?;
+        let existing: Option<(String, String, String)> = sqlx::query_as(
+            "SELECT id,status,editor_kind FROM daily_analysis_report WHERE account_id=? AND report_date=?",
+        ).bind(account_id).bind(report_date).fetch_optional(&mut *tx).await.map_err(db_error)?;
+        let report_id = if let Some((id, status, editor_kind)) = existing {
+            if status == "published" { return Err(rmcp::ErrorData::invalid_params("the daily report is already published", None)); }
+            if editor_kind == "user" { return Err(rmcp::ErrorData::invalid_params("the user has edited this draft; external AI may not overwrite it", None)); }
+            sqlx::query("UPDATE daily_analysis_report SET title=?,content_markdown=?,updated_at=CURRENT_TIMESTAMP WHERE id=? AND status='draft' AND editor_kind='external_ai'")
+                .bind(title).bind(content).bind(&id).execute(&mut *tx).await.map_err(db_error)?;
+            sqlx::query("DELETE FROM daily_analysis_report_item WHERE report_id=?").bind(&id).execute(&mut *tx).await.map_err(db_error)?;
+            id
+        } else {
+            let id = uuid::Uuid::new_v4().simple().to_string();
+            sqlx::query("INSERT INTO daily_analysis_report (id,account_id,report_date,title,content_markdown) VALUES (?,?,?,?,?)")
+                .bind(&id).bind(account_id).bind(report_date).bind(title).bind(content).execute(&mut *tx).await.map_err(db_error)?;
+            id
+        };
+
+        let mut unique = std::collections::HashSet::new();
+        for candidate_id in &args.customer_insight_candidate_ids {
+            if !unique.insert(("customer", candidate_id.trim().to_owned())) { continue; }
+            let valid: Option<i64> = sqlx::query_scalar(
+                "SELECT 1 FROM customer_insight_candidate i JOIN contact c ON c.id=i.contact_id
+                  LEFT JOIN conversation v ON v.id=i.conversation_id
+                 WHERE i.id=? AND c.account_id=? AND (v.id IS NULL OR EXISTS(SELECT 1 FROM tracked_conversation t WHERE t.conversation_id=v.id AND t.enabled=1))",
+            ).bind(candidate_id.trim()).bind(account_id).fetch_optional(&mut *tx).await.map_err(db_error)?;
+            if valid.is_none() { return Err(rmcp::ErrorData::invalid_params("every customer insight must belong to a tracked customer in account_id", None)); }
+            sqlx::query("INSERT INTO daily_analysis_report_item (report_id,item_type,item_id) VALUES (?,'customer_insight',?)")
+                .bind(&report_id).bind(candidate_id.trim()).execute(&mut *tx).await.map_err(db_error)?;
+        }
+        for candidate_id in &args.group_insight_candidate_ids {
+            if !unique.insert(("group", candidate_id.trim().to_owned())) { continue; }
+            let valid: Option<i64> = sqlx::query_scalar(
+                "SELECT 1 FROM group_insight_candidate i JOIN conversation v ON v.id=i.conversation_id
+                  JOIN tracked_conversation t ON t.conversation_id=v.id AND t.enabled=1
+                 WHERE i.id=? AND v.account_id=?",
+            ).bind(candidate_id.trim()).bind(account_id).fetch_optional(&mut *tx).await.map_err(db_error)?;
+            if valid.is_none() { return Err(rmcp::ErrorData::invalid_params("every group insight must belong to a tracked group in account_id", None)); }
+            sqlx::query("INSERT INTO daily_analysis_report_item (report_id,item_type,item_id) VALUES (?,'group_insight',?)")
+                .bind(&report_id).bind(candidate_id.trim()).execute(&mut *tx).await.map_err(db_error)?;
+        }
+        for plan_id in &args.engagement_plan_ids {
+            if !unique.insert(("plan", plan_id.trim().to_owned())) { continue; }
+            let valid: Option<i64> = sqlx::query_scalar("SELECT 1 FROM engagement_plan WHERE id=? AND account_id=? AND status='pending_approval'")
+                .bind(plan_id.trim()).bind(account_id).fetch_optional(&mut *tx).await.map_err(db_error)?;
+            if valid.is_none() { return Err(rmcp::ErrorData::invalid_params("every engagement plan must be pending approval in account_id", None)); }
+            sqlx::query("INSERT INTO daily_analysis_report_item (report_id,item_type,item_id) VALUES (?,'engagement_plan',?)")
+                .bind(&report_id).bind(plan_id.trim()).execute(&mut *tx).await.map_err(db_error)?;
+        }
+        sqlx::query("INSERT INTO app_notification (id,kind,title,body,resource_type,resource_id) VALUES (lower(hex(randomblob(16))),'daily_report_ready','今日分析报告待确认',?,'daily_analysis_report',?)")
+            .bind(format!("{} 条客户画像、{} 条群聊洞察、{} 个策略已汇总。",args.customer_insight_candidate_ids.len(),args.group_insight_candidate_ids.len(),args.engagement_plan_ids.len()))
+            .bind(&report_id).execute(&mut *tx).await.map_err(db_error)?;
+        let notify: Option<i64> = sqlx::query_scalar("SELECT enabled FROM report_notification_setting WHERE account_id=?")
+            .bind(account_id).fetch_optional(&mut *tx).await.map_err(db_error)?;
+        let delivery_id = if notify == Some(1) {
+            let id = uuid::Uuid::new_v4().simple().to_string();
+            sqlx::query("INSERT INTO report_notification_delivery (id,report_id,event_type,status) VALUES (?,?,'ready_for_review','pending')")
+                .bind(&id).bind(&report_id).execute(&mut *tx).await.map_err(db_error)?;
+            Some(id)
+        } else { None };
+        tx.commit().await.map_err(db_error)?;
+        let notification_status = if let Some(delivery_id) = delivery_id {
+            match send_report_webhook(
+                &self.pool, &delivery_id, account_id, title,
+                &format!("{} 的分析报告已生成，等待整体确认发布。", report_date), content,
+            ).await { Ok(()) => "sent", Err(_) => "failed" }
+        } else { "disabled" };
+        serde_json::to_string(&serde_json::json!({
+            "reportId":report_id,"accountId":account_id,"reportDate":report_date,"status":"draft",
+            "customerInsightCount":args.customer_insight_candidate_ids.len(),
+            "groupInsightCount":args.group_insight_candidate_ids.len(),
+            "engagementPlanCount":args.engagement_plan_ids.len(),
+            "notificationStatus":notification_status,"publicationAuthorized":false,"sendingAuthorized":false
+        })).map_err(json_error)
+    }
+
+    #[tool(description = "Build a bounded, evidence-first input for one group conversation. Returns chronological messages, sender identity when available, open group insights and a strict group-tracking contract. It never creates personal customer facts or sends replies.")]
+    async fn get_group_analysis_context(&self, Parameters(args): Parameters<GroupAnalysisContextArgs>) -> Result<String, rmcp::ErrorData> {
+        let conversation=sqlx::query_as::<_,(String,String,Option<String>)>("SELECT account_id,conversation_type,title FROM conversation WHERE id=?")
+            .bind(args.conversation_id.trim()).fetch_optional(&self.pool).await.map_err(db_error)?
+            .ok_or_else(||rmcp::ErrorData::invalid_params("conversation_id was not found",None))?;
+        if conversation.1!="group" { return Err(rmcp::ErrorData::invalid_params("conversation_id must identify a group conversation",None)); }
+        let limit=args.message_limit.unwrap_or(160).clamp(1,300);
+        let rows=sqlx::query_as::<_,(String,String,String,String,Option<String>,Option<String>,Option<String>,Option<String>)>(
+            "SELECT m.id,m.direction,m.message_type,m.source_created_at,m.sender_contact_id,
+                    COALESCE(NULLIF(TRIM(c.remark),''),NULLIF(TRIM(c.display_name),'')),
+                    (SELECT o.id FROM message_observation o WHERE o.message_id=m.id ORDER BY o.observed_at DESC,o.id DESC LIMIT 1),
+                    COALESCE((SELECT o.content_text FROM message_observation o WHERE o.message_id=m.id ORDER BY o.observed_at DESC,o.id DESC LIMIT 1),m.content_text)
+               FROM message m LEFT JOIN contact c ON c.id=m.sender_contact_id
+              WHERE m.conversation_id=? ORDER BY m.source_created_at DESC,m.id DESC LIMIT ?"
+        ).bind(args.conversation_id.trim()).bind(limit).fetch_all(&self.pool).await.map_err(db_error)?;
+        let mut messages=rows.into_iter().map(|(id,direction,kind,created,sender_id,sender_name,observation_id,content)|serde_json::json!({
+            "messageId":id,"direction":direction,"messageType":kind,"sourceCreatedAt":created,
+            "senderContactId":sender_id,"senderName":sender_name,"messageObservationId":observation_id,"content":content
+        })).collect::<Vec<_>>();
+        messages.reverse();
+        let open=sqlx::query_as::<_,(String,String,String,f64,String)>(
+            "SELECT id,candidate_type,description,confidence,review_status FROM group_insight_candidate WHERE conversation_id=? AND review_status IN ('pending','deferred') ORDER BY created_at DESC,id DESC LIMIT 100"
+        ).bind(args.conversation_id.trim()).fetch_all(&self.pool).await.map_err(db_error)?;
+        let existing=open.into_iter().map(|(id,kind,description,confidence,status)|serde_json::json!({
+            "candidateId":id,"candidateType":kind,"description":description,"confidence":confidence,"reviewStatus":status
+        })).collect::<Vec<_>>();
+        serde_json::to_string(&serde_json::json!({
+            "scope":{"conversationId":args.conversation_id,"accountId":conversation.0,"conversationType":"group","title":conversation.2},
+            "messageCount":messages.len(),"messages":messages,"openGroupInsights":existing,
+            "analysisContract":{"purpose":"Track useful group activity without treating group statements as personal customer facts.","rules":[
+                "Use only candidate types: active_member, topic, unanswered_question, opportunity, risk, reply_suggestion.",
+                "Every candidate must cite exact messageId values from this group conversation.",
+                "An active_member observation describes visible participation only; do not infer identity, authority, intent, or private traits.",
+                "A reply_suggestion is a pending draft for human review, never permission to send.",
+                "Do not create or mutate customer facts, customer events, follow-up tasks, engagement plans, or delivery state."
+            ]}
+        })).map_err(json_error)
+    }
+
+    #[tool(description = "Submit 1-30 evidence-backed group tracking candidates atomically. Candidate types are active_member, topic, unanswered_question, opportunity, risk, and reply_suggestion. Reply suggestions remain review-only drafts and are never sent.")]
+    async fn propose_group_insights(&self, Parameters(args): Parameters<ProposeGroupInsightsArgs>) -> Result<String, rmcp::ErrorData> {
+        if args.candidates.is_empty() || args.candidates.len()>30 { return Err(rmcp::ErrorData::invalid_params("provide 1-30 candidates",None)); }
+        let mut tx=self.pool.begin().await.map_err(db_error)?;
+        let mut results=Vec::with_capacity(args.candidates.len());
+        let mut created=0usize;
+        let mut duplicates=0usize;
+        for candidate in args.candidates {
+            let conversation_id=candidate.conversation_id.trim();
+            let kind=candidate.candidate_type.trim();
+            let description=candidate.description.trim();
+            if !matches!(kind,"active_member"|"topic"|"unanswered_question"|"opportunity"|"risk"|"reply_suggestion") { return Err(rmcp::ErrorData::invalid_params("invalid group candidate_type; batch rolled back",None)); }
+            if description.is_empty() || description.chars().count()>2000 { return Err(rmcp::ErrorData::invalid_params("description must contain 1-2000 characters; batch rolled back",None)); }
+            if !candidate.confidence.is_finite() || !(0.0..=1.0).contains(&candidate.confidence) { return Err(rmcp::ErrorData::invalid_params("confidence must be between 0 and 1; batch rolled back",None)); }
+            let is_group:Option<i64>=sqlx::query_scalar("SELECT 1 FROM conversation WHERE id=? AND conversation_type='group'").bind(conversation_id).fetch_optional(&mut *tx).await.map_err(db_error)?;
+            if is_group.is_none() { return Err(rmcp::ErrorData::invalid_params("every conversation_id must identify a group conversation; batch rolled back",None)); }
+            if let Some(run_id)=candidate.analysis_run_id.as_deref() {
+                let valid:Option<i64>=sqlx::query_scalar("SELECT 1 FROM analysis_run WHERE id=? AND scope_type='conversation' AND scope_id=?")
+                    .bind(run_id.trim()).bind(conversation_id).fetch_optional(&mut *tx).await.map_err(db_error)?;
+                if valid.is_none() { return Err(rmcp::ErrorData::invalid_params("analysis_run_id must be scoped to the group conversation; batch rolled back",None)); }
+            }
+            let supporting=candidate.evidence_message_ids.iter().map(|id|(id,"supporting")).collect::<Vec<_>>();
+            let contradicting=candidate.contradicting_evidence_message_ids.as_deref().unwrap_or(&[]).iter().map(|id|(id,"contradicting")).collect::<Vec<_>>();
+            let context=candidate.context_evidence_message_ids.as_deref().unwrap_or(&[]).iter().map(|id|(id,"context")).collect::<Vec<_>>();
+            let evidence=supporting.into_iter().chain(contradicting).chain(context).collect::<Vec<_>>();
+            if candidate.evidence_message_ids.is_empty() || evidence.len()>50 { return Err(rmcp::ErrorData::invalid_params("each candidate requires 1-50 evidence IDs and at least one supporting ID; batch rolled back",None)); }
+            let mut unique=std::collections::HashSet::new();
+            if evidence.iter().any(|(id,_)|id.trim().is_empty() || !unique.insert(id.trim().to_owned())) { return Err(rmcp::ErrorData::invalid_params("evidence IDs must be non-empty and unique across roles; batch rolled back",None)); }
+            for (message_id,_) in &evidence {
+                let valid:Option<i64>=sqlx::query_scalar("SELECT 1 FROM message WHERE id=? AND conversation_id=?").bind(message_id.trim()).bind(conversation_id).fetch_optional(&mut *tx).await.map_err(db_error)?;
+                if valid.is_none() { return Err(rmcp::ErrorData::invalid_params("every evidence message must belong to the target group conversation; batch rolled back",None)); }
+            }
+            let duplicate:Option<String>=sqlx::query_scalar("SELECT id FROM group_insight_candidate WHERE conversation_id=? AND candidate_type=? AND lower(trim(description))=lower(trim(?)) AND review_status IN ('pending','deferred') ORDER BY created_at DESC,id LIMIT 1")
+                .bind(conversation_id).bind(kind).bind(description).fetch_optional(&mut *tx).await.map_err(db_error)?;
+            if let Some(id)=duplicate { duplicates+=1; results.push(serde_json::json!({"status":"duplicate","id":id,"conversationId":conversation_id,"candidateType":kind})); continue; }
+            let id:String=sqlx::query_scalar("SELECT lower(hex(randomblob(16)))").fetch_one(&mut *tx).await.map_err(db_error)?;
+            sqlx::query("INSERT INTO group_insight_candidate (id,conversation_id,analysis_run_id,candidate_type,description,confidence) VALUES (?,?,?,?,?,?)")
+                .bind(&id).bind(conversation_id).bind(candidate.analysis_run_id.as_deref()).bind(kind).bind(description).bind(candidate.confidence).execute(&mut *tx).await.map_err(db_error)?;
+            for (message_id,role) in &evidence {
+                sqlx::query("INSERT INTO group_insight_candidate_evidence (candidate_id,message_id,message_observation_id,evidence_role,excerpt) VALUES (?,?,(SELECT id FROM message_observation WHERE message_id=? ORDER BY observed_at DESC,id DESC LIMIT 1),?,(SELECT substr(COALESCE(content_text,''),1,240) FROM message WHERE id=?))")
+                    .bind(&id).bind(message_id.trim()).bind(message_id.trim()).bind(role).bind(message_id.trim()).execute(&mut *tx).await.map_err(db_error)?;
+            }
+            sqlx::query("INSERT INTO group_insight_candidate_history (id,candidate_id,action,new_status,note) VALUES (lower(hex(randomblob(16))),?,'created','pending','Group insight proposed from source messages')")
+                .bind(&id).execute(&mut *tx).await.map_err(db_error)?;
+            created+=1;
+            results.push(serde_json::json!({"status":"created","id":id,"conversationId":conversation_id,"candidateType":kind,"reviewStatus":"pending","evidenceCount":evidence.len()}));
+        }
+        tx.commit().await.map_err(db_error)?;
+        serde_json::to_string(&serde_json::json!({"count":results.len(),"created":created,"duplicates":duplicates,"results":results,"atomic":true,"sendingAuthorized":false})).map_err(json_error)
+    }
+
+    #[tool(description = "Review a group insight or reply suggestion as accepted, rejected, or deferred. Acceptance records a decision only and never sends a message.")]
+    async fn review_group_insight_candidate(&self, Parameters(args): Parameters<ReviewGroupInsightCandidateArgs>) -> Result<String, rmcp::ErrorData> {
+        if !matches!(args.decision.as_str(),"accepted"|"rejected"|"deferred") { return Err(rmcp::ErrorData::invalid_params("decision must be accepted, rejected, or deferred",None)); }
+        if args.note.as_deref().map(|v|v.chars().count()>1000).unwrap_or(false) { return Err(rmcp::ErrorData::invalid_params("note must be at most 1000 characters",None)); }
+        let mut tx=self.pool.begin().await.map_err(db_error)?;
+        let old:Option<String>=sqlx::query_scalar("SELECT review_status FROM group_insight_candidate WHERE id=?").bind(args.candidate_id.trim()).fetch_optional(&mut *tx).await.map_err(db_error)?;
+        let old=old.ok_or_else(||rmcp::ErrorData::invalid_params("candidate_id was not found",None))?;
+        if old!=args.decision {
+            sqlx::query("UPDATE group_insight_candidate SET review_status=?,reviewed_at=CURRENT_TIMESTAMP WHERE id=?").bind(&args.decision).bind(args.candidate_id.trim()).execute(&mut *tx).await.map_err(db_error)?;
+            sqlx::query("INSERT INTO group_insight_candidate_history (id,candidate_id,action,previous_status,new_status,note) VALUES (lower(hex(randomblob(16))),?,'reviewed',?,?,?)")
+                .bind(args.candidate_id.trim()).bind(&old).bind(&args.decision).bind(args.note.as_deref()).execute(&mut *tx).await.map_err(db_error)?;
+        }
+        tx.commit().await.map_err(db_error)?;
+        Ok(serde_json::json!({"candidateId":args.candidate_id,"reviewStatus":args.decision,"sendingAuthorized":false}).to_string())
     }
 
     #[tool(description = "Start an auditable local analysis run scoped to a contact or conversation. Returns an analysis_run_id that can be attached to every proposed insight candidate.")]

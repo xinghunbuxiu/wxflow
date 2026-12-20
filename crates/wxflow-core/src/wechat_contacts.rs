@@ -89,7 +89,10 @@ pub fn read_contact_rows(
         let alias = column(schema, &["alias", "wechat_alias", "alias_name"]);
         let mobile = column(schema, &["mobile", "mobile_phone", "phone", "telephone"]);
         let signature = column(schema, &["signature", "sign"]);
-        let avatar = column(schema, &["avatar_url", "big_head_url", "head_url", "small_head_url"]);
+        let avatar = column(schema, &[
+            "avatar_url", "avatarUrl", "big_head_url", "bigHeadUrl", "big_head_img_url", "bigHeadImgUrl",
+            "head_url", "headUrl", "small_head_url", "smallHeadUrl", "small_head_img_url", "smallHeadImgUrl",
+        ]);
         let contact_type = column(schema, &["type", "contact_type", "verify_flag"]);
         let selected = [Some(username), nickname, remark, alias, mobile, signature, avatar, contact_type];
         let sql = format!(
@@ -168,8 +171,8 @@ mod tests {
     fn reads_native_contact_fields_by_column_signature() {
         let connection = Connection::open_in_memory().unwrap();
         connection.execute_batch(
-            "CREATE TABLE contact(UserName TEXT, NickName TEXT, Remark TEXT, Alias TEXT, Mobile TEXT, Signature TEXT);
-             INSERT INTO contact VALUES ('wxid_a', 'Alice', 'VIP Alice', 'alice123', '13800000000', 'buyer');"
+            "CREATE TABLE contact(UserName TEXT, NickName TEXT, Remark TEXT, Alias TEXT, Mobile TEXT, Signature TEXT, AvatarUrl TEXT);
+             INSERT INTO contact VALUES ('wxid_a', 'Alice', 'VIP Alice', 'alice123', '13800000000', 'buyer', 'https://example.com/alice.jpg');"
         ).unwrap();
         let schemas = crate::wechat_db::inspect_schema(&connection).unwrap();
         let result = read_contact_rows(&connection, &schemas, 10).unwrap();
@@ -178,6 +181,7 @@ mod tests {
         assert_eq!(result.contacts[0].nickname.as_deref(), Some("Alice"));
         assert_eq!(result.contacts[0].remark.as_deref(), Some("VIP Alice"));
         assert_eq!(result.contacts[0].alias.as_deref(), Some("alice123"));
+        assert_eq!(result.contacts[0].avatar_url.as_deref(), Some("https://example.com/alice.jpg"));
     }
 
     #[test]

@@ -2,6 +2,7 @@ use std::sync::Arc;
 
 use tauri::{Manager, State};
 use wxflow_core::{
+    customer::CustomerStore,
     import_bundle::{ImportBundleAdapter, ImportBundleV1},
     source::SourceAdapter,
     source_registry::SourceRegistry,
@@ -940,6 +941,29 @@ pub struct WeChatNativeContactImportReport {
 }
 
 #[tauri::command]
+pub async fn native_wechat_contact_profiles_need_sync(
+    source_account_id: String,
+    state: State<'_, RuntimeState>,
+) -> Result<bool, String> {
+    let source_account_id = source_account_id.trim();
+    if source_account_id.is_empty() {
+        return Err("微信来源账号标识不能为空".to_owned());
+    }
+    let observation_count = sqlx::query_scalar::<_, i64>(
+        "SELECT COUNT(DISTINCT o.contact_id)
+           FROM contact_source_observation o
+           JOIN contact c ON c.id=o.contact_id
+           JOIN source_account a ON a.id=c.account_id
+          WHERE a.source_type='wechat-native' AND a.source_account_id=?",
+    )
+    .bind(source_account_id)
+    .fetch_one(&state.database_pool)
+    .await
+    .map_err(|error| format!("检查联系人资料同步状态失败: {error}"))?;
+    Ok(observation_count == 0)
+}
+
+#[tauri::command]
 pub async fn import_native_wechat_contacts(
     account_root: String,
     source_account_id: String,
@@ -1145,13 +1169,17 @@ pub fn open_local_wechat_attachment(account_root: String, relative_path: String)
 pub struct LocalConversationSummary {
     pub id: String,
     pub account_id: String,
+    pub contact_id: Option<String>,
     pub account_name: Option<String>,
     pub title: Option<String>,
+    pub wechat_alias: Option<String>,
+    pub avatar_url: Option<String>,
     pub conversation_type: String,
     pub last_message_at: Option<String>,
     pub message_count: i64,
     pub last_message_preview: Option<String>,
     pub last_message_direction: Option<String>,
+    pub last_message_type: Option<String>,
 }
 
 #[derive(Debug, serde::Serialize)]
@@ -1161,6 +1189,8 @@ pub struct WorkspaceOverview {
     pub contact_count: i64,
     pub conversation_count: i64,
     pub message_count: i64,
+    pub pending_customer_insight_count: i64,
+    pub pending_group_insight_count: i64,
     pub active_account_name: Option<String>,
     pub active_account_id: Option<String>,
     pub active_account_source: Option<String>,
@@ -1185,23 +1215,35 @@ type ConversationSummaryRow = (
     String,
     Option<String>,
     Option<String>,
+    Option<String>,
+    Option<String>,
+    Option<String>,
     String,
     Option<String>,
     i64,
     Option<String>,
     Option<String>,
+    Option<String>,
 );
 
 const CONVERSATION_SUMMARY_SELECT: &str = "
-    SELECT c.id, c.account_id, sa.display_name,
+    SELECT c.id, c.account_id, ct.id, sa.display_name,
            COALESCE(NULLIF(TRIM(ct.remark), ''), NULLIF(TRIM(ct.display_name), ''),
                     NULLIF(TRIM(c.title), ''), c.source_conversation_id),
+           (SELECT NULLIF(TRIM(json_extract(o.metadata_json, '$.alias')), '')
+              FROM contact_source_observation o WHERE o.contact_id = ct.id
+             ORDER BY o.observed_at DESC, o.id DESC LIMIT 1),
+           (SELECT NULLIF(TRIM(json_extract(o.metadata_json, '$.avatarUrl')), '')
+              FROM contact_source_observation o WHERE o.contact_id = ct.id
+             ORDER BY o.observed_at DESC, o.id DESC LIMIT 1),
            c.conversation_type, c.last_message_at,
            (SELECT COUNT(*) FROM message m WHERE m.conversation_id = c.id),
            (SELECT substr(COALESCE(m.content_text, ''), 1, 160)
               FROM message m WHERE m.conversation_id = c.id
              ORDER BY m.source_created_at DESC, m.id DESC LIMIT 1),
            (SELECT m.direction FROM message m WHERE m.conversation_id = c.id
+             ORDER BY m.source_created_at DESC, m.id DESC LIMIT 1),
+           (SELECT m.message_type FROM message m WHERE m.conversation_id = c.id
              ORDER BY m.source_created_at DESC, m.id DESC LIMIT 1)
       FROM conversation c
       JOIN source_account sa ON sa.id = c.account_id
@@ -1209,28 +1251,49 @@ const CONVERSATION_SUMMARY_SELECT: &str = "
                           AND ct.source_contact_id = c.source_conversation_id
 ";
 
+const CUSTOMER_CONVERSATION_SCOPE: &str = "(
+    c.conversation_type='group'
+    OR (
+        c.conversation_type='direct' AND ct.id IS NOT NULL
+        AND substr(ct.source_contact_id,1,3)<>'gh_'
+        AND ct.source_contact_id NOT LIKE '%@app'
+        AND ct.source_contact_id NOT LIKE '%@hardcode'
+        AND ct.source_contact_id NOT LIKE '%@weclaw'
+        AND ct.source_contact_id NOT LIKE '%@kefu.openim'
+        AND ct.source_contact_id NOT IN ('filehelper','mphelper','weixin','fmessage','medianote','newsapp','brandsessionholder','notification_messages')
+    )
+)";
+
 fn conversation_summary_from_row(row: ConversationSummaryRow) -> LocalConversationSummary {
     let (
         id,
         account_id,
+        contact_id,
         account_name,
         title,
+        wechat_alias,
+        avatar_url,
         conversation_type,
         last_message_at,
         message_count,
         last_message_preview,
         last_message_direction,
+        last_message_type,
     ) = row;
     LocalConversationSummary {
         id,
         account_id,
+        contact_id,
         account_name,
         title,
+        wechat_alias,
+        avatar_url,
         conversation_type,
         last_message_at,
         message_count,
         last_message_preview,
         last_message_direction,
+        last_message_type,
     }
 }
 
@@ -1242,7 +1305,7 @@ async fn fetch_conversation_summaries(
     let rows = match account_id {
         Some(account_id) => {
             let sql = format!(
-                "{CONVERSATION_SUMMARY_SELECT} WHERE c.account_id = ? ORDER BY c.last_message_at DESC, c.id LIMIT ?"
+                "{CONVERSATION_SUMMARY_SELECT} WHERE c.account_id = ? AND {CUSTOMER_CONVERSATION_SCOPE} ORDER BY c.last_message_at DESC, c.id LIMIT ?"
             );
             sqlx::query_as::<_, ConversationSummaryRow>(&sql)
                 .bind(account_id)
@@ -1252,7 +1315,7 @@ async fn fetch_conversation_summaries(
         }
         None => {
             let sql = format!(
-                "{CONVERSATION_SUMMARY_SELECT} ORDER BY c.last_message_at DESC, c.id LIMIT ?"
+                "{CONVERSATION_SUMMARY_SELECT} WHERE {CUSTOMER_CONVERSATION_SCOPE} ORDER BY c.last_message_at DESC, c.id LIMIT ?"
             );
             sqlx::query_as::<_, ConversationSummaryRow>(&sql)
                 .bind(limit)
@@ -1279,6 +1342,117 @@ pub async fn list_local_conversations(
 }
 
 #[tauri::command]
+pub async fn list_tracking_targets(
+    account_id: String,
+    state: State<'_, RuntimeState>,
+) -> Result<Vec<serde_json::Value>, String> {
+    let account_id = account_id.trim();
+    if account_id.is_empty() { return Err("请选择一个微信账号".to_owned()); }
+    let rows = sqlx::query_as::<_, (String,String,Option<String>,Option<String>,Option<String>,String,Option<String>,i64,i64)>(
+        "SELECT c.id,c.conversation_type,
+                COALESCE(NULLIF(TRIM(ct.remark),''),NULLIF(TRIM(ct.display_name),''),NULLIF(TRIM(c.title),''),c.source_conversation_id),
+                (SELECT NULLIF(TRIM(json_extract(o.metadata_json,'$.alias')),'') FROM contact_source_observation o WHERE o.contact_id=ct.id ORDER BY o.observed_at DESC,o.id DESC LIMIT 1),
+                (SELECT NULLIF(TRIM(json_extract(o.metadata_json,'$.avatarUrl')),'') FROM contact_source_observation o WHERE o.contact_id=ct.id ORDER BY o.observed_at DESC,o.id DESC LIMIT 1),
+                COALESCE(c.last_message_at,''),ct.id,
+                (SELECT COUNT(*) FROM message m WHERE m.conversation_id=c.id),
+                COALESCE((SELECT enabled FROM tracked_conversation t WHERE t.conversation_id=c.id),0)
+           FROM conversation c
+           LEFT JOIN contact ct ON ct.account_id=c.account_id AND ct.source_contact_id=c.source_conversation_id
+          WHERE c.account_id=? AND (
+                c.conversation_type='group'
+                OR (
+                    c.conversation_type='direct' AND ct.id IS NOT NULL
+                    AND substr(ct.source_contact_id,1,3)<>'gh_'
+                    AND ct.source_contact_id NOT LIKE '%@app'
+                    AND ct.source_contact_id NOT LIKE '%@hardcode'
+                    AND ct.source_contact_id NOT LIKE '%@weclaw'
+                    AND ct.source_contact_id NOT LIKE '%@kefu.openim'
+                    AND ct.source_contact_id NOT IN ('filehelper','mphelper','weixin','fmessage','medianote','newsapp','brandsessionholder','notification_messages')
+                )
+          )
+          ORDER BY c.last_message_at DESC,c.id LIMIT 500",
+    ).bind(account_id).fetch_all(&state.database_pool).await
+        .map_err(|error| format!("读取可跟踪对象失败：{error}"))?;
+    Ok(rows.into_iter().map(|(id,kind,title,wechat_alias,avatar_url,last_message_at,contact_id,message_count,tracked)|serde_json::json!({
+        "conversationId":id,"conversationType":kind,"title":title,"lastMessageAt":if last_message_at.is_empty(){None}else{Some(last_message_at)},
+        "wechatAlias":wechat_alias,"avatarUrl":avatar_url,"contactId":contact_id,"messageCount":message_count,"tracked":tracked!=0
+    })).collect())
+}
+
+#[tauri::command]
+pub async fn save_tracking_selection(
+    account_id: String,
+    conversation_ids: Vec<String>,
+    state: State<'_, RuntimeState>,
+) -> Result<serde_json::Value, String> {
+    let account_id = account_id.trim();
+    if account_id.is_empty() { return Err("请选择一个微信账号".to_owned()); }
+    if conversation_ids.len()>500 { return Err("单个账号最多跟踪 500 个对象".to_owned()); }
+    let mut unique=std::collections::HashSet::new();
+    let normalized=conversation_ids.into_iter().map(|id|id.trim().to_owned()).collect::<Vec<_>>();
+    if normalized.iter().any(|id|id.is_empty() || !unique.insert(id.clone())) { return Err("跟踪对象不能重复或为空".to_owned()); }
+    let mut tx=state.database_pool.begin().await.map_err(|error|format!("开始保存跟踪设置失败：{error}"))?;
+    let mut validated=Vec::with_capacity(normalized.len());
+    for conversation_id in &normalized {
+        let kind:Option<String>=sqlx::query_scalar(
+            "SELECT conversation_type FROM conversation WHERE id=? AND account_id=? AND conversation_type IN ('direct','group')"
+        ).bind(conversation_id).bind(account_id).fetch_optional(&mut *tx).await
+            .map_err(|error|format!("校验跟踪对象失败：{error}"))?;
+        let kind=kind.ok_or_else(||"选择中包含不属于当前账号的会话".to_owned())?;
+        validated.push((conversation_id.clone(),kind));
+    }
+    sqlx::query("UPDATE tracked_conversation SET enabled=0,updated_at=CURRENT_TIMESTAMP WHERE conversation_id IN (SELECT id FROM conversation WHERE account_id=?)")
+        .bind(account_id).execute(&mut *tx).await.map_err(|error|format!("更新跟踪范围失败：{error}"))?;
+    for (conversation_id,kind) in &validated {
+        sqlx::query("INSERT INTO tracked_conversation (conversation_id,tracking_kind,enabled) VALUES (?,?,1) ON CONFLICT(conversation_id) DO UPDATE SET tracking_kind=excluded.tracking_kind,enabled=1,updated_at=CURRENT_TIMESTAMP")
+            .bind(conversation_id).bind(kind).execute(&mut *tx).await.map_err(|error|format!("保存跟踪对象失败：{error}"))?;
+    }
+    tx.commit().await.map_err(|error|format!("提交跟踪设置失败：{error}"))?;
+    let customer_count=validated.iter().filter(|(_,kind)|kind=="direct").count();
+    let group_count=validated.iter().filter(|(_,kind)|kind=="group").count();
+    Ok(serde_json::json!({"accountId":account_id,"trackedCount":validated.len(),"customerCount":customer_count,"groupCount":group_count,"sendingAuthorized":false}))
+}
+
+#[tauri::command]
+pub async fn list_tracking_records(
+    account_id: Option<String>,
+    state: State<'_, RuntimeState>,
+) -> Result<Vec<serde_json::Value>, String> {
+    let account_id=account_id.map(|value|value.trim().to_owned()).filter(|value|!value.is_empty());
+    let rows=sqlx::query_as::<_,(String,String,String,String,Option<String>,Option<String>,Option<String>,i64,Option<String>,Option<String>,i64,i64,Option<String>,Option<String>)>(
+        "SELECT c.id,c.account_id,t.tracking_kind,
+                COALESCE(NULLIF(TRIM(ct.remark),''),NULLIF(TRIM(ct.display_name),''),NULLIF(TRIM(c.title),''),c.source_conversation_id),
+                (SELECT NULLIF(TRIM(json_extract(o.metadata_json,'$.alias')),'') FROM contact_source_observation o WHERE o.contact_id=ct.id ORDER BY o.observed_at DESC,o.id DESC LIMIT 1),
+                (SELECT NULLIF(TRIM(json_extract(o.metadata_json,'$.avatarUrl')),'') FROM contact_source_observation o WHERE o.contact_id=ct.id ORDER BY o.observed_at DESC,o.id DESC LIMIT 1),
+                c.last_message_at,(SELECT COUNT(*) FROM message m WHERE m.conversation_id=c.id),
+                (SELECT substr(COALESCE(m.content_text,''),1,160) FROM message m WHERE m.conversation_id=c.id ORDER BY m.source_created_at DESC,m.id DESC LIMIT 1),
+                (SELECT summary_text FROM conversation_summary s WHERE s.conversation_id=c.id ORDER BY s.created_at DESC,s.id DESC LIMIT 1),
+                CASE WHEN t.tracking_kind='group' THEN (SELECT COUNT(*) FROM group_insight_candidate g WHERE g.conversation_id=c.id AND g.review_status='pending') ELSE (SELECT COUNT(*) FROM customer_insight_candidate i WHERE i.conversation_id=c.id AND i.review_status='pending') END,
+                CASE WHEN t.tracking_kind='direct' THEN (SELECT COUNT(*) FROM followup_task f WHERE f.related_conversation_id=c.id AND f.status NOT IN ('completed','dismissed')) ELSE 0 END,
+                (SELECT status FROM analysis_run r
+                  WHERE (r.scope_type='conversation' AND r.scope_id=c.id)
+                     OR (t.tracking_kind='direct' AND r.scope_type='contact' AND r.scope_id=ct.id)
+                  ORDER BY r.started_at DESC,r.id DESC LIMIT 1),
+                (SELECT started_at FROM analysis_run r
+                  WHERE (r.scope_type='conversation' AND r.scope_id=c.id)
+                     OR (t.tracking_kind='direct' AND r.scope_type='contact' AND r.scope_id=ct.id)
+                  ORDER BY r.started_at DESC,r.id DESC LIMIT 1)
+           FROM tracked_conversation t JOIN conversation c ON c.id=t.conversation_id
+           LEFT JOIN contact ct ON ct.account_id=c.account_id AND ct.source_contact_id=c.source_conversation_id
+          WHERE t.enabled=1 AND (? IS NULL OR c.account_id=?)
+          ORDER BY COALESCE(c.last_message_at,t.updated_at) DESC,c.id LIMIT 500"
+    ).bind(account_id.as_deref()).bind(account_id.as_deref()).fetch_all(&state.database_pool).await
+        .map_err(|error|format!("读取跟踪记录失败：{error}"))?;
+    Ok(rows.into_iter().map(|(conversation_id,account_id,kind,title,wechat_alias,avatar_url,last_message_at,message_count,last_preview,summary,pending_count,open_task_count,last_analysis_status,last_analyzed_at)|serde_json::json!({
+        "conversationId":conversation_id,"accountId":account_id,"conversationType":kind,"title":title,
+        "wechatAlias":wechat_alias,"avatarUrl":avatar_url,
+        "lastMessageAt":last_message_at,"messageCount":message_count,"lastMessagePreview":last_preview,
+        "latestSummary":summary,"pendingInsightCount":pending_count,"openTaskCount":open_task_count,
+        "lastAnalysisStatus":last_analysis_status,"lastAnalyzedAt":last_analyzed_at
+    })).collect())
+}
+
+#[tauri::command]
 pub async fn get_workspace_overview(
     state: State<'_, RuntimeState>,
 ) -> Result<WorkspaceOverview, String> {
@@ -1298,8 +1472,24 @@ pub async fn get_workspace_overview(
         .fetch_one(&state.database_pool)
         .await
         .map_err(|error| format!("读取消息统计失败：{error}"))?;
+    let pending_customer_insight_count = sqlx::query_scalar::<_, i64>(
+        "SELECT CASE
+           WHEN EXISTS(SELECT 1 FROM daily_analysis_report WHERE status='draft')
+             THEN (SELECT COUNT(*) FROM daily_analysis_report WHERE status='draft')
+           WHEN EXISTS(SELECT 1 FROM customer_insight_candidate WHERE review_status IN ('pending','deferred'))
+             OR EXISTS(SELECT 1 FROM group_insight_candidate WHERE review_status IN ('pending','deferred'))
+             OR EXISTS(SELECT 1 FROM engagement_plan WHERE status='pending_approval')
+             THEN 1 ELSE 0 END",
+    )
+    .fetch_one(&state.database_pool)
+    .await
+    .map_err(|error| format!("读取待审核客户洞察失败：{error}"))?;
+    let pending_group_insight_count = sqlx::query_scalar::<_, i64>("SELECT 0")
+    .fetch_one(&state.database_pool)
+    .await
+    .map_err(|error| format!("读取待审核群聊洞察失败：{error}"))?;
     let active = sqlx::query_as::<_, (Option<String>, String, String, Option<String>)>(
-        "SELECT display_name, source_account_id, source_type, last_sync_at FROM source_account
+        "SELECT display_name, id, source_type, last_sync_at FROM source_account
          WHERE archived_at IS NULL ORDER BY created_at DESC LIMIT 1",
     )
     .fetch_optional(&state.database_pool)
@@ -1318,6 +1508,8 @@ pub async fn get_workspace_overview(
         contact_count,
         conversation_count,
         message_count,
+        pending_customer_insight_count,
+        pending_group_insight_count,
         active_account_name,
         active_account_id,
         active_account_source,
@@ -1368,6 +1560,723 @@ pub async fn read_local_conversation_timeline(
         let attachments = serde_json::from_str::<Vec<serde_json::Value>>(&attachments_json).unwrap_or_default();
         LocalTimelineMessage { id, direction, message_type, content_text, created_at, sender_name, attachments }
     }).collect())
+}
+
+#[tauri::command]
+pub async fn get_customer_analysis_workspace(
+    conversation_id: String,
+    state: State<'_, RuntimeState>,
+) -> Result<serde_json::Value, String> {
+    let conversation_id = conversation_id.trim();
+    if conversation_id.is_empty() {
+        return Err("会话 ID 不能为空".to_owned());
+    }
+
+    let scope = sqlx::query_as::<_, (String, String, String, Option<String>, Option<String>, Option<String>)>(
+        "SELECT c.id,c.account_id,c.conversation_type,c.title,
+                COALESCE(NULLIF(TRIM(ct.display_name),''),NULLIF(TRIM(ct.remark),'')),ct.id
+           FROM conversation c
+           LEFT JOIN contact ct ON ct.account_id=c.account_id AND ct.source_contact_id=c.source_conversation_id
+          WHERE c.id=?",
+    )
+    .bind(conversation_id)
+    .fetch_optional(&state.database_pool)
+    .await
+    .map_err(|error| format!("读取分析对象失败：{error}"))?
+    .ok_or_else(|| "未找到该会话".to_owned())?;
+
+    let contact_id = scope.5.clone();
+    let contact_name = scope.4.clone().or(scope.3.clone()).unwrap_or_else(|| "未命名会话".to_owned());
+    if scope.2 == "group" {
+        let candidate_rows = sqlx::query_as::<_, (String, String, String, f64, String, String, Option<String>)>(
+            "SELECT id,candidate_type,description,confidence,review_status,created_at,reviewed_at
+               FROM group_insight_candidate WHERE conversation_id=? ORDER BY created_at DESC,id DESC LIMIT 150",
+        )
+        .bind(conversation_id)
+        .fetch_all(&state.database_pool)
+        .await
+        .map_err(|error| format!("读取群聊洞察失败：{error}"))?;
+        let mut group_insights = Vec::with_capacity(candidate_rows.len());
+        for (id,candidate_type,description,confidence,review_status,created_at,reviewed_at) in candidate_rows {
+            let evidence = sqlx::query_as::<_, (String, String, Option<String>, Option<String>, String, Option<String>)>(
+                "SELECT e.message_id,e.evidence_role,e.excerpt,m.content_text,m.source_created_at,
+                        COALESCE(NULLIF(TRIM(c.remark),''),NULLIF(TRIM(c.display_name),''))
+                   FROM group_insight_candidate_evidence e
+                   JOIN message m ON m.id=e.message_id
+                   LEFT JOIN contact c ON c.id=m.sender_contact_id
+                  WHERE e.candidate_id=? ORDER BY m.source_created_at,e.message_id LIMIT 50",
+            )
+            .bind(&id)
+            .fetch_all(&state.database_pool)
+            .await
+            .map_err(|error| format!("读取群聊洞察证据失败：{error}"))?
+            .into_iter()
+            .map(|(message_id,role,excerpt,content,created_at,sender_name)| serde_json::json!({
+                "messageId":message_id,"role":role,"excerpt":excerpt.or(content),"createdAt":created_at,"senderName":sender_name
+            }))
+            .collect::<Vec<_>>();
+            group_insights.push(serde_json::json!({
+                "id":id,"candidateType":candidate_type,"description":description,"confidence":confidence,
+                "reviewStatus":review_status,"createdAt":created_at,"reviewedAt":reviewed_at,
+                "evidenceCount":evidence.len(),"evidence":evidence
+            }));
+        }
+        let summaries = sqlx::query_as::<_, (String, String, i64, String)>(
+            "SELECT id,summary_text,source_message_count,created_at FROM conversation_summary WHERE conversation_id=? ORDER BY created_at DESC,id DESC LIMIT 20",
+        ).bind(conversation_id).fetch_all(&state.database_pool).await
+            .map_err(|error| format!("读取群聊摘要失败：{error}"))?
+            .into_iter().map(|(id,summary_text,source_message_count,created_at)| serde_json::json!({
+                "id":id,"summaryText":summary_text,"sourceMessageCount":source_message_count,"createdAt":created_at
+            })).collect::<Vec<_>>();
+        let runs = sqlx::query_as::<_, (String, String, String, Option<String>, Option<String>, String, Option<String>, Option<String>)>(
+            "SELECT id,analysis_type,status,model_provider,model_name,started_at,completed_at,error_summary
+               FROM analysis_run WHERE scope_type='conversation' AND scope_id=? ORDER BY started_at DESC,id DESC LIMIT 30",
+        ).bind(conversation_id).fetch_all(&state.database_pool).await
+            .map_err(|error| format!("读取群聊分析记录失败：{error}"))?
+            .into_iter().map(|(id,analysis_type,status,model_provider,model_name,started_at,completed_at,error_summary)| serde_json::json!({
+                "id":id,"analysisType":analysis_type,"status":status,"modelProvider":model_provider,
+                "modelName":model_name,"startedAt":started_at,"completedAt":completed_at,"errorSummary":error_summary
+            })).collect::<Vec<_>>();
+        return Ok(serde_json::json!({
+            "conversationId": scope.0,"accountId": scope.1,"conversationType": scope.2,
+            "contact": null,"contactName": contact_name,"supported": true,"reason": null,
+            "facts": [],"insightCandidates": [],"groupInsights": group_insights,"summaries": summaries,
+            "analysisRuns": runs,"followupTasks": [],"strategies": []
+        }));
+    }
+    if scope.2 != "direct" || contact_id.is_none() {
+        return Ok(serde_json::json!({
+            "conversationId": scope.0,
+            "accountId": scope.1,
+            "conversationType": scope.2,
+            "contact": null,
+            "contactName": contact_name,
+            "supported": false,
+            "reason": "客户画像仅针对已关联联系人的单聊会话；群聊仍可在会话页查看。",
+            "facts": [], "insightCandidates": [], "groupInsights": [], "summaries": [], "analysisRuns": [], "followupTasks": [], "strategies": []
+        }));
+    }
+    let contact_id = contact_id.unwrap_or_default();
+
+    let fact_rows = sqlx::query_as::<_, (String, String, String, String, f64, String, String, String)>(
+        "SELECT f.id,f.fact_key,f.fact_value,f.evidence_kind,f.confidence,f.review_state,f.lifecycle_state,f.updated_at
+           FROM customer_fact f WHERE f.contact_id=? ORDER BY f.updated_at DESC,f.id DESC LIMIT 100",
+    )
+    .bind(&contact_id)
+    .fetch_all(&state.database_pool)
+    .await
+    .map_err(|error| format!("读取客户事实失败：{error}"))?;
+    let mut facts = Vec::with_capacity(fact_rows.len());
+    for (id,key,value,evidence_kind,confidence,review_state,lifecycle_state,updated_at) in fact_rows {
+        let evidence = sqlx::query_as::<_, (String, String, Option<String>, Option<String>, String)>(
+            "SELECT e.message_id,e.evidence_role,e.excerpt,m.content_text,m.source_created_at
+               FROM customer_fact_evidence e JOIN message m ON m.id=e.message_id
+              WHERE e.fact_id=? ORDER BY m.source_created_at,e.message_id LIMIT 30",
+        )
+        .bind(&id)
+        .fetch_all(&state.database_pool)
+        .await
+        .map_err(|error| format!("读取客户事实证据失败：{error}"))?
+        .into_iter()
+        .map(|(message_id,role,excerpt,content,created_at)| serde_json::json!({
+            "messageId":message_id,"role":role,"excerpt":excerpt.or(content),"createdAt":created_at
+        }))
+        .collect::<Vec<_>>();
+        facts.push(serde_json::json!({
+            "id":id,"key":key,"value":value,"evidenceKind":evidence_kind,"confidence":confidence,
+            "reviewState":review_state,"lifecycleState":lifecycle_state,"updatedAt":updated_at,
+            "evidenceCount":evidence.len(),"evidence":evidence
+        }));
+    }
+
+    let candidate_rows = sqlx::query_as::<_, (String, String, String, f64, String, String, Option<String>)>(
+        "SELECT i.id,i.candidate_type,i.description,i.confidence,i.review_status,i.created_at,i.reviewed_at
+           FROM customer_insight_candidate i WHERE i.contact_id=? ORDER BY i.created_at DESC,i.id DESC LIMIT 100",
+    )
+    .bind(&contact_id)
+    .fetch_all(&state.database_pool)
+    .await
+    .map_err(|error| format!("读取画像候选失败：{error}"))?;
+    let mut candidates = Vec::with_capacity(candidate_rows.len());
+    for (id,candidate_type,description,confidence,review_status,created_at,reviewed_at) in candidate_rows {
+        let evidence = sqlx::query_as::<_, (String, String, Option<String>, Option<String>, String)>(
+            "SELECT e.message_id,e.evidence_role,e.excerpt,m.content_text,m.source_created_at
+               FROM customer_insight_candidate_evidence e JOIN message m ON m.id=e.message_id
+              WHERE e.candidate_id=? ORDER BY m.source_created_at,e.message_id LIMIT 30",
+        )
+        .bind(&id)
+        .fetch_all(&state.database_pool)
+        .await
+        .map_err(|error| format!("读取画像候选证据失败：{error}"))?
+        .into_iter()
+        .map(|(message_id,role,excerpt,content,created_at)| serde_json::json!({
+            "messageId":message_id,"role":role,"excerpt":excerpt.or(content),"createdAt":created_at
+        }))
+        .collect::<Vec<_>>();
+        candidates.push(serde_json::json!({
+            "id":id,"candidateType":candidate_type,"description":description,"confidence":confidence,
+            "reviewStatus":review_status,"createdAt":created_at,"reviewedAt":reviewed_at,
+            "evidenceCount":evidence.len(),"evidence":evidence
+        }));
+    }
+
+    let summaries = sqlx::query_as::<_, (String, String, i64, String)>(
+        "SELECT id,summary_text,source_message_count,created_at FROM conversation_summary WHERE conversation_id=? ORDER BY created_at DESC,id DESC LIMIT 20",
+    )
+    .bind(conversation_id)
+    .fetch_all(&state.database_pool)
+    .await
+    .map_err(|error| format!("读取会话摘要失败：{error}"))?
+    .into_iter()
+    .map(|(id,summary_text,source_message_count,created_at)| serde_json::json!({
+        "id":id,"summaryText":summary_text,"sourceMessageCount":source_message_count,"createdAt":created_at
+    }))
+    .collect::<Vec<_>>();
+
+    let runs = sqlx::query_as::<_, (String, String, String, Option<String>, Option<String>, String, Option<String>, Option<String>)>(
+        "SELECT id,analysis_type,status,model_provider,model_name,started_at,completed_at,error_summary
+           FROM analysis_run WHERE (scope_type='contact' AND scope_id=?) OR (scope_type='conversation' AND scope_id=?)
+          ORDER BY started_at DESC,id DESC LIMIT 30",
+    )
+    .bind(&contact_id)
+    .bind(conversation_id)
+    .fetch_all(&state.database_pool)
+    .await
+    .map_err(|error| format!("读取分析记录失败：{error}"))?
+    .into_iter()
+    .map(|(id,analysis_type,status,model_provider,model_name,started_at,completed_at,error_summary)| serde_json::json!({
+        "id":id,"analysisType":analysis_type,"status":status,"modelProvider":model_provider,
+        "modelName":model_name,"startedAt":started_at,"completedAt":completed_at,"errorSummary":error_summary
+    }))
+    .collect::<Vec<_>>();
+
+    let tasks = sqlx::query_as::<_, (String, String, String, String, Option<String>, String)>(
+        "SELECT id,title,rationale,suggested_action,due_at,status FROM followup_task WHERE contact_id=? ORDER BY updated_at DESC,id DESC LIMIT 50",
+    )
+    .bind(&contact_id)
+    .fetch_all(&state.database_pool)
+    .await
+    .map_err(|error| format!("读取跟进任务失败：{error}"))?
+    .into_iter()
+    .map(|(id,title,rationale,suggested_action,due_at,status)| serde_json::json!({
+        "id":id,"title":title,"rationale":rationale,"suggestedAction":suggested_action,"dueAt":due_at,"status":status
+    }))
+    .collect::<Vec<_>>();
+
+    let strategies = sqlx::query_as::<_, (String, String, String, String, String, String, String)>(
+        "SELECT p.id,p.title,p.objective,p.rationale,p.status,i.message_text,p.created_at
+           FROM engagement_plan_item i JOIN engagement_plan p ON p.id=i.plan_id
+          WHERE i.conversation_id=? ORDER BY p.created_at DESC,p.id DESC LIMIT 30",
+    )
+    .bind(conversation_id)
+    .fetch_all(&state.database_pool)
+    .await
+    .map_err(|error| format!("读取互动策略失败：{error}"))?
+    .into_iter()
+    .map(|(id,title,objective,rationale,status,message_text,created_at)| serde_json::json!({
+        "id":id,"title":title,"objective":objective,"rationale":rationale,"status":status,"messageText":message_text,"createdAt":created_at
+    }))
+    .collect::<Vec<_>>();
+
+    Ok(serde_json::json!({
+        "conversationId": scope.0,
+        "accountId": scope.1,
+        "conversationType": scope.2,
+        "contact": {"id":contact_id,"name":contact_name},
+        "contactName": contact_name,
+        "supported": true,
+        "reason": null,
+        "facts": facts,
+        "insightCandidates": candidates,
+        "groupInsights": [],
+        "summaries": summaries,
+        "analysisRuns": runs,
+        "followupTasks": tasks,
+        "strategies": strategies
+    }))
+}
+
+fn valid_report_date(value: &str) -> bool {
+    value.len() == 10
+        && value.as_bytes()[4] == b'-'
+        && value.as_bytes()[7] == b'-'
+        && value
+            .chars()
+            .enumerate()
+            .all(|(index, ch)| index == 4 || index == 7 || ch.is_ascii_digit())
+}
+
+async fn daily_report_json(
+    pool: &sqlx::SqlitePool,
+    report_id: &str,
+) -> Result<serde_json::Value, String> {
+    let row = sqlx::query_as::<_, (
+        String, String, String, String, String, String, String, Option<String>, String, String,
+    )>(
+        "SELECT id,account_id,report_date,title,content_markdown,status,editor_kind,published_at,created_at,updated_at
+           FROM daily_analysis_report WHERE id=?",
+    )
+    .bind(report_id)
+    .fetch_one(pool)
+    .await
+    .map_err(|error| format!("读取每日报告失败：{error}"))?;
+    let counts = sqlx::query_as::<_, (i64, i64, i64)>(
+        "SELECT
+           COALESCE(SUM(CASE WHEN item_type='customer_insight' THEN 1 ELSE 0 END),0),
+           COALESCE(SUM(CASE WHEN item_type='group_insight' THEN 1 ELSE 0 END),0),
+           COALESCE(SUM(CASE WHEN item_type='engagement_plan' THEN 1 ELSE 0 END),0)
+         FROM daily_analysis_report_item WHERE report_id=?",
+    )
+    .bind(report_id)
+    .fetch_one(pool)
+    .await
+    .map_err(|error| format!("读取报告内容范围失败：{error}"))?;
+    Ok(serde_json::json!({
+        "id":row.0,"accountId":row.1,"reportDate":row.2,"title":row.3,
+        "contentMarkdown":row.4,"status":row.5,"editorKind":row.6,
+        "publishedAt":row.7,"createdAt":row.8,"updatedAt":row.9,
+        "customerInsightCount":counts.0,"groupInsightCount":counts.1,"strategyCount":counts.2
+    }))
+}
+
+async fn insert_daily_report_items(
+    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    report_id: &str,
+    account_id: &str,
+    customer_insight_ids: &[String],
+    group_insight_ids: &[String],
+    engagement_plan_ids: &[String],
+) -> Result<(), String> {
+    for candidate_id in customer_insight_ids {
+        let valid: Option<i64> = sqlx::query_scalar(
+            "SELECT 1 FROM customer_insight_candidate i
+              JOIN contact c ON c.id=i.contact_id
+              LEFT JOIN conversation v ON v.id=i.conversation_id
+             WHERE i.id=? AND c.account_id=?
+               AND (v.id IS NULL OR EXISTS(SELECT 1 FROM tracked_conversation t WHERE t.conversation_id=v.id AND t.enabled=1))",
+        )
+        .bind(candidate_id.trim()).bind(account_id)
+        .fetch_optional(&mut **tx).await
+        .map_err(|error| format!("校验客户画像范围失败：{error}"))?;
+        if valid.is_none() { return Err("报告包含不属于当前账号或未跟踪客户的画像".to_owned()); }
+        sqlx::query("INSERT OR IGNORE INTO daily_analysis_report_item (report_id,item_type,item_id) VALUES (?,'customer_insight',?)")
+            .bind(report_id).bind(candidate_id.trim()).execute(&mut **tx).await
+            .map_err(|error| format!("写入客户画像报告范围失败：{error}"))?;
+    }
+    for candidate_id in group_insight_ids {
+        let valid: Option<i64> = sqlx::query_scalar(
+            "SELECT 1 FROM group_insight_candidate i
+              JOIN conversation v ON v.id=i.conversation_id
+              JOIN tracked_conversation t ON t.conversation_id=v.id AND t.enabled=1
+             WHERE i.id=? AND v.account_id=?",
+        )
+        .bind(candidate_id.trim()).bind(account_id)
+        .fetch_optional(&mut **tx).await
+        .map_err(|error| format!("校验群聊洞察范围失败：{error}"))?;
+        if valid.is_none() { return Err("报告包含不属于当前账号或未跟踪群聊的洞察".to_owned()); }
+        sqlx::query("INSERT OR IGNORE INTO daily_analysis_report_item (report_id,item_type,item_id) VALUES (?,'group_insight',?)")
+            .bind(report_id).bind(candidate_id.trim()).execute(&mut **tx).await
+            .map_err(|error| format!("写入群聊洞察报告范围失败：{error}"))?;
+    }
+    for plan_id in engagement_plan_ids {
+        let valid: Option<i64> = sqlx::query_scalar("SELECT 1 FROM engagement_plan WHERE id=? AND account_id=?")
+            .bind(plan_id.trim()).bind(account_id).fetch_optional(&mut **tx).await
+            .map_err(|error| format!("校验报告策略范围失败：{error}"))?;
+        if valid.is_none() { return Err("报告包含不属于当前账号的互动策略".to_owned()); }
+        sqlx::query("INSERT OR IGNORE INTO daily_analysis_report_item (report_id,item_type,item_id) VALUES (?,'engagement_plan',?)")
+            .bind(report_id).bind(plan_id.trim()).execute(&mut **tx).await
+            .map_err(|error| format!("写入策略报告范围失败：{error}"))?;
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn get_or_create_daily_report(
+    account_id: String,
+    report_date: String,
+    title: Option<String>,
+    content_markdown: Option<String>,
+    customer_insight_ids: Option<Vec<String>>,
+    group_insight_ids: Option<Vec<String>>,
+    engagement_plan_ids: Option<Vec<String>>,
+    state: State<'_, RuntimeState>,
+) -> Result<Option<serde_json::Value>, String> {
+    let account_id = account_id.trim();
+    let report_date = report_date.trim();
+    if account_id.is_empty() || !valid_report_date(report_date) {
+        return Err("账号或报告日期无效".to_owned());
+    }
+    let existing: Option<(String, String)> = sqlx::query_as(
+        "SELECT id,status FROM daily_analysis_report WHERE account_id=? AND report_date=?",
+    )
+    .bind(account_id).bind(report_date).fetch_optional(&state.database_pool).await
+    .map_err(|error| format!("读取每日报告失败：{error}"))?;
+    if let Some((report_id, status)) = existing {
+        if status == "draft" {
+            let mut tx = state.database_pool.begin().await.map_err(|error| format!("开始更新报告范围失败：{error}"))?;
+            insert_daily_report_items(
+                &mut tx, &report_id, account_id,
+                &customer_insight_ids.unwrap_or_default(),
+                &group_insight_ids.unwrap_or_default(),
+                &engagement_plan_ids.unwrap_or_default(),
+            ).await?;
+            tx.commit().await.map_err(|error| format!("提交报告范围失败：{error}"))?;
+        }
+        return Ok(Some(daily_report_json(&state.database_pool, &report_id).await?));
+    }
+    let content = content_markdown.unwrap_or_default();
+    if content.trim().is_empty() { return Ok(None); }
+    if content.chars().count() > 100_000 { return Err("报告正文不能超过 100000 个字符".to_owned()); }
+    let title = title.unwrap_or_else(|| format!("{report_date} 分析报告"));
+    if title.trim().is_empty() || title.chars().count() > 160 { return Err("报告标题必须为 1 到 160 个字符".to_owned()); }
+    let report_id = uuid::Uuid::new_v4().simple().to_string();
+    let mut tx = state.database_pool.begin().await.map_err(|error| format!("开始创建每日报告失败：{error}"))?;
+    sqlx::query("INSERT INTO daily_analysis_report (id,account_id,report_date,title,content_markdown) VALUES (?,?,?,?,?)")
+        .bind(&report_id).bind(account_id).bind(report_date).bind(title.trim()).bind(content.trim())
+        .execute(&mut *tx).await.map_err(|error| format!("创建每日报告失败：{error}"))?;
+    insert_daily_report_items(
+        &mut tx, &report_id, account_id,
+        &customer_insight_ids.unwrap_or_default(),
+        &group_insight_ids.unwrap_or_default(),
+        &engagement_plan_ids.unwrap_or_default(),
+    ).await?;
+    tx.commit().await.map_err(|error| format!("提交每日报告失败：{error}"))?;
+    Ok(Some(daily_report_json(&state.database_pool, &report_id).await?))
+}
+
+#[tauri::command]
+pub async fn save_daily_report_draft(
+    report_id: String,
+    content_markdown: String,
+    state: State<'_, RuntimeState>,
+) -> Result<serde_json::Value, String> {
+    let content = content_markdown.trim();
+    if content.is_empty() || content.chars().count() > 100_000 {
+        return Err("报告正文必须为 1 到 100000 个字符".to_owned());
+    }
+    let changed = sqlx::query(
+        "UPDATE daily_analysis_report
+            SET content_markdown=?,editor_kind='user',updated_at=CURRENT_TIMESTAMP
+          WHERE id=? AND status='draft'",
+    )
+    .bind(content).bind(report_id.trim()).execute(&state.database_pool).await
+    .map_err(|error| format!("保存报告草稿失败：{error}"))?.rows_affected();
+    if changed != 1 { return Err("报告不存在或已经发布".to_owned()); }
+    daily_report_json(&state.database_pool, report_id.trim()).await
+}
+
+async fn deliver_report_notification(
+    pool: &sqlx::SqlitePool,
+    delivery_id: &str,
+    account_id: &str,
+    event_type: &str,
+    title: &str,
+    summary: &str,
+    content: &str,
+) -> Result<(), String> {
+    let setting = sqlx::query_as::<_, (i64, String, String, i64)>(
+        "SELECT enabled,channel,webhook_url,include_content FROM report_notification_setting WHERE account_id=?",
+    )
+    .bind(account_id).fetch_optional(pool).await
+    .map_err(|error| format!("读取报告通知设置失败：{error}"))?;
+    let Some((enabled, channel, webhook_url, include_content)) = setting else { return Ok(()); };
+    if enabled != 1 || webhook_url.trim().is_empty() { return Ok(()); }
+    let body = if include_content == 1 { format!("{summary}\n\n{content}") } else { summary.to_owned() };
+    let payload = match channel.as_str() {
+        "feishu" => serde_json::json!({"msg_type":"text","content":{"text":format!("{title}\n{body}")}}),
+        "dingtalk" | "wecom" => serde_json::json!({"msgtype":"text","text":{"content":format!("{title}\n{body}")}}),
+        _ => serde_json::json!({"event":event_type,"title":title,"summary":body}),
+    };
+    let result = reqwest::Client::new().post(webhook_url.trim()).json(&payload).send().await;
+    let outcome = match result {
+        Ok(response) if response.status().is_success() => Ok(()),
+        Ok(response) => Err(format!("通知地址返回 HTTP {}", response.status())),
+        Err(error) => Err(format!("发送通知失败：{error}")),
+    };
+    match &outcome {
+        Ok(()) => {
+            sqlx::query("UPDATE report_notification_delivery SET status='sent',attempt_count=attempt_count+1,last_error=NULL,sent_at=CURRENT_TIMESTAMP,updated_at=CURRENT_TIMESTAMP WHERE id=?")
+                .bind(delivery_id).execute(pool).await.map_err(|error| format!("记录通知成功状态失败：{error}"))?;
+        }
+        Err(message) => {
+            sqlx::query("UPDATE report_notification_delivery SET status='failed',attempt_count=attempt_count+1,last_error=?,updated_at=CURRENT_TIMESTAMP WHERE id=?")
+                .bind(message).bind(delivery_id).execute(pool).await.map_err(|error| format!("记录通知失败状态失败：{error}"))?;
+        }
+    }
+    outcome
+}
+
+#[tauri::command]
+pub async fn publish_daily_report(
+    report_id: String,
+    state: State<'_, RuntimeState>,
+) -> Result<serde_json::Value, String> {
+    let report_id = report_id.trim();
+    let mut tx = state.database_pool.begin().await.map_err(|error| format!("开始发布报告失败：{error}"))?;
+    let report: Option<(String, String, String, String)> = sqlx::query_as(
+        "SELECT account_id,status,title,content_markdown FROM daily_analysis_report WHERE id=?",
+    ).bind(report_id).fetch_optional(&mut *tx).await
+     .map_err(|error| format!("读取待发布报告失败：{error}"))?;
+    let (account_id, status, title, content) = report.ok_or_else(|| "报告不存在".to_owned())?;
+    if status == "published" {
+        tx.rollback().await.ok();
+        return daily_report_json(&state.database_pool, report_id).await;
+    }
+
+    let customer_count = sqlx::query(
+        "INSERT INTO customer_insight_candidate_history (id,candidate_id,action,previous_status,new_status,note)
+         SELECT lower(hex(randomblob(16))),i.id,'reviewed',i.review_status,'accepted','Accepted with published daily report'
+           FROM customer_insight_candidate i JOIN daily_analysis_report_item r ON r.item_id=i.id
+          WHERE r.report_id=? AND r.item_type='customer_insight' AND i.review_status IN ('pending','deferred')",
+    ).bind(report_id).execute(&mut *tx).await.map_err(|error| format!("记录画像批量审核失败：{error}"))?.rows_affected();
+    sqlx::query("UPDATE customer_insight_candidate SET review_status='accepted',reviewed_at=CURRENT_TIMESTAMP WHERE id IN (SELECT item_id FROM daily_analysis_report_item WHERE report_id=? AND item_type='customer_insight') AND review_status IN ('pending','deferred')")
+        .bind(report_id).execute(&mut *tx).await.map_err(|error| format!("批量确认客户画像失败：{error}"))?;
+
+    let group_count = sqlx::query(
+        "INSERT INTO group_insight_candidate_history (id,candidate_id,action,previous_status,new_status,note)
+         SELECT lower(hex(randomblob(16))),i.id,'reviewed',i.review_status,'accepted','Accepted with published daily report'
+           FROM group_insight_candidate i JOIN daily_analysis_report_item r ON r.item_id=i.id
+          WHERE r.report_id=? AND r.item_type='group_insight' AND i.review_status IN ('pending','deferred')",
+    ).bind(report_id).execute(&mut *tx).await.map_err(|error| format!("记录群聊洞察批量审核失败：{error}"))?.rows_affected();
+    sqlx::query("UPDATE group_insight_candidate SET review_status='accepted',reviewed_at=CURRENT_TIMESTAMP WHERE id IN (SELECT item_id FROM daily_analysis_report_item WHERE report_id=? AND item_type='group_insight') AND review_status IN ('pending','deferred')")
+        .bind(report_id).execute(&mut *tx).await.map_err(|error| format!("批量确认群聊洞察失败：{error}"))?;
+
+    let plans = sqlx::query_as::<_, (String, i64)>(
+        "SELECT p.id,p.action_count FROM engagement_plan p JOIN daily_analysis_report_item r ON r.item_id=p.id
+          WHERE r.report_id=? AND r.item_type='engagement_plan' AND p.status='pending_approval'",
+    ).bind(report_id).fetch_all(&mut *tx).await.map_err(|error| format!("读取报告策略失败：{error}"))?;
+    let mut queued = 0_u64;
+    for (plan_id, _) in &plans {
+        sqlx::query("UPDATE engagement_plan SET status='approved',approved_at=CURRENT_TIMESTAMP,updated_at=CURRENT_TIMESTAMP WHERE id=? AND status='pending_approval'")
+            .bind(plan_id).execute(&mut *tx).await.map_err(|error| format!("批准报告策略失败：{error}"))?;
+        queued += sqlx::query("UPDATE engagement_plan_item SET status='queued',updated_at=CURRENT_TIMESTAMP WHERE plan_id=? AND status='awaiting_approval'")
+            .bind(plan_id).execute(&mut *tx).await.map_err(|error| format!("报告策略进入执行队列失败：{error}"))?.rows_affected();
+        sqlx::query("INSERT INTO engagement_plan_history (id,plan_id,action,previous_status,new_status,note) VALUES (lower(hex(randomblob(16))),?,'reviewed','pending_approval','approved','Approved with published daily report')")
+            .bind(plan_id).execute(&mut *tx).await.map_err(|error| format!("记录报告策略审核失败：{error}"))?;
+    }
+
+    sqlx::query("UPDATE daily_analysis_report SET status='published',published_at=CURRENT_TIMESTAMP,updated_at=CURRENT_TIMESTAMP WHERE id=? AND status='draft'")
+        .bind(report_id).execute(&mut *tx).await.map_err(|error| format!("发布报告失败：{error}"))?;
+    sqlx::query("INSERT INTO app_notification (id,kind,title,body,resource_type,resource_id) VALUES (lower(hex(randomblob(16))),'daily_report_published','每日报告已发布',?,'daily_analysis_report',?)")
+        .bind(format!("画像 {} 条、群聊洞察 {} 条已确认，{} 项策略任务进入执行。",customer_count,group_count,queued))
+        .bind(report_id).execute(&mut *tx).await.map_err(|error| format!("创建报告发布通知失败：{error}"))?;
+
+    let notification_enabled: Option<i64> = sqlx::query_scalar("SELECT enabled FROM report_notification_setting WHERE account_id=?")
+        .bind(&account_id).fetch_optional(&mut *tx).await.map_err(|error| format!("读取报告通知设置失败：{error}"))?;
+    let delivery_id = if notification_enabled == Some(1) {
+        let id = uuid::Uuid::new_v4().simple().to_string();
+        sqlx::query("INSERT INTO report_notification_delivery (id,report_id,event_type,status) VALUES (?,?,'published','pending')")
+            .bind(&id).bind(report_id).execute(&mut *tx).await.map_err(|error| format!("创建报告通知任务失败：{error}"))?;
+        Some(id)
+    } else { None };
+    tx.commit().await.map_err(|error| format!("提交报告发布失败：{error}"))?;
+
+    let mut notification_status = "disabled".to_owned();
+    if let Some(delivery_id) = delivery_id {
+        notification_status = match deliver_report_notification(
+            &state.database_pool, &delivery_id, &account_id, "published", &title,
+            &format!("报告已发布；{} 条画像、{} 条群聊洞察已确认，{} 项任务进入执行。",customer_count,group_count,queued),
+            &content,
+        ).await { Ok(()) => "sent".to_owned(), Err(_) => "failed".to_owned() };
+    }
+    let mut result = daily_report_json(&state.database_pool, report_id).await?;
+    if let Some(object) = result.as_object_mut() {
+        object.insert("acceptedCustomerInsights".to_owned(), serde_json::json!(customer_count));
+        object.insert("acceptedGroupInsights".to_owned(), serde_json::json!(group_count));
+        object.insert("approvedStrategies".to_owned(), serde_json::json!(plans.len()));
+        object.insert("queuedTasks".to_owned(), serde_json::json!(queued));
+        object.insert("notificationStatus".to_owned(), serde_json::json!(notification_status));
+    }
+    Ok(result)
+}
+
+#[tauri::command]
+pub async fn get_report_notification_settings(
+    account_id: String,
+    state: State<'_, RuntimeState>,
+) -> Result<serde_json::Value, String> {
+    let row = sqlx::query_as::<_, (i64, String, String, i64)>(
+        "SELECT enabled,channel,webhook_url,include_content FROM report_notification_setting WHERE account_id=?",
+    ).bind(account_id.trim()).fetch_optional(&state.database_pool).await
+     .map_err(|error| format!("读取报告通知设置失败：{error}"))?;
+    let (enabled, channel, webhook_url, include_content) = row.unwrap_or((0,"generic".to_owned(),String::new(),0));
+    Ok(serde_json::json!({"accountId":account_id,"enabled":enabled==1,"channel":channel,"webhookUrl":webhook_url,"includeContent":include_content==1}))
+}
+
+#[tauri::command]
+pub async fn save_report_notification_settings(
+    account_id: String,
+    enabled: bool,
+    channel: String,
+    webhook_url: String,
+    include_content: bool,
+    state: State<'_, RuntimeState>,
+) -> Result<serde_json::Value, String> {
+    let account_id = account_id.trim();
+    let channel = channel.trim();
+    let webhook_url = webhook_url.trim();
+    if !matches!(channel, "generic"|"feishu"|"dingtalk"|"wecom") { return Err("不支持的通知渠道".to_owned()); }
+    if webhook_url.chars().count() > 2048 || (enabled && !(webhook_url.starts_with("https://") || webhook_url.starts_with("http://"))) {
+        return Err("启用通知时必须填写有效的 HTTP 或 HTTPS Webhook 地址".to_owned());
+    }
+    sqlx::query(
+        "INSERT INTO report_notification_setting (account_id,enabled,channel,webhook_url,include_content)
+         VALUES (?,?,?,?,?)
+         ON CONFLICT(account_id) DO UPDATE SET enabled=excluded.enabled,channel=excluded.channel,
+           webhook_url=excluded.webhook_url,include_content=excluded.include_content,updated_at=CURRENT_TIMESTAMP",
+    ).bind(account_id).bind(enabled).bind(channel).bind(webhook_url).bind(include_content)
+     .execute(&state.database_pool).await.map_err(|error| format!("保存报告通知设置失败：{error}"))?;
+    get_report_notification_settings(account_id.to_owned(), state).await
+}
+
+#[tauri::command]
+pub async fn test_report_notification(
+    account_id: String,
+    state: State<'_, RuntimeState>,
+) -> Result<(), String> {
+    let report: Option<(String, String, String)> = sqlx::query_as(
+        "SELECT id,title,content_markdown FROM daily_analysis_report WHERE account_id=? ORDER BY report_date DESC LIMIT 1",
+    ).bind(account_id.trim()).fetch_optional(&state.database_pool).await
+     .map_err(|error| format!("读取通知测试报告失败：{error}"))?;
+    let (report_id, title, content) = report.ok_or_else(|| "该账号还没有报告，暂时无法发送测试通知".to_owned())?;
+    let delivery_id = uuid::Uuid::new_v4().simple().to_string();
+    sqlx::query("INSERT INTO report_notification_delivery (id,report_id,event_type,status) VALUES (?,?,'test','pending')")
+        .bind(&delivery_id).bind(&report_id).execute(&state.database_pool).await
+        .map_err(|error| format!("创建测试通知失败：{error}"))?;
+    deliver_report_notification(&state.database_pool, &delivery_id, account_id.trim(), "test", &format!("测试：{title}"), "wxflow 报告通知已连接。", &content).await
+}
+
+#[tauri::command]
+pub async fn review_group_insight_candidate(
+    candidate_id: String,
+    decision: String,
+    note: Option<String>,
+    state: State<'_, RuntimeState>,
+) -> Result<serde_json::Value, String> {
+    let candidate_id = candidate_id.trim();
+    let decision = decision.trim();
+    if candidate_id.is_empty() { return Err("群聊洞察 ID 不能为空".to_owned()); }
+    if !matches!(decision, "accepted" | "rejected" | "deferred") {
+        return Err("审核结果必须是 accepted、rejected 或 deferred".to_owned());
+    }
+    if note.as_deref().map(|value| value.chars().count() > 1000).unwrap_or(false) {
+        return Err("审核备注不能超过 1000 个字符".to_owned());
+    }
+    let mut tx = state.database_pool.begin().await.map_err(|error| format!("开始群聊洞察审核失败：{error}"))?;
+    let old_status: Option<String> = sqlx::query_scalar("SELECT review_status FROM group_insight_candidate WHERE id=?")
+        .bind(candidate_id).fetch_optional(&mut *tx).await.map_err(|error| format!("读取群聊洞察失败：{error}"))?;
+    let old_status = old_status.ok_or_else(|| "未找到群聊洞察".to_owned())?;
+    let updated = old_status != decision;
+    if updated {
+        sqlx::query("UPDATE group_insight_candidate SET review_status=?,reviewed_at=CURRENT_TIMESTAMP WHERE id=?")
+            .bind(decision).bind(candidate_id).execute(&mut *tx).await.map_err(|error| format!("更新群聊洞察失败：{error}"))?;
+        sqlx::query("INSERT INTO group_insight_candidate_history (id,candidate_id,action,previous_status,new_status,note) VALUES (lower(hex(randomblob(16))),?,'reviewed',?,?,?)")
+            .bind(candidate_id).bind(&old_status).bind(decision).bind(note.as_deref()).execute(&mut *tx).await
+            .map_err(|error| format!("记录群聊洞察审核历史失败：{error}"))?;
+    }
+    tx.commit().await.map_err(|error| format!("提交群聊洞察审核失败：{error}"))?;
+    Ok(serde_json::json!({"candidateId":candidate_id,"reviewStatus":decision,"updated":updated,"sendingAuthorized":false}))
+}
+
+#[tauri::command]
+pub async fn review_customer_insight_candidate(
+    candidate_id: String,
+    decision: String,
+    note: Option<String>,
+    state: State<'_, RuntimeState>,
+) -> Result<serde_json::Value, String> {
+    let candidate_id = candidate_id.trim();
+    let decision = decision.trim();
+    if candidate_id.is_empty() {
+        return Err("画像候选 ID 不能为空".to_owned());
+    }
+    if !matches!(decision, "accepted" | "rejected" | "deferred") {
+        return Err("审核结果必须是 accepted、rejected 或 deferred".to_owned());
+    }
+    if note.as_deref().map(|value| value.chars().count() > 1000).unwrap_or(false) {
+        return Err("审核备注不能超过 1000 个字符".to_owned());
+    }
+    let mut tx = state.database_pool.begin().await.map_err(|error| format!("开始画像审核失败：{error}"))?;
+    let old_status: Option<String> = sqlx::query_scalar(
+        "SELECT review_status FROM customer_insight_candidate WHERE id=?",
+    )
+    .bind(candidate_id)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(|error| format!("读取画像候选失败：{error}"))?;
+    let old_status = old_status.ok_or_else(|| "未找到画像候选".to_owned())?;
+    let updated = old_status != decision;
+    if updated {
+        sqlx::query("UPDATE customer_insight_candidate SET review_status=?,reviewed_at=CURRENT_TIMESTAMP WHERE id=?")
+            .bind(decision)
+            .bind(candidate_id)
+            .execute(&mut *tx)
+            .await
+            .map_err(|error| format!("更新画像候选失败：{error}"))?;
+        sqlx::query("INSERT INTO customer_insight_candidate_history (id,candidate_id,action,previous_status,new_status,note) VALUES (lower(hex(randomblob(16))),?,'reviewed',?,?,?)")
+            .bind(candidate_id)
+            .bind(&old_status)
+            .bind(decision)
+            .bind(note.as_deref())
+            .execute(&mut *tx)
+            .await
+            .map_err(|error| format!("记录画像审核历史失败：{error}"))?;
+    }
+    tx.commit().await.map_err(|error| format!("提交画像审核失败：{error}"))?;
+    Ok(serde_json::json!({"candidateId":candidate_id,"reviewStatus":decision,"updated":updated}))
+}
+
+#[tauri::command]
+pub async fn list_customer_tasks(
+    account_id: Option<String>,
+    status: Option<String>,
+    limit: Option<i64>,
+    state: State<'_, RuntimeState>,
+) -> Result<Vec<serde_json::Value>, String> {
+    let account_id = account_id.map(|value| value.trim().to_owned()).filter(|value| !value.is_empty());
+    let status = status.map(|value| value.trim().to_owned()).filter(|value| !value.is_empty());
+    if let Some(value) = status.as_deref() {
+        if !matches!(value, "suggested" | "planned" | "snoozed" | "completed" | "dismissed") {
+            return Err("任务状态筛选无效".to_owned());
+        }
+    }
+    let limit = limit.unwrap_or(300).clamp(1, 500);
+    sqlx::query_as::<_, (String,String,String,String,Option<String>,String,String,String,Option<String>,String,String,String)>(
+        "SELECT t.id,t.contact_id,c.display_name,c.account_id,t.related_conversation_id,t.title,t.rationale,t.suggested_action,
+                t.due_at,t.status,t.created_at,t.updated_at
+           FROM followup_task t JOIN contact c ON c.id=t.contact_id
+          WHERE (? IS NULL OR c.account_id=?) AND (? IS NULL OR t.status=?)
+          ORDER BY CASE WHEN t.status IN ('suggested','planned','snoozed') THEN 0 ELSE 1 END,
+                   CASE WHEN t.due_at IS NULL THEN 1 ELSE 0 END,t.due_at,t.updated_at DESC
+          LIMIT ?",
+    )
+    .bind(account_id.as_deref())
+    .bind(account_id.as_deref())
+    .bind(status.as_deref())
+    .bind(status.as_deref())
+    .bind(limit)
+    .fetch_all(&state.database_pool)
+    .await
+    .map(|rows| rows.into_iter().map(|(id,contact_id,contact_name,account_id,conversation_id,title,rationale,suggested_action,due_at,status,created_at,updated_at)| serde_json::json!({
+        "id":id,"contactId":contact_id,"contactName":contact_name,"accountId":account_id,
+        "conversationId":conversation_id,"title":title,"rationale":rationale,"suggestedAction":suggested_action,
+        "dueAt":due_at,"status":status,"createdAt":created_at,"updatedAt":updated_at
+    })).collect())
+    .map_err(|error| format!("读取客户任务失败：{error}"))
+}
+
+#[tauri::command]
+pub async fn update_customer_task(
+    task_id: String,
+    status: String,
+    due_at: Option<String>,
+    state: State<'_, RuntimeState>,
+) -> Result<serde_json::Value, String> {
+    CustomerStore::new(state.database_pool.clone())
+        .update_followup_task(&task_id, &status, due_at.as_deref())
+        .await
+        .map_err(|error| format!("更新客户任务失败：{error}"))?;
+    Ok(serde_json::json!({"taskId":task_id,"status":status,"dueAt":due_at,"updated":true}))
 }
 
 #[tauri::command]
@@ -1561,15 +2470,98 @@ pub async fn list_pending_engagement_plans(
     state: State<'_, RuntimeState>,
 ) -> Result<Vec<serde_json::Value>, String> {
     let limit=limit.unwrap_or(50).clamp(1,100);
-    let rows=sqlx::query_as::<_,(String,String,String,String,String,i64,i64,i64,Option<String>,Option<String>,Option<String>,String)>(
-        "SELECT p.id,p.title,p.objective,p.rationale,p.status,p.action_count,p.max_per_day,p.max_per_hour,p.quiet_hours_start,p.quiet_hours_end,p.quiet_hours_timezone,p.created_at
+    let rows=sqlx::query_as::<_,(String,String,String,String,String,String,i64,i64,i64,Option<String>,Option<String>,Option<String>,String)>(
+        "SELECT p.id,p.account_id,p.title,p.objective,p.rationale,p.status,p.action_count,p.max_per_day,p.max_per_hour,p.quiet_hours_start,p.quiet_hours_end,p.quiet_hours_timezone,p.created_at
          FROM engagement_plan p WHERE p.status IN ('pending_approval','approved','paused') ORDER BY p.created_at DESC,p.id DESC LIMIT ?")
         .bind(limit).fetch_all(&state.database_pool).await
         .map_err(|error|format!("读取互动策略失败：{error}"))?;
-    Ok(rows.into_iter().map(|(id,title,objective,rationale,status,count,per_day,per_hour,quiet_start,quiet_end,quiet_timezone,created_at)|serde_json::json!({
-        "planId":id,"title":title,"objective":objective,"rationale":rationale,"status":status,"recipientCount":count,
+    Ok(rows.into_iter().map(|(id,account_id,title,objective,rationale,status,count,per_day,per_hour,quiet_start,quiet_end,quiet_timezone,created_at)|serde_json::json!({
+        "planId":id,"accountId":account_id,"title":title,"objective":objective,"rationale":rationale,"status":status,"recipientCount":count,
         "maxPerDay":per_day,"maxPerHour":per_hour,"quietHoursStart":quiet_start,"quietHoursEnd":quiet_end,"quietHoursTimezone":quiet_timezone,"createdAt":created_at
     })).collect())
+}
+
+#[tauri::command]
+pub async fn list_engagement_task_items(
+    account_id: Option<String>,
+    limit: Option<i64>,
+    state: State<'_, RuntimeState>,
+) -> Result<Vec<serde_json::Value>, String> {
+    let account_id = account_id
+        .map(|value| value.trim().to_owned())
+        .filter(|value| !value.is_empty());
+    let limit = limit.unwrap_or(500).clamp(1, 1000);
+    let rows = sqlx::query_as::<_, (
+        String,
+        String,
+        String,
+        String,
+        String,
+        String,
+        String,
+        String,
+        String,
+        Option<String>,
+        String,
+        i64,
+        Option<String>,
+        Option<String>,
+        String,
+        String,
+    )>(
+        "SELECT i.id,p.id,p.title,p.account_id,i.contact_id,c.display_name,i.conversation_id,
+                i.message_text,i.status,i.scheduled_at,i.created_at,i.attempt_count,
+                i.last_error,i.sent_at,i.updated_at,p.status
+           FROM engagement_plan_item i
+           JOIN engagement_plan p ON p.id=i.plan_id
+           JOIN contact c ON c.id=i.contact_id
+          WHERE i.status<>'awaiting_approval' AND (? IS NULL OR p.account_id=?)
+          ORDER BY CASE i.status
+                     WHEN 'failed' THEN 0
+                     WHEN 'sending' THEN 1
+                     WHEN 'queued' THEN 2
+                     WHEN 'sent' THEN 3
+                     ELSE 4
+                   END,
+                   CASE WHEN i.scheduled_at IS NULL THEN 1 ELSE 0 END,
+                   i.scheduled_at,i.updated_at DESC,i.id DESC
+          LIMIT ?",
+    )
+    .bind(account_id.as_deref())
+    .bind(account_id.as_deref())
+    .bind(limit)
+    .fetch_all(&state.database_pool)
+    .await
+    .map_err(|error| format!("读取策略执行任务失败：{error}"))?;
+    Ok(rows
+        .into_iter()
+        .map(
+            |(
+                item_id,
+                plan_id,
+                plan_title,
+                account_id,
+                contact_id,
+                contact_name,
+                conversation_id,
+                message_text,
+                status,
+                scheduled_at,
+                created_at,
+                attempt_count,
+                last_error,
+                sent_at,
+                updated_at,
+                plan_status,
+            )| serde_json::json!({
+                "itemId":item_id,"planId":plan_id,"planTitle":plan_title,"accountId":account_id,
+                "contactId":contact_id,"contactName":contact_name,"conversationId":conversation_id,
+                "messageText":message_text,"status":status,"scheduledAt":scheduled_at,
+                "attemptCount":attempt_count,"lastError":last_error,"sentAt":sent_at,"createdAt":created_at,
+                "updatedAt":updated_at,"planStatus":plan_status
+            }),
+        )
+        .collect())
 }
 
 #[tauri::command]

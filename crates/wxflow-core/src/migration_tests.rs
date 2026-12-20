@@ -243,3 +243,77 @@ async fn outbound_delivery_migrations_create_safe_dispatch_state() {
         .execute(&pool).await;
     assert!(hold_delete.is_err(),"delivery holds must be retained");
 }
+
+#[tokio::test]
+async fn group_insight_migration_keeps_group_tracking_out_of_customer_memory() {
+    let pool=SqlitePoolOptions::new().max_connections(1).connect("sqlite::memory:").await.unwrap();
+    super::MIGRATOR.run(&pool).await.unwrap();
+    sqlx::query("INSERT INTO source_instance (id,source_type,display_name,platform) VALUES ('group-source','wechat-native','本机微信','any')")
+        .execute(&pool).await.unwrap();
+    sqlx::query("INSERT INTO source_account (id,source_type,source_instance_id,source_account_id) VALUES ('group-account','wechat-native','group-source','wxid-self')")
+        .execute(&pool).await.unwrap();
+    sqlx::query("INSERT INTO conversation (id,account_id,source_conversation_id,conversation_type,title) VALUES ('group-conversation','group-account','room-1','group','客户交流群')")
+        .execute(&pool).await.unwrap();
+    sqlx::query("INSERT INTO message (id,conversation_id,source_message_id,message_type,content_text,source_created_at) VALUES ('group-message','group-conversation','msg-1','text','这个问题有人跟进吗？','2026-12-20T10:00:00+08:00')")
+        .execute(&pool).await.unwrap();
+    sqlx::query("INSERT INTO analysis_run (id,scope_type,scope_id,analysis_type,status) VALUES ('group-run','conversation','group-conversation','group_tracking','completed')")
+        .execute(&pool).await.unwrap();
+    sqlx::query("INSERT INTO group_insight_candidate (id,conversation_id,analysis_run_id,candidate_type,description,confidence) VALUES ('group-candidate','group-conversation','group-run','unanswered_question','群内有一个尚未回复的问题',0.9)")
+        .execute(&pool).await.unwrap();
+    sqlx::query("INSERT INTO group_insight_candidate_evidence (candidate_id,message_id,evidence_role,excerpt) VALUES ('group-candidate','group-message','supporting','这个问题有人跟进吗？')")
+        .execute(&pool).await.unwrap();
+    sqlx::query("INSERT INTO group_insight_candidate_history (id,candidate_id,action,new_status) VALUES ('group-history','group-candidate','created','pending')")
+        .execute(&pool).await.unwrap();
+
+    let customer_fact_count:i64=sqlx::query_scalar("SELECT COUNT(*) FROM customer_fact").fetch_one(&pool).await.unwrap();
+    assert_eq!(customer_fact_count,0,"group tracking must not create personal customer facts");
+    assert!(sqlx::query("DELETE FROM group_insight_candidate WHERE id='group-candidate'").execute(&pool).await.is_err());
+    assert!(sqlx::query("UPDATE group_insight_candidate_evidence SET excerpt='rewritten' WHERE candidate_id='group-candidate'").execute(&pool).await.is_err());
+}
+
+#[tokio::test]
+async fn daily_report_migration_creates_one_publish_gate_and_notification_settings() {
+    let pool=SqlitePoolOptions::new().max_connections(1).connect("sqlite::memory:").await.unwrap();
+    super::MIGRATOR.run(&pool).await.unwrap();
+    for table in ["daily_analysis_report","daily_analysis_report_item","report_notification_setting","report_notification_delivery"] {
+        let exists:i64=sqlx::query_scalar("SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name=?")
+            .bind(table).fetch_one(&pool).await.unwrap();
+        assert_eq!(exists,1,"missing daily-report table {table}");
+    }
+    sqlx::query("INSERT INTO source_instance (id,source_type,display_name,platform) VALUES ('report-source','wechat-native','本机微信','any')")
+        .execute(&pool).await.unwrap();
+    sqlx::query("INSERT INTO source_account (id,source_type,source_instance_id,source_account_id) VALUES ('report-account','wechat-native','report-source','wxid-self')")
+        .execute(&pool).await.unwrap();
+    sqlx::query("INSERT INTO daily_analysis_report (id,account_id,report_date,title,content_markdown) VALUES ('report-1','report-account','2026-12-20','今日报告','# 正文')")
+        .execute(&pool).await.unwrap();
+    sqlx::query("UPDATE daily_analysis_report SET status='published',published_at=CURRENT_TIMESTAMP WHERE id='report-1'")
+        .execute(&pool).await.unwrap();
+    let rewrite=sqlx::query("UPDATE daily_analysis_report SET content_markdown='# 改写' WHERE id='report-1'")
+        .execute(&pool).await;
+    assert!(rewrite.is_err(),"published report content must be immutable");
+    sqlx::query("INSERT INTO report_notification_setting (account_id,enabled,channel,webhook_url) VALUES ('report-account',1,'feishu','https://example.invalid/hook')")
+        .execute(&pool).await.unwrap();
+    let enabled:i64=sqlx::query_scalar("SELECT enabled FROM report_notification_setting WHERE account_id='report-account'")
+        .fetch_one(&pool).await.unwrap();
+    assert_eq!(enabled,1);
+}
+
+#[tokio::test]
+async fn tracked_conversation_migration_persists_explicit_customer_and_group_scope() {
+    let pool=SqlitePoolOptions::new().max_connections(1).connect("sqlite::memory:").await.unwrap();
+    super::MIGRATOR.run(&pool).await.unwrap();
+    sqlx::query("INSERT INTO source_instance (id,source_type,display_name,platform) VALUES ('tracking-source','wechat-native','本机微信','any')")
+        .execute(&pool).await.unwrap();
+    sqlx::query("INSERT INTO source_account (id,source_type,source_instance_id,source_account_id) VALUES ('tracking-account','wechat-native','tracking-source','wxid-self')")
+        .execute(&pool).await.unwrap();
+    sqlx::query("INSERT INTO conversation (id,account_id,source_conversation_id,conversation_type,title) VALUES ('tracking-direct','tracking-account','wxid-customer','direct','客户甲'),('tracking-group','tracking-account','room-1','group','客户群')")
+        .execute(&pool).await.unwrap();
+    sqlx::query("INSERT INTO tracked_conversation (conversation_id,tracking_kind,enabled) VALUES ('tracking-direct','direct',1),('tracking-group','group',1)")
+        .execute(&pool).await.unwrap();
+
+    let rows:Vec<(String,String,i64)>=sqlx::query_as("SELECT conversation_id,tracking_kind,enabled FROM tracked_conversation ORDER BY conversation_id")
+        .fetch_all(&pool).await.unwrap();
+    assert_eq!(rows,vec![("tracking-direct".to_owned(),"direct".to_owned(),1),("tracking-group".to_owned(),"group".to_owned(),1)]);
+    assert!(sqlx::query("INSERT INTO tracked_conversation (conversation_id,tracking_kind,enabled) VALUES ('missing','direct',1)").execute(&pool).await.is_err());
+    assert!(sqlx::query("UPDATE tracked_conversation SET tracking_kind='official' WHERE conversation_id='tracking-direct'").execute(&pool).await.is_err());
+}

@@ -1,4 +1,5 @@
 mod commands;
+mod analysis_skills;
 mod automation_readiness;
 mod wechat_accessibility;
 mod wechat_key_store;
@@ -215,6 +216,9 @@ pub fn run() {
             commands::import_bundle,
             commands::list_accounts,
             commands::list_local_conversations,
+            commands::list_tracking_targets,
+            commands::save_tracking_selection,
+            commands::list_tracking_records,
             commands::get_workspace_overview,
             commands::get_engagement_delivery_readiness,
             commands::list_pending_delivery_holds,
@@ -226,9 +230,21 @@ pub fn run() {
             commands::list_engagement_notifications,
             commands::mark_engagement_notification_read,
             commands::list_pending_engagement_plans,
+            commands::list_engagement_task_items,
             commands::get_engagement_plan_preview,
             commands::review_engagement_plan,
             commands::read_local_conversation_timeline,
+            commands::get_customer_analysis_workspace,
+            commands::get_or_create_daily_report,
+            commands::save_daily_report_draft,
+            commands::publish_daily_report,
+            commands::get_report_notification_settings,
+            commands::save_report_notification_settings,
+            commands::test_report_notification,
+            commands::review_customer_insight_candidate,
+            commands::review_group_insight_candidate,
+            commands::list_customer_tasks,
+            commands::update_customer_task,
             commands::open_local_wechat_attachment,
             commands::archive_source_account,
             commands::restore_source_account,
@@ -236,6 +252,8 @@ pub fn run() {
             commands::create_provider_instance,
             commands::set_provider_instance_enabled,
             commands::get_host_platform,
+            analysis_skills::get_analysis_skill_settings,
+            analysis_skills::save_analysis_skill_settings,
             commands::discover_wechat_accounts,
             commands::run_wechat_doctor,
             commands::get_wechat_key_acquisition_readiness,
@@ -249,6 +267,7 @@ pub fn run() {
             commands::decode_wechat_image_dat,
             commands::link_wechat_resources_to_messages,
             commands::import_native_wechat_messages,
+            commands::native_wechat_contact_profiles_need_sync,
             commands::import_native_wechat_contacts,
             commands::persist_wechat_message_resources
         ])

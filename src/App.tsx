@@ -1,8 +1,8 @@
-import { useEffect, useRef, useState, type ChangeEvent } from "react";
+import { useEffect, useRef, useState, type ChangeEvent, type ReactNode } from "react";
 import { isPermissionGranted, requestPermission, sendNotification } from "@tauri-apps/plugin-notification";
 import { convertFileSrc, invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import "./styles.css";
+import "./modern.css";
 
 type ServiceStatus = {
   state: string;
@@ -48,13 +48,98 @@ type AccountSummary = {
 type LocalConversationSummary = {
   id: string;
   accountId: string;
+  contactId?: string | null;
   accountName?: string | null;
   title: string | null;
+  wechatAlias?: string | null;
+  avatarUrl?: string | null;
   conversationType: string;
   lastMessageAt: string | null;
   messageCount: number;
   lastMessagePreview?: string | null;
   lastMessageDirection?: string | null;
+  lastMessageType?: string | null;
+};
+
+type AiSkillDefinition = {
+  id: string;
+  name: string;
+  description: string;
+  category: string;
+  builtin: boolean;
+  source: string | null;
+  prompt: string;
+};
+
+type CustomAiSkill = {
+  id: string;
+  name: string;
+  description: string;
+  prompt: string;
+};
+
+type AiSettingsPayload = {
+  enabledSkillIds: string[];
+  customSkills: CustomAiSkill[];
+  skills: AiSkillDefinition[];
+};
+
+type AnalysisEvidence = {
+  messageId: string;
+  role: string;
+  excerpt: string | null;
+  createdAt: string;
+  senderName?: string | null;
+};
+
+type McpAnalysisWorkspace = {
+  conversationId: string;
+  accountId: string;
+  conversationType: string;
+  contact: { id: string; name: string } | null;
+  contactName: string;
+  supported: boolean;
+  reason: string | null;
+  facts: Array<{
+    id: string; key: string; value: string; evidenceKind: string; confidence: number;
+    reviewState: string; lifecycleState: string; updatedAt: string; evidenceCount: number;
+    evidence: AnalysisEvidence[];
+  }>;
+  insightCandidates: Array<{
+    id: string; candidateType: string; description: string; confidence: number;
+    reviewStatus: string; createdAt: string; reviewedAt: string | null;
+    evidenceCount: number; evidence: AnalysisEvidence[];
+  }>;
+  groupInsights: Array<{
+    id: string; candidateType: string; description: string; confidence: number;
+    reviewStatus: string; createdAt: string; reviewedAt: string | null;
+    evidenceCount: number; evidence: AnalysisEvidence[];
+  }>;
+  summaries: Array<{ id: string; summaryText: string; sourceMessageCount: number; createdAt: string }>;
+  analysisRuns: Array<{
+    id: string; analysisType: string; status: string; modelProvider: string | null;
+    modelName: string | null; startedAt: string; completedAt: string | null; errorSummary: string | null;
+  }>;
+  followupTasks: CustomerTask[];
+  strategies: Array<{
+    id: string; title: string; objective: string; rationale: string; status: string;
+    messageText: string; createdAt: string;
+  }>;
+};
+
+type CustomerTask = {
+  id: string;
+  contactId?: string;
+  contactName?: string;
+  accountId?: string;
+  conversationId?: string | null;
+  title: string;
+  rationale: string;
+  suggestedAction: string;
+  dueAt: string | null;
+  status: string;
+  createdAt?: string;
+  updatedAt?: string;
 };
 
 type WorkspaceOverview = {
@@ -62,11 +147,76 @@ type WorkspaceOverview = {
   contactCount: number;
   conversationCount: number;
   messageCount: number;
+  pendingCustomerInsightCount: number;
+  pendingGroupInsightCount: number;
   activeAccountName: string | null;
   activeAccountId: string | null;
   activeAccountSource: string | null;
   lastSyncAt: string | null;
   recentConversations: LocalConversationSummary[];
+};
+
+type TrackingTarget = {
+  conversationId: string;
+  conversationType: "direct" | "group";
+  title: string;
+  wechatAlias: string | null;
+  avatarUrl: string | null;
+  lastMessageAt: string | null;
+  contactId: string | null;
+  messageCount: number;
+  tracked: boolean;
+};
+
+type TrackingRecord = {
+  conversationId: string;
+  accountId: string;
+  conversationType: "direct" | "group";
+  title: string;
+  wechatAlias: string | null;
+  avatarUrl: string | null;
+  lastMessageAt: string | null;
+  messageCount: number;
+  lastMessagePreview: string | null;
+  latestSummary: string | null;
+  pendingInsightCount: number;
+  openTaskCount: number;
+  lastAnalysisStatus: string | null;
+  lastAnalyzedAt: string | null;
+};
+
+type DailyReportEntry = {
+  record: TrackingRecord;
+  workspace: McpAnalysisWorkspace;
+};
+
+type DailyAnalysisReport = {
+  id: string;
+  accountId: string;
+  reportDate: string;
+  title: string;
+  contentMarkdown: string;
+  status: "draft" | "published";
+  editorKind: "external_ai" | "user";
+  publishedAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+  customerInsightCount: number;
+  groupInsightCount: number;
+  strategyCount: number;
+  acceptedCustomerInsights?: number;
+  acceptedGroupInsights?: number;
+  approvedStrategies?: number;
+  queuedTasks?: number;
+  notificationStatus?: "disabled" | "sent" | "failed";
+};
+
+type ReportNotificationSettings = {
+  accountId: string;
+  enabled: boolean;
+  channel: "generic" | "feishu" | "dingtalk" | "wecom";
+  webhookUrl: string;
+  includeContent: boolean;
 };
 
 type LocalTimelineAttachment = {
@@ -120,9 +270,19 @@ type EngagementNotification = {
   resourceType: string | null; resourceId: string | null; createdAt: string;
 };
 type PendingEngagementPlan = {
-  planId: string; title: string; objective: string; rationale: string; status: string; recipientCount: number;
+  planId: string; accountId: string; title: string; objective: string; rationale: string; status: string; recipientCount: number;
   maxPerDay: number; maxPerHour: number; quietHoursStart: string | null; quietHoursEnd: string | null; quietHoursTimezone: string | null; createdAt: string;
 };
+type EngagementTaskItem = {
+  itemId: string; planId: string; planTitle: string; accountId: string; contactId: string;
+  contactName: string; conversationId: string; messageText: string; status: string;
+  scheduledAt: string | null; attemptCount: number; lastError: string | null; sentAt: string | null;
+  createdAt: string; updatedAt: string; planStatus: string;
+};
+type TaskDisplayRow =
+  | { kind: "plan"; id: string; group: "needs_action"; sortAt: string; data: PendingEngagementPlan }
+  | { kind: "execution"; id: string; group: "needs_action" | "active" | "completed"; sortAt: string; data: EngagementTaskItem }
+  | { kind: "followup"; id: string; group: "needs_action" | "active" | "completed"; sortAt: string; data: CustomerTask };
 type EngagementPlanPreview = {
   planId: string; title: string; objective: string; rationale: string; status: string;
   recipientCount: number; maxPerDay: number; maxPerHour: number; quietHoursStart: string | null;
@@ -370,7 +530,7 @@ type DatabaseSchemaReport = {
   }>;
 };
 
-type ViewId = "overview" | "engagement" | "customers" | "engine";
+type ViewId = "overview" | "ai" | "engagement" | "tasks" | "customers" | "groups" | "engine";
 
 function formatCompactCount(value: number): string {
   if (!Number.isFinite(value)) return "—";
@@ -379,10 +539,50 @@ function formatCompactCount(value: number): string {
   return value.toLocaleString("zh-CN");
 }
 
+function insightTypeLabel(value: string): string {
+  return ({
+    need: "需求",
+    purchase_intent: "购买意向",
+    budget: "预算",
+    objection: "异议",
+    commitment: "承诺",
+    followup: "跟进信号",
+    active_member: "活跃成员",
+    topic: "近期主题",
+    unanswered_question: "未回复问题",
+    opportunity: "群内机会",
+    risk: "风险提醒",
+    reply_suggestion: "回复建议",
+  } as Record<string, string>)[value] || value;
+}
+
+function taskStatusLabel(value: string): string {
+  return ({ suggested: "待规划", planned: "计划中", snoozed: "已暂缓", completed: "已完成", dismissed: "已忽略" } as Record<string, string>)[value] || value;
+}
+
+function executionStatusLabel(value: string, hasDeliveryHold = false): string {
+  if (hasDeliveryHold) return "待核对";
+  return ({ queued: "待执行", sending: "执行中", sent: "已完成", failed: "执行失败", cancelled: "已取消" } as Record<string, string>)[value] || value;
+}
+
+function analysisStatusLabel(value: string): string {
+  return ({ running: "运行中", completed: "已完成", failed: "失败", cancelled: "已取消" } as Record<string, string>)[value] || value;
+}
+
 function parseDateValue(iso: string | null | undefined): Date | null {
   if (!iso) return null;
-  const date = new Date(iso);
+  const normalized = /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/.test(iso) ? `${iso.replace(" ", "T")}Z` : iso;
+  const date = new Date(normalized);
   return Number.isNaN(date.getTime()) ? null : date;
+}
+
+function isTodayValue(iso: string | null | undefined): boolean {
+  const date = parseDateValue(iso);
+  if (!date) return false;
+  const today = new Date();
+  return date.getFullYear() === today.getFullYear()
+    && date.getMonth() === today.getMonth()
+    && date.getDate() === today.getDate();
 }
 
 function formatRelativeTime(iso: string | null | undefined): string {
@@ -421,6 +621,80 @@ function dayKey(date: Date): string {
   return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`;
 }
 
+function buildDailyReportMarkdown(entries: DailyReportEntry[], reportDate: string): string {
+  const customers = entries.filter((entry) => entry.record.conversationType === "direct");
+  const groups = entries.filter((entry) => entry.record.conversationType === "group");
+  const strategies = Array.from(new Map(entries.flatMap(({ workspace }) =>
+    workspace.strategies.filter((item) => isTodayValue(item.createdAt)).map((item) => [item.id, item] as const)
+  )).values());
+  const lines = [
+    `# ${reportDate} 客户跟进报告`,
+    "",
+    `今日共分析 ${customers.length} 位跟踪客户、${groups.length} 个跟踪群聊。`,
+  ];
+  if (strategies.length) {
+    lines.push("", "## 今日策略");
+    for (const strategy of strategies) {
+      lines.push("", `### ${strategy.title}`, strategy.messageText, `执行目的：${strategy.objective}`);
+    }
+  }
+  if (customers.length) {
+    lines.push("", "## 客户画像与跟进信号");
+    for (const { record, workspace } of customers) {
+      const summary = workspace.summaries.find((item) => isTodayValue(item.createdAt));
+      const insights = workspace.insightCandidates.filter((item) => isTodayValue(item.createdAt));
+      lines.push("", `### ${friendlyConversationName(record.title, "direct")}`);
+      if (summary) lines.push(summary.summaryText);
+      for (const item of insights) lines.push(`- ${insightTypeLabel(item.candidateType)}：${item.description}`);
+    }
+  }
+  if (groups.length) {
+    lines.push("", "## 群聊动态");
+    for (const { record, workspace } of groups) {
+      const summary = workspace.summaries.find((item) => isTodayValue(item.createdAt));
+      const insights = workspace.groupInsights.filter((item) => isTodayValue(item.createdAt));
+      lines.push("", `### ${friendlyConversationName(record.title, "group")}`);
+      if (summary) lines.push(summary.summaryText);
+      for (const item of insights) lines.push(`- ${insightTypeLabel(item.candidateType)}：${item.description}`);
+    }
+  }
+  return lines.join("\n").trim();
+}
+
+function ReportMarkdown({ content }: { content: string }) {
+  const lines = content.split("\n");
+  const elements: ReactNode[] = [];
+  let index = 0;
+  while (index < lines.length) {
+    const line = lines[index].trim();
+    if (!line) { index += 1; continue; }
+    if (line.startsWith("### ")) { elements.push(<h3 key={index}>{line.slice(4)}</h3>); index += 1; continue; }
+    if (line.startsWith("## ")) { elements.push(<h2 key={index}>{line.slice(3)}</h2>); index += 1; continue; }
+    if (line.startsWith("# ")) { elements.push(<h2 className="report-document-title" key={index}>{line.slice(2)}</h2>); index += 1; continue; }
+    if (line.startsWith("- ")) {
+      const items: string[] = [];
+      const start = index;
+      while (index < lines.length && lines[index].trim().startsWith("- ")) {
+        items.push(lines[index].trim().slice(2));
+        index += 1;
+      }
+      elements.push(<ul key={start}>{items.map((item, itemIndex) => <li key={itemIndex}>{item}</li>)}</ul>);
+      continue;
+    }
+    const paragraph = [line];
+    const start = index;
+    index += 1;
+    while (index < lines.length) {
+      const next = lines[index].trim();
+      if (!next || next.startsWith("#") || next.startsWith("- ")) break;
+      paragraph.push(next);
+      index += 1;
+    }
+    elements.push(<p key={start}>{paragraph.join(" ")}</p>);
+  }
+  return <div className="report-document">{elements}</div>;
+}
+
 function formatDayLabel(date: Date): string {
   const now = new Date();
   const today = dayKey(now);
@@ -434,8 +708,22 @@ function formatDayLabel(date: Date): string {
 
 function conversationTitle(conversation: LocalConversationSummary): string {
   const title = (conversation.title || "").trim();
-  if (!title) return conversation.conversationType === "group" ? "未命名群聊" : "未命名会话";
+  if (!title) return conversation.conversationType === "group" ? "未命名群聊" : "未命名客户";
+  if (/^wxid_[a-z0-9_]+$/i.test(title)) return `未命名客户 · ${title.slice(-6)}`;
+  if (conversation.conversationType === "group" && /@chatroom$/i.test(title)) {
+    return `未命名群聊 · ${title.replace(/@chatroom$/i, "").slice(-6)}`;
+  }
   return title;
+}
+
+function friendlyConversationName(title: string | null | undefined, conversationType: "direct" | "group"): string {
+  const value = (title || "").trim();
+  if (!value) return conversationType === "group" ? "未命名群聊" : "未命名客户";
+  if (/^wxid_[a-z0-9_]+$/i.test(value)) return `未命名客户 · ${value.slice(-6)}`;
+  if (conversationType === "group" && /@chatroom$/i.test(value)) {
+    return `未命名群聊 · ${value.replace(/@chatroom$/i, "").slice(-6)}`;
+  }
+  return value;
 }
 
 function conversationInitial(title: string, conversationType: string): string {
@@ -452,30 +740,42 @@ function conversationTone(id: string): number {
   return Math.abs(hash) % 5;
 }
 
-function cleanMessagePreview(text: string | null | undefined): string {
-  const value = (text || "").trim();
-  if (!value) return "暂无消息预览";
-  if (value.startsWith("<?xml") || value.startsWith("<msg") || value.startsWith("<appmsg")) return "[卡片或文件消息]";
-  return value.replace(/\s+/g, " ").slice(0, 72);
+function ConversationAvatar({
+  id,
+  title,
+  conversationType,
+  avatarUrl,
+}: {
+  id: string;
+  title: string;
+  conversationType: string;
+  avatarUrl?: string | null;
+}) {
+  const [imageFailed, setImageFailed] = useState(false);
+  const safeAvatarUrl = avatarUrl && /^https?:\/\//i.test(avatarUrl) ? avatarUrl : null;
+  const showImage = Boolean(safeAvatarUrl && !imageFailed);
+  return (
+    <span className={`conversation-avatar tone-${conversationTone(id)}`}>
+      {showImage ? (
+        <img src={safeAvatarUrl || ""} alt={`${title}头像`} referrerPolicy="no-referrer" onError={() => setImageFailed(true)} />
+      ) : conversationInitial(title, conversationType)}
+    </span>
+  );
 }
 
-function isRawWechatIdentifier(value: string | null | undefined): boolean {
-  const normalized = (value || "").trim();
-  return /^wxid_[a-z0-9_]+$/i.test(normalized) || /^gh_[a-z0-9]+$/i.test(normalized);
+function normalizedWechatType(type: string | null | undefined): number | null {
+  if (!type) return null;
+  const match = type.trim().match(/^wechat:(\d+)$/i);
+  if (!match) return null;
+  const value = Number(match[1]);
+  if (!Number.isFinite(value)) return null;
+  return value % 4294967296;
 }
 
 function friendlyAccountName(name: string | null | undefined, accountId?: string | null): string {
   const value = (name || "").trim();
-  if (!value) return accountId && isRawWechatIdentifier(accountId) ? "本机微信账号" : "未命名账号";
-  if (isRawWechatIdentifier(value)) return "本机微信账号";
-  return value;
-}
-
-function shortIdentifier(value: string | null | undefined): string {
-  const normalized = (value || "").trim();
-  if (!normalized) return "";
-  if (normalized.length <= 20) return normalized;
-  return `${normalized.slice(0, 10)}…${normalized.slice(-4)}`;
+  if (value) return value;
+  return (accountId || "").trim() || "未命名账号";
 }
 
 function accountSyncStateLabel(account: AccountSummary): string {
@@ -490,6 +790,13 @@ function accountSyncStateLabel(account: AccountSummary): string {
   }
 }
 
+function humanizeRuntimeError(message: string): string {
+  if (message.includes("reading 'invoke'") || message.includes('reading "invoke"')) {
+    return "当前未连接桌面运行环境，请打开 wxflow 应用后重试。";
+  }
+  return message;
+}
+
 function decodeXmlEntities(value: string): string {
   return value
     .replace(/&lt;/g, "<")
@@ -499,25 +806,161 @@ function decodeXmlEntities(value: string): string {
     .replace(/&amp;/g, "&");
 }
 
-function messageDisplayText(message: LocalTimelineMessage): string {
-  const raw = (message.contentText || "").trim();
-  if (!raw) return message.attachments.length > 0 ? "（附件消息）" : "（无文本内容）";
-  const decoded = decodeXmlEntities(raw);
-  if (/<\/?(msg|appmsg|msgsource|sysmsg|refermsg)\b/i.test(decoded) || /^<\?xml/i.test(decoded)) {
-    const cleanText = (value: string) =>
-      value
-        .replace(/<!\[CDATA\[/g, "")
-        .replace(/\]\]>/g, "")
-        .replace(/<[^>]+>/g, "")
-        .replace(/\s+/g, " ")
-        .trim();
-    const title = decoded.match(/<title>([\s\S]{1,160}?)<\/title>/i)?.[1];
-    if (title && cleanText(title)) return `[卡片消息] ${cleanText(title).slice(0, 72)}`;
-    const refer = decoded.match(/<refermsg>[\s\S]*?<content>([\s\S]{1,160}?)<\/content>/i)?.[1];
-    if (refer && cleanText(refer)) return `[引用消息] ${cleanText(refer).slice(0, 72)}`;
-    return "[卡片、引用或系统消息] 原始 XML 已保存在本地，未在此展开";
+function findXmlSegment(text: string): string | null {
+  const markers = ["<?xml", "<sysmsg", "<msg", "<voipmsg", "<appmsg", "<img", "<emoji", "<videomsg", "<location", "<voicemsg", "<pushmail"];
+  let best = -1;
+  for (const marker of markers) {
+    const index = text.indexOf(marker);
+    if (index >= 0 && (best < 0 || index < best)) best = index;
   }
-  return raw;
+  if (best < 0) return null;
+  const slice = text.slice(best);
+  const end = slice.lastIndexOf(">");
+  return end >= 0 ? slice.slice(0, end + 1) : slice;
+}
+
+function stripXmlTags(value: string): string {
+  return decodeXmlEntities(
+    value
+      .replace(/<!\[CDATA\[/g, "")
+      .replace(/\]\]>/g, "")
+      .replace(/<[^>]+>/g, " "),
+  )
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+function extractXmlTag(xml: string, tag: string): string {
+  const match = xml.match(new RegExp(`<${tag}(?:\\s[^>]*)?>([\\s\\S]*?)<\\/${tag}>`, "i"));
+  return match ? stripXmlTags(match[1]) : "";
+}
+
+function extractXmlAttr(xml: string, attr: string): string {
+  const match = xml.match(new RegExp(`${attr}\\s*=\\s*"([^"]*)"`, "i"));
+  return match ? decodeXmlEntities(match[1]).trim() : "";
+}
+
+function positiveNumber(value: string): number | undefined {
+  const parsed = Number(value);
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : undefined;
+}
+
+function summarizeSystemMessage(xml: string | null, decoded: string): string {
+  if (!xml) return decoded.replace(/\s+/g, " ").trim().slice(0, 180) || "系统通知";
+
+  const directText = ["plain", "replacemsg", "title", "content"]
+    .map((tag) => extractXmlTag(xml, tag))
+    .find((value) => value && !value.includes("<"));
+  if (directText) return directText.replace(/\s+/g, " ").trim().slice(0, 180);
+
+  const nicknames = Array.from(xml.matchAll(/<nickname(?:\s[^>]*)?>([\s\S]*?)<\/nickname>/gi))
+    .map((match) => stripXmlTags(match[1]))
+    .filter(Boolean)
+    .slice(0, 3);
+  if (nicknames.length) return `${nicknames.join("、")} 相关的群聊系统通知`;
+
+  const type = extractXmlAttr(xml, "type").toLowerCase();
+  if (type.includes("revokemsg") || xml.toLowerCase().includes("<revokemsg")) return "有成员撤回了一条消息";
+  if (xml.toLowerCase().includes("roomtool") || xml.toLowerCase().includes("roomdata")) return "群聊成员或群设置发生了变化";
+  return "群聊系统通知";
+}
+
+type MessageKind = "text" | "image" | "voice" | "emoji" | "video" | "location" | "call" | "card" | "system" | "unknown";
+
+type MessagePresentation = {
+  kind: MessageKind;
+  badge: string;
+  text: string;
+  preview: string;
+  title?: string;
+  description?: string;
+  durationSeconds?: number;
+  width?: number;
+  height?: number;
+  shortId?: string;
+  place?: string;
+};
+
+function parseMessagePresentation(content: string | null | undefined, messageType: string | null | undefined): MessagePresentation {
+  const raw = (content || "").trim();
+  if (!raw) {
+    return { kind: "unknown", badge: "空消息", text: "（无内容）", preview: "（无内容）" };
+  }
+  const type = normalizedWechatType(messageType);
+  const decoded = decodeXmlEntities(raw);
+  const xml = findXmlSegment(decoded);
+
+  if (type === 10000) {
+    const text = summarizeSystemMessage(xml, decoded);
+    return { kind: "system", badge: "系统消息", text, preview: `[系统] ${text.slice(0, 60)}` };
+  }
+  if (type === 34 || xml?.toLowerCase().includes("<voicemsg")) {
+    const durationSeconds = positiveNumber(extractXmlAttr(xml || "", "voicelength"))
+      ? Math.max(1, Math.round((positiveNumber(extractXmlAttr(xml || "", "voicelength")) || 0) / 1000))
+      : undefined;
+    const suffix = durationSeconds ? ` ${durationSeconds}″` : "";
+    return { kind: "voice", badge: "语音", title: "语音消息", text: `语音${suffix}`, preview: `[语音]${suffix}`, durationSeconds };
+  }
+  if (type === 3 || xml?.toLowerCase().includes("<img")) {
+    const width = positiveNumber(extractXmlAttr(xml || "", "width")) ?? positiveNumber(extractXmlAttr(xml || "", "cdnthumbwidth"));
+    const height = positiveNumber(extractXmlAttr(xml || "", "height")) ?? positiveNumber(extractXmlAttr(xml || "", "cdnthumbheight"));
+    return { kind: "image", badge: "图片", title: "图片", text: "图片", preview: "[图片]", width, height };
+  }
+  if (type === 47 || xml?.toLowerCase().includes("<emoji")) {
+    const md5 = extractXmlAttr(xml || "", "md5");
+    return { kind: "emoji", badge: "表情", title: "表情", text: "表情包", preview: "[表情]", shortId: md5 ? md5.slice(0, 8) : undefined };
+  }
+  if (type === 43 || xml?.toLowerCase().includes("<videomsg")) {
+    const durationSeconds = positiveNumber(extractXmlAttr(xml || "", "playlength"));
+    const suffix = durationSeconds ? ` ${durationSeconds}″` : "";
+    return { kind: "video", badge: "视频", title: "视频", text: `视频${suffix}`, preview: `[视频]${suffix}`, durationSeconds };
+  }
+  if (type === 48 || xml?.toLowerCase().includes("<location")) {
+    const place = extractXmlAttr(xml || "", "poiname") || extractXmlAttr(xml || "", "label");
+    const title = place || extractXmlAttr(xml || "", "poiid") || "位置";
+    return { kind: "location", badge: "位置", title: "位置", text: title, preview: `[位置] ${title}`, place };
+  }
+  if (type === 50 || xml?.toLowerCase().startsWith("<voipmsg")) {
+    const inner = xml?.match(/<msg>\s*(?:<!\[CDATA\[)?([\s\S]*?)(?:\]\]>)?\s*<\/msg>/i)?.[1];
+    const text = inner ? stripXmlTags(inner) : "通话记录";
+    return { kind: "call", badge: "通话", title: "通话", text: text || "通话记录", preview: `[通话] ${(text || "通话记录").slice(0, 60)}` };
+  }
+  if (type === 35 || xml?.toLowerCase().includes("<pushmail")) {
+    const subject = extractXmlTag(xml || "", "subject") || "邮件";
+    return { kind: "card", badge: "邮件", title: subject, description: "邮件通知", text: subject, preview: `[邮件] ${subject.slice(0, 60)}` };
+  }
+  if (type === 42 || type === 66) {
+    const nickname = extractXmlAttr(xml || "", "nickname") || extractXmlTag(xml || "", "nickname") || "个人名片";
+    return { kind: "card", badge: "名片", title: nickname, description: "微信名片", text: nickname, preview: `[名片] ${nickname.slice(0, 60)}` };
+  }
+  if (type === 49 || type === 42 || type === 66 || xml?.toLowerCase().includes("<appmsg")) {
+    const title = extractXmlTag(xml || "", "title");
+    const description = extractXmlTag(xml || "", "des");
+    const displayTitle = title || description || "卡片、文件或链接";
+    return {
+      kind: "card",
+      badge: "卡片/文件",
+      title: displayTitle,
+      description: title ? description : undefined,
+      text: displayTitle,
+      preview: `[卡片] ${displayTitle.slice(0, 60)}`,
+    };
+  }
+  if (xml) {
+    const text = stripXmlTags(xml);
+    return { kind: "unknown", badge: "消息", text: text || "（结构化消息）", preview: (text || "[结构化消息]").slice(0, 72) };
+  }
+  const text = decoded.trim();
+  return { kind: "text", badge: "文本", text, preview: text.replace(/\s+/g, " ").slice(0, 72) };
+}
+
+function cleanMessagePreview(text: string | null | undefined, messageType?: string | null): string {
+  const value = (text || "").trim();
+  if (!value) return "暂无消息预览";
+  const presentation = parseMessagePresentation(value, messageType);
+  return presentation.kind === "text"
+    ? presentation.text.replace(/\s+/g, " ").slice(0, 72)
+    : presentation.preview.slice(0, 72);
 }
 
 function messageDirectionLabel(direction: string): string {
@@ -527,15 +970,60 @@ function messageDirectionLabel(direction: string): string {
 }
 
 function messageTypeLabel(type: string): string {
-  const normalized = type.replace(/^wechat:/i, "");
-  if (normalized === "1") return "文本";
-  if (normalized === "3") return "图片";
-  if (normalized === "34") return "语音";
-  if (normalized === "43") return "视频";
-  if (normalized === "47") return "表情";
-  if (normalized === "49") return "卡片/文件";
-  if (normalized === "10000") return "系统消息";
-  return type.startsWith("wechat:") ? "微信消息" : type;
+  const kind = normalizedWechatType(type);
+  switch (kind) {
+    case 1: return "文本";
+    case 3: return "图片";
+    case 34: return "语音";
+    case 43: return "视频";
+    case 47: return "表情";
+    case 48: return "位置";
+    case 49: return "卡片/文件";
+    case 50: return "通话";
+    case 35: return "邮件";
+    case 42: case 66: return "名片";
+    case 10000: return "系统消息";
+    default: return type.startsWith("wechat:") ? "微信消息" : type;
+  }
+}
+
+function MessageContent({ presentation, hasAttachment }: { presentation: MessagePresentation; hasAttachment: boolean }) {
+  if (presentation.kind === "text" || presentation.kind === "system" || presentation.kind === "unknown") {
+    return <p className="timeline-body">{presentation.text}</p>;
+  }
+
+  const icon = (() => {
+    const common = { width: 22, height: 22, viewBox: "0 0 24 24", fill: "none", stroke: "currentColor", strokeWidth: 1.7, strokeLinecap: "round" as const, strokeLinejoin: "round" as const, "aria-hidden": true };
+    if (presentation.kind === "voice") return <svg {...common}><path d="M6 10v4M10 7v10M14 4v16M18 8v8" /></svg>;
+    if (presentation.kind === "image") return <svg {...common}><rect x="3" y="4" width="18" height="16" rx="2" /><circle cx="9" cy="10" r="2" /><path d="m5 18 4.5-4 3.5 3 2.5-2 3.5 3" /></svg>;
+    if (presentation.kind === "video") return <svg {...common}><rect x="3" y="5" width="14" height="14" rx="2" /><path d="m17 9 4-2v10l-4-2z" /></svg>;
+    if (presentation.kind === "emoji") return <svg {...common}><path d="M12 3c5 0 9 3.5 9 8s-4 8-9 8c-1.4 0-2.7-.3-3.8-.8L4 20l1.1-3.6A7.5 7.5 0 0 1 3 11c0-4.5 4-8 9-8Z" /><path d="M8.5 10h.01M15.5 10h.01M9 14c1.7 1.3 4.3 1.3 6 0" /></svg>;
+    if (presentation.kind === "location") return <svg {...common}><path d="M20 10c0 5-8 11-8 11S4 15 4 10a8 8 0 1 1 16 0Z" /><circle cx="12" cy="10" r="2.5" /></svg>;
+    if (presentation.kind === "call") return <svg {...common}><path d="M5 4h4l2 5-2.5 1.5a14 14 0 0 0 5 5L15 13l5 2v4c0 1.1-.9 2-2 2C10.3 21 3 13.7 3 6c0-1.1.9-2 2-2Z" /></svg>;
+    return <svg {...common}><path d="M7 3h7l4 4v14H7z" /><path d="M14 3v5h5M10 13h5M10 17h5" /></svg>;
+  })();
+
+  const detail = presentation.kind === "image" && presentation.width && presentation.height
+    ? `${presentation.width} × ${presentation.height}`
+    : presentation.kind === "emoji" && presentation.shortId
+      ? `资源 ${presentation.shortId}`
+      : presentation.description || (hasAttachment ? "已关联本地资源" : "等待本地资源关联");
+
+  return (
+    <div className={`message-media message-media-${presentation.kind}`}>
+      <span className="message-media-icon">{icon}</span>
+      <span className="message-media-copy">
+        <strong>{presentation.title || presentation.badge}</strong>
+        <small>{detail}</small>
+      </span>
+      {presentation.durationSeconds ? <em>{presentation.durationSeconds}″</em> : null}
+      {presentation.kind === "voice" && (
+        <span className="voice-wave" aria-hidden="true">
+          <i /><i /><i /><i /><i /><i />
+        </span>
+      )}
+    </div>
+  );
 }
 
 type TimelineDayGroup = { key: string; label: string; messages: LocalTimelineMessage[] };
@@ -555,6 +1043,21 @@ function groupTimelineByDay(messages: LocalTimelineMessage[]): TimelineDayGroup[
     else groups.push({ key, label: formatDayLabel(date), messages: [message] });
   }
   return groups;
+}
+
+function parseSkillMarkdown(content: string, fileName: string): CustomAiSkill {
+  const nameMatch = content.match(/^---[\s\S]*?^name:\s*(.+)$/m);
+  const descriptionMatch = content.match(/^---[\s\S]*?^description:\s*(.+)$/m);
+  const body = content.replace(/^---[\s\S]*?---\s*/, "").trim();
+  const fallbackName = fileName.replace(/\.(md|markdown|txt)$/i, "").trim() || "自定义技能";
+  const name = (nameMatch?.[1] || fallbackName).replace(/^["']|["']$/g, "").trim().slice(0, 60);
+  const description = (descriptionMatch?.[1] || "从本地技能文件导入").replace(/^["']|["']$/g, "").trim().slice(0, 240);
+  return {
+    id: `custom-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
+    name,
+    description,
+    prompt: (body || content).trim().slice(0, 12000),
+  };
 }
 
 function countAccessibilityNodes(tree: string | null): { nodes: number; buttons: number } | null {
@@ -587,11 +1090,23 @@ function countAccessibilityNodes(tree: string | null): { nodes: number; buttons:
 }
 
 const NAV_ITEMS: Array<{ id: ViewId; label: string }> = [
-  { id: "overview", label: "总览" },
-  { id: "engagement", label: "互动" },
-  { id: "customers", label: "客户与会话" },
-  { id: "engine", label: "数据引擎" },
+  { id: "overview", label: "工作台" },
+  { id: "customers", label: "客户" },
+  { id: "groups", label: "群聊" },
+  { id: "tasks", label: "任务" },
+  { id: "ai", label: "AI 分析报告" },
+  { id: "engine", label: "设置" },
 ];
+
+const SIDEBAR_COLLAPSED_STORAGE_KEY = "wxflow.sidebar.collapsed.v1";
+
+function readSidebarCollapsed(): boolean {
+  try {
+    return window.localStorage.getItem(SIDEBAR_COLLAPSED_STORAGE_KEY) === "1";
+  } catch {
+    return false;
+  }
+}
 
 function ViewIcon({ name }: { name: ViewId }) {
   const common = {
@@ -623,12 +1138,37 @@ function ViewIcon({ name }: { name: ViewId }) {
       </svg>
     );
   }
+  if (name === "ai") {
+    return (
+      <svg {...common}>
+        <path d="M6 3h9l3 3v15H6z" />
+        <path d="M15 3v4h4M9 11h6M9 15h6" />
+      </svg>
+    );
+  }
+  if (name === "groups") {
+    return (
+      <svg {...common}>
+        <circle cx="8" cy="8" r="3" />
+        <circle cx="17" cy="9" r="2.5" />
+        <path d="M2.5 20v-1.2A5.5 5.5 0 0 1 8 13.3a5.5 5.5 0 0 1 5.5 5.5V20M14.5 14.5a4.5 4.5 0 0 1 7 3.7V20" />
+      </svg>
+    );
+  }
   if (name === "customers") {
     return (
       <svg {...common}>
         <path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2" />
         <circle cx="9" cy="7" r="3.6" />
         <path d="M22 21v-2a4 4 0 0 0-3-3.87M16 3.3a4 4 0 0 1 0 7.4" />
+      </svg>
+    );
+  }
+  if (name === "tasks") {
+    return (
+      <svg {...common}>
+        <rect x="4" y="3" width="16" height="18" rx="2" />
+        <path d="m8 9 1.5 1.5L12 8M14 9h3M8 15l1.5 1.5L12 14M14 15h3" />
       </svg>
     );
   }
@@ -642,7 +1182,7 @@ function ViewIcon({ name }: { name: ViewId }) {
 }
 
 const ONBOARDING_STORAGE_KEY = "wxflow.onboarding.v1";
-const ONBOARDING_STEP_LABELS = ["欢迎", "数据源", "MCP 连接", "完成"];
+const ONBOARDING_STEP_LABELS = ["欢迎", "微信账号", "AI 连接", "完成"];
 
 function readOnboardingDone(): boolean {
   try {
@@ -704,7 +1244,7 @@ function OnboardingWizard({ step, onStep, onFinish, status, connection, nativeAc
           <div className="brand-mark">w</div>
           <div>
             <div className="brand-name">wxflow</div>
-            <div className="brand-caption">LOCAL WECHAT WORKSPACE</div>
+            <div className="brand-caption">本机客户工作台</div>
           </div>
         </div>
         <span className="local-pill">
@@ -721,7 +1261,7 @@ function OnboardingWizard({ step, onStep, onFinish, status, connection, nativeAc
               className={index === step ? "onboarding-step current" : index < step ? "onboarding-step complete" : "onboarding-step"}
               aria-current={index === step ? "step" : undefined}
             >
-              <span className="step-dot">{index < step ? "✓" : index + 1}</span>
+              <span className="step-dot">{index < step ? "已" : index + 1}</span>
               <em>{label}</em>
             </li>
           ))}
@@ -729,7 +1269,6 @@ function OnboardingWizard({ step, onStep, onFinish, status, connection, nativeAc
 
         {step === 0 && (
           <section className="onboarding-body">
-            <p className="eyebrow">FIRST-RUN SETUP</p>
             <h1>
               三步完成本地配置，<span className="accent-text">开始整理会话。</span>
             </h1>
@@ -738,24 +1277,24 @@ function OnboardingWizard({ step, onStep, onFinish, status, connection, nativeAc
             </p>
             <div className="onboarding-checks">
               <div className="onboarding-check">
-                <span className="check-icon">01</span>
+                <span className="check-icon">数据</span>
                 <div>
                   <strong>发现本机微信数据</strong>
                   <small>只读扫描标准目录，不修改微信原始数据库。</small>
                 </div>
               </div>
               <div className="onboarding-check">
-                <span className="check-icon">02</span>
+                <span className="check-icon">连接</span>
                 <div>
                   <strong>连接本地 MCP</strong>
                   <small>获得仅本机可访问的 Endpoint 与访问 Token，接入本地 AI 客户端。</small>
                 </div>
               </div>
               <div className="onboarding-check">
-                <span className="check-icon">03</span>
+                <span className="check-icon">使用</span>
                 <div>
                   <strong>进入工作台看板</strong>
-                  <small>审核互动策略、查看会话时间线并管理客户数据。</small>
+                  <small>审核外部 AI 报告与整批策略、查看会话并管理跟踪范围。</small>
                 </div>
               </div>
             </div>
@@ -774,12 +1313,11 @@ function OnboardingWizard({ step, onStep, onFinish, status, connection, nativeAc
 
         {step === 1 && (
           <section className="onboarding-body">
-            <p className="eyebrow">STEP 1 · DATA SOURCE</p>
             <h1>
               发现本机微信数据<span className="accent-text">。</span>
             </h1>
             <p className="onboarding-lead">
-              wxflow 只读扫描微信的标准数据目录，识别账号与数据库结构。此步骤可以稍后在工作台的「数据引擎」中继续。
+              wxflow 只读扫描微信的标准数据目录，识别本机账号。此步骤可以稍后在「设置」中继续。
             </p>
             <div className="onboarding-scan-state">
               {discovering ? (
@@ -787,7 +1325,7 @@ function OnboardingWizard({ step, onStep, onFinish, status, connection, nativeAc
               ) : discoveryError ? (
                 <p className="error-text">扫描失败：{discoveryError}</p>
               ) : nativeAccounts.length === 0 ? (
-                <p className="muted">未发现标准位置下的微信数据目录。可确认微信已安装并登录后重试，或先跳过，稍后在「数据引擎」中配置。</p>
+                <p className="muted">未发现标准位置下的微信记录。可确认微信已安装并登录后重试，或先跳过，稍后在「设置」中配置。</p>
               ) : (
                 <div className="onboarding-source-list">
                   {nativeAccounts.map((account) => (
@@ -816,7 +1354,6 @@ function OnboardingWizard({ step, onStep, onFinish, status, connection, nativeAc
 
         {step === 2 && (
           <section className="onboarding-body">
-            <p className="eyebrow">STEP 2 · MCP CONNECTION</p>
             <h1>
               把本地 MCP <span className="accent-text">接到你的 AI 客户端。</span>
             </h1>
@@ -844,7 +1381,7 @@ function OnboardingWizard({ step, onStep, onFinish, status, connection, nativeAc
                 <div className="onboarding-config">
                   <div className="onboarding-config-head">
                     <strong>MCP 客户端配置示例</strong>
-                    <button type="button" onClick={() => void copy(mcpConfig, "config")}>{copied === "config" ? "已复制 ✓" : "复制配置"}</button>
+                    <button type="button" onClick={() => void copy(mcpConfig, "config")}>{copied === "config" ? "已复制" : "复制配置"}</button>
                   </div>
                   <pre>{mcpConfig}</pre>
                 </div>
@@ -864,12 +1401,11 @@ function OnboardingWizard({ step, onStep, onFinish, status, connection, nativeAc
 
         {step === 3 && (
           <section className="onboarding-body">
-            <p className="eyebrow">STEP 3 · READY</p>
             <h1>
               配置完成，<span className="accent-text">进入工作台看板。</span>
             </h1>
             <p className="onboarding-lead">
-              你可以随时在侧边栏重新运行引导，或在工作台中继续导入会话、审核互动策略和检查本机数据源。
+              你可以随时在侧边栏重新运行引导，或在工作台中继续同步会话、审核外部 AI 报告与整批策略。
             </p>
             <div className="onboarding-summary">
               <div className="summary-item">
@@ -881,7 +1417,7 @@ function OnboardingWizard({ step, onStep, onFinish, status, connection, nativeAc
                 <strong>{connection ? connection.endpoint.replace(/^https?:\/\//, "") : "尚未就绪"}</strong>
               </div>
               <div className="summary-item">
-                <span>微信数据源</span>
+                <span>微信账号</span>
                 <strong>{databaseCount > 0 ? `${nativeAccounts.length} 个账号 · ${databaseCount} 个数据库` : "未发现（可稍后配置）"}</strong>
               </div>
             </div>
@@ -918,7 +1454,7 @@ export default function App() {
   const [localTimeline, setLocalTimeline] = useState<LocalTimelineMessage[]>([]);
   const [timelineLoading, setTimelineLoading] = useState(false);
   const [timelineError, setTimelineError] = useState<string | null>(null);
-  const pendingConversationRef = useRef<{ accountId: string; conversationId: string } | null>(null);
+  const pendingConversationRef = useRef<{ accountId: string; conversationId: string; conversationType: "direct" | "group" } | null>(null);
   const timelineListRef = useRef<HTMLDivElement | null>(null);
   const [engagementNotifications, setEngagementNotifications] = useState<EngagementNotification[]>([]);
   const [pendingDeliveryHolds, setPendingDeliveryHolds] = useState<PendingDeliveryHold[]>([]);
@@ -928,9 +1464,67 @@ export default function App() {
   const [pendingEngagementPlans, setPendingEngagementPlans] = useState<PendingEngagementPlan[]>([]);
   const [engagementPreview, setEngagementPreview] = useState<EngagementPlanPreview | null>(null);
   const [engagementError, setEngagementError] = useState<string | null>(null);
+  const [engagementNotice, setEngagementNotice] = useState<string | null>(null);
   const [engagementBusy, setEngagementBusy] = useState(false);
   const [engagementRecipientQuery, setEngagementRecipientQuery] = useState("");
   const knownEngagementNotificationIds = useRef<Set<string> | null>(null);
+  const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(readSidebarCollapsed);
+  const [settingsSection, setSettingsSection] = useState<"wechat" | "ai" | "notifications" | "advanced">("wechat");
+  const [aiSettings, setAiSettings] = useState<AiSettingsPayload | null>(null);
+  const [aiSettingsLoading, setAiSettingsLoading] = useState(true);
+  const [aiSettingsSaving, setAiSettingsSaving] = useState(false);
+  const [aiSettingsError, setAiSettingsError] = useState<string | null>(null);
+  const [aiSkillNotice, setAiSkillNotice] = useState<string | null>(null);
+  const [aiSkillError, setAiSkillError] = useState<string | null>(null);
+  const [aiAccountId, setAiAccountId] = useState("");
+  const [aiConversationId, setAiConversationId] = useState("");
+  const [aiConversationSearch, setAiConversationSearch] = useState("");
+  const [aiConversations, setAiConversations] = useState<LocalConversationSummary[]>([]);
+  const [aiConversationsLoading, setAiConversationsLoading] = useState(false);
+  const [mcpWorkspace, setMcpWorkspace] = useState<McpAnalysisWorkspace | null>(null);
+  const [mcpWorkspaceLoading, setMcpWorkspaceLoading] = useState(false);
+  const [mcpWorkspaceUpdatedAt, setMcpWorkspaceUpdatedAt] = useState<Date | null>(null);
+  const [dailyReportEntries, setDailyReportEntries] = useState<DailyReportEntry[]>([]);
+  const [dailyReport, setDailyReport] = useState<DailyAnalysisReport | null>(null);
+  const [dailyReportLoading, setDailyReportLoading] = useState(false);
+  const [dailyReportUpdatedAt, setDailyReportUpdatedAt] = useState<Date | null>(null);
+  const [dailyReportEditing, setDailyReportEditing] = useState(false);
+  const [dailyReportDraft, setDailyReportDraft] = useState("");
+  const [dailyReportSaving, setDailyReportSaving] = useState(false);
+  const [aiError, setAiError] = useState<string | null>(null);
+  const [aiNotice, setAiNotice] = useState<string | null>(null);
+  const [aiCopied, setAiCopied] = useState<string | null>(null);
+  const pendingAiConversationRef = useRef<{ accountId: string; conversationId: string } | null>(null);
+  const [customerTasks, setCustomerTasks] = useState<CustomerTask[]>([]);
+  const [engagementTaskItems, setEngagementTaskItems] = useState<EngagementTaskItem[]>([]);
+  const [taskAccountId, setTaskAccountId] = useState("");
+  const [taskViewFilter, setTaskViewFilter] = useState<"all" | "needs_action" | "active" | "completed">("all");
+  const [taskSearch, setTaskSearch] = useState("");
+  const [tasksLoading, setTasksLoading] = useState(false);
+  const [tasksError, setTasksError] = useState<string | null>(null);
+  const [taskUpdatingId, setTaskUpdatingId] = useState<string | null>(null);
+  const [trackingTargets, setTrackingTargets] = useState<TrackingTarget[]>([]);
+  const [trackingRecords, setTrackingRecords] = useState<TrackingRecord[]>([]);
+  const [trackingSelection, setTrackingSelection] = useState<Set<string>>(new Set());
+  const [trackingKind, setTrackingKind] = useState<"all" | "direct" | "group">("all");
+  const [trackingTargetKind, setTrackingTargetKind] = useState<"direct" | "group">("direct");
+  const [trackingTargetSearch, setTrackingTargetSearch] = useState("");
+  const [trackingOnlySelected, setTrackingOnlySelected] = useState(false);
+  const [trackingAccountId, setTrackingAccountId] = useState("");
+  const [trackingSetupOpen, setTrackingSetupOpen] = useState(false);
+  const [trackingLoading, setTrackingLoading] = useState(false);
+  const [trackingRecordsLoading, setTrackingRecordsLoading] = useState(false);
+  const [trackingSaving, setTrackingSaving] = useState(false);
+  const [trackingError, setTrackingError] = useState<string | null>(null);
+  const [conversationKindFilter, setConversationKindFilter] = useState<"direct" | "group">("direct");
+  const [selectedCustomerProfile, setSelectedCustomerProfile] = useState<McpAnalysisWorkspace | null>(null);
+  const [selectedCustomerProfileLoading, setSelectedCustomerProfileLoading] = useState(false);
+  const autoTrackingPromptedRef = useRef<Set<string>>(new Set());
+
+  const [reportNotificationSettings, setReportNotificationSettings] = useState<ReportNotificationSettings | null>(null);
+  const [reportNotificationSaving, setReportNotificationSaving] = useState(false);
+  const [reportNotificationNotice, setReportNotificationNotice] = useState<string | null>(null);
+  const [reportNotificationError, setReportNotificationError] = useState<string | null>(null);
 
   const [nativeAccounts, setNativeAccounts] = useState<WeChatAccountDiscovery[]>([]);
   const [mediaAccountMetadata, setMediaAccountMetadata] = useState<Record<string, WeChatMediaAccountMetadata>>({});
@@ -979,6 +1573,471 @@ export default function App() {
     }
   };
 
+  const loadAiSettings = async () => {
+    setAiSettingsLoading(true);
+    try {
+      const payload = await invoke<AiSettingsPayload>("get_analysis_skill_settings");
+      setAiSettings(payload);
+      setAiSettingsError(null);
+    } catch (reason) {
+      setAiSettingsError(reason instanceof Error ? reason.message : String(reason));
+    } finally {
+      setAiSettingsLoading(false);
+    }
+  };
+
+  const loadMcpWorkspace = async (conversationId: string) => {
+    if (!conversationId) {
+      setMcpWorkspace(null);
+      return;
+    }
+    setMcpWorkspaceLoading(true);
+    try {
+      setMcpWorkspace(await invoke<McpAnalysisWorkspace>("get_customer_analysis_workspace", { conversationId }));
+      setMcpWorkspaceUpdatedAt(new Date());
+      setAiError(null);
+      void refreshWorkspaceOverview();
+    } catch (reason) {
+      setMcpWorkspace(null);
+      setAiError(reason instanceof Error ? reason.message : String(reason));
+    } finally {
+      setMcpWorkspaceLoading(false);
+    }
+  };
+
+  const loadAiConversations = async (accountId: string, preferredConversationId?: string) => {
+    if (!accountId) {
+      setAiAccountId("");
+      setAiConversationId("");
+      setAiConversations([]);
+      setMcpWorkspace(null);
+      return;
+    }
+    setAiAccountId(accountId);
+    setAiConversationsLoading(true);
+    setAiConversationId("");
+    setMcpWorkspace(null);
+    setAiNotice(null);
+    setAiError(null);
+    try {
+      const [rows, targets] = await Promise.all([
+        invoke<LocalConversationSummary[]>("list_local_conversations", { accountId, limit: 300 }),
+        invoke<TrackingTarget[]>("list_tracking_targets", { accountId }),
+      ]);
+      const trackedIds = new Set(targets.filter((item) => item.tracked).map((item) => item.conversationId));
+      const eligibleRows = rows.filter((item) => trackedIds.has(item.id) && (
+        item.conversationType === "group" || (item.conversationType === "direct" && Boolean(item.contactId))
+      ));
+      setAiConversations(eligibleRows);
+      const targetId =
+        (preferredConversationId && eligibleRows.find((item) => item.id === preferredConversationId)?.id) ||
+        eligibleRows[0]?.id ||
+        "";
+      setAiConversationId(targetId);
+      if (targetId) await loadMcpWorkspace(targetId);
+    } catch (reason) {
+      setAiConversations([]);
+      setAiError(reason instanceof Error ? reason.message : String(reason));
+    } finally {
+      setAiConversationsLoading(false);
+    }
+  };
+
+  const selectAiConversation = (conversationId: string) => {
+    setAiConversationId(conversationId);
+    setMcpWorkspace(null);
+    setAiNotice(null);
+    setAiError(null);
+    if (conversationId) void loadMcpWorkspace(conversationId);
+  };
+
+  const loadDailyReport = async (accountId = aiAccountId) => {
+    if (!accountId) {
+      setDailyReportEntries([]);
+      setDailyReport(null);
+      return;
+    }
+    setAiAccountId(accountId);
+    setDailyReportLoading(true);
+    setAiError(null);
+    try {
+      const records = await invoke<TrackingRecord[]>("list_tracking_records", { accountId });
+      const entries = await Promise.all(records.map(async (record) => ({
+        record,
+        workspace: await invoke<McpAnalysisWorkspace>("get_customer_analysis_workspace", { conversationId: record.conversationId }),
+      })));
+      const supportedEntries = entries.filter((entry) => entry.workspace.supported);
+      setDailyReportEntries(supportedEntries);
+      const currentEntries = supportedEntries.filter(({ workspace }) =>
+        workspace.analysisRuns.some((run) => isTodayValue(run.startedAt))
+        || workspace.summaries.some((summary) => isTodayValue(summary.createdAt))
+        || workspace.insightCandidates.some((candidate) => isTodayValue(candidate.createdAt))
+        || workspace.groupInsights.some((candidate) => isTodayValue(candidate.createdAt))
+        || workspace.strategies.some((strategy) => isTodayValue(strategy.createdAt))
+      );
+      const reportDate = dayKey(new Date());
+      const customerInsightIds = currentEntries.flatMap(({ workspace }) =>
+        workspace.insightCandidates.filter((item) => isTodayValue(item.createdAt)).map((item) => item.id)
+      );
+      const groupInsightIds = currentEntries.flatMap(({ workspace }) =>
+        workspace.groupInsights.filter((item) => isTodayValue(item.createdAt)).map((item) => item.id)
+      );
+      const strategyIds = Array.from(new Set(currentEntries.flatMap(({ workspace }) =>
+        workspace.strategies.filter((item) => isTodayValue(item.createdAt)).map((item) => item.id)
+      )));
+      const report = await invoke<DailyAnalysisReport | null>("get_or_create_daily_report", {
+        accountId,
+        reportDate,
+        title: `${reportDate} 客户跟进报告`,
+        contentMarkdown: currentEntries.length ? buildDailyReportMarkdown(currentEntries, reportDate) : null,
+        customerInsightIds,
+        groupInsightIds,
+        engagementPlanIds: strategyIds,
+      });
+      setDailyReport(report);
+      setDailyReportDraft(report?.contentMarkdown || "");
+      setDailyReportEditing(false);
+      setDailyReportUpdatedAt(new Date());
+    } catch (reason) {
+      setDailyReportEntries([]);
+      setDailyReport(null);
+      setAiError(reason instanceof Error ? reason.message : String(reason));
+    } finally {
+      setDailyReportLoading(false);
+    }
+  };
+
+  const saveDailyReport = async () => {
+    if (!dailyReport || dailyReport.status !== "draft") return;
+    setDailyReportSaving(true);
+    setAiError(null);
+    try {
+      const saved = await invoke<DailyAnalysisReport>("save_daily_report_draft", {
+        reportId: dailyReport.id,
+        contentMarkdown: dailyReportDraft,
+      });
+      setDailyReport(saved);
+      setDailyReportDraft(saved.contentMarkdown);
+      setDailyReportEditing(false);
+      setAiNotice("报告草稿已保存。");
+    } catch (reason) {
+      setAiError(reason instanceof Error ? reason.message : String(reason));
+    } finally {
+      setDailyReportSaving(false);
+    }
+  };
+
+  const publishDailyReport = async () => {
+    if (!dailyReport || dailyReport.status !== "draft") return;
+    if (dailyReportEditing && dailyReportDraft.trim() !== dailyReport.contentMarkdown.trim()) {
+      setAiError("请先保存修改，再确认发布。");
+      return;
+    }
+    if (!window.confirm("确认发布整份报告？报告内画像会统一生效，策略会统一进入任务执行。发布后正文不可修改。")) return;
+    setDailyReportSaving(true);
+    setAiError(null);
+    try {
+      const published = await invoke<DailyAnalysisReport>("publish_daily_report", { reportId: dailyReport.id });
+      setDailyReport(published);
+      setDailyReportDraft(published.contentMarkdown);
+      setDailyReportEditing(false);
+      const notification = published.notificationStatus === "sent"
+        ? "，远程通知已发送"
+        : published.notificationStatus === "failed"
+          ? "，报告已发布但远程通知发送失败"
+          : "";
+      setAiNotice(`报告已发布；${published.queuedTasks || 0} 项策略任务已进入执行${notification}。`);
+      await Promise.all([refreshWorkspaceOverview(), loadCustomerTasks()]);
+    } catch (reason) {
+      setAiError(reason instanceof Error ? reason.message : String(reason));
+    } finally {
+      setDailyReportSaving(false);
+    }
+  };
+
+  const loadReportNotificationSettings = async (accountId: string) => {
+    if (!accountId) {
+      setReportNotificationSettings(null);
+      return;
+    }
+    setReportNotificationError(null);
+    try {
+      setReportNotificationSettings(await invoke<ReportNotificationSettings>("get_report_notification_settings", { accountId }));
+    } catch (reason) {
+      setReportNotificationError(reason instanceof Error ? reason.message : String(reason));
+    }
+  };
+
+  const saveReportNotificationSettings = async () => {
+    if (!reportNotificationSettings) return;
+    setReportNotificationSaving(true);
+    setReportNotificationError(null);
+    setReportNotificationNotice(null);
+    try {
+      const saved = await invoke<ReportNotificationSettings>("save_report_notification_settings", {
+        accountId: reportNotificationSettings.accountId,
+        enabled: reportNotificationSettings.enabled,
+        channel: reportNotificationSettings.channel,
+        webhookUrl: reportNotificationSettings.webhookUrl,
+        includeContent: reportNotificationSettings.includeContent,
+      });
+      setReportNotificationSettings(saved);
+      setReportNotificationNotice("通知设置已保存。");
+    } catch (reason) {
+      setReportNotificationError(reason instanceof Error ? reason.message : String(reason));
+    } finally {
+      setReportNotificationSaving(false);
+    }
+  };
+
+  const testReportNotification = async () => {
+    if (!reportNotificationSettings) return;
+    setReportNotificationSaving(true);
+    setReportNotificationError(null);
+    setReportNotificationNotice(null);
+    try {
+      await invoke("test_report_notification", { accountId: reportNotificationSettings.accountId });
+      setReportNotificationNotice("测试通知已发送。");
+    } catch (reason) {
+      setReportNotificationError(reason instanceof Error ? reason.message : String(reason));
+    } finally {
+      setReportNotificationSaving(false);
+    }
+  };
+
+  const openAiForConversation = (accountId: string, conversationId: string) => {
+    pendingAiConversationRef.current = { accountId, conversationId };
+    setActiveView("ai");
+  };
+
+  const saveAiSkillSettings = async (enabledSkillIds: string[], customSkills: CustomAiSkill[]) => {
+    setAiSettingsSaving(true);
+    setAiSkillError(null);
+    setAiSkillNotice(null);
+    try {
+      const payload = await invoke<AiSettingsPayload>("save_analysis_skill_settings", {
+        settings: { enabledSkillIds, customSkills },
+      });
+      setAiSettings(payload);
+      setAiSettingsError(null);
+      setAiSkillNotice("技能选择已保存，会加入复制给外部 AI 的任务说明。");
+      return true;
+    } catch (reason) {
+      setAiSkillError(reason instanceof Error ? reason.message : String(reason));
+      return false;
+    } finally {
+      setAiSettingsSaving(false);
+    }
+  };
+
+  const toggleAiSkill = async (skillId: string) => {
+    if (!aiSettings) return;
+    const previous = aiSettings;
+    const enabled = new Set(previous.enabledSkillIds);
+    if (enabled.has(skillId)) enabled.delete(skillId);
+    else enabled.add(skillId);
+    const nextEnabled = previous.skills.map((skill) => skill.id).filter((id) => enabled.has(id));
+    setAiSettings({ ...previous, enabledSkillIds: nextEnabled });
+    const saved = await saveAiSkillSettings(nextEnabled, previous.customSkills);
+    if (!saved) setAiSettings(previous);
+  };
+
+  const handleAiSkillFile = async (event: ChangeEvent<HTMLInputElement>) => {
+    const file = event.currentTarget.files?.[0];
+    event.currentTarget.value = "";
+    if (!file || !aiSettings) return;
+    if (file.size > 256 * 1024) {
+      setAiSkillError("技能文件超过 256 KB 限制");
+      return;
+    }
+    try {
+      const content = await file.text();
+      const skill = parseSkillMarkdown(content, file.name);
+      if (!skill.name || !skill.prompt) {
+        setAiSkillError("技能文件内容为空，无法导入");
+        return;
+      }
+      if (aiSettings.customSkills.length >= 20) {
+        setAiSkillError("自定义技能数量已达上限（20 个）");
+        return;
+      }
+      const previous = aiSettings;
+      const nextCustom = [...previous.customSkills, skill];
+      const nextEnabled = [...previous.enabledSkillIds, skill.id];
+      setAiSettings({ ...previous, customSkills: nextCustom, enabledSkillIds: nextEnabled, skills: [...previous.skills, {
+        id: skill.id, name: skill.name, description: skill.description, category: "自定义技能",
+        builtin: false, source: "本地导入", prompt: skill.prompt,
+      }] });
+      const saved = await saveAiSkillSettings(nextEnabled, nextCustom);
+      if (!saved) setAiSettings(previous);
+    } catch (reason) {
+      setAiSkillError(reason instanceof Error ? reason.message : String(reason));
+    }
+  };
+
+  const removeCustomAiSkill = async (skillId: string) => {
+    if (!aiSettings) return;
+    const previous = aiSettings;
+    const nextCustom = previous.customSkills.filter((skill) => skill.id !== skillId);
+    const nextEnabled = previous.enabledSkillIds.filter((id) => id !== skillId);
+    setAiSettings({
+      ...previous,
+      customSkills: nextCustom,
+      enabledSkillIds: nextEnabled,
+      skills: previous.skills.filter((skill) => skill.id !== skillId),
+    });
+    const saved = await saveAiSkillSettings(nextEnabled, nextCustom);
+    if (!saved) setAiSettings(previous);
+  };
+
+  const copyAiText = async (text: string, key: string) => {
+    try {
+      await navigator.clipboard.writeText(text);
+      setAiCopied(key);
+      window.setTimeout(() => setAiCopied((current) => (current === key ? null : current)), 2000);
+    } catch {
+      setAiError("复制失败，请手动选择文本复制。");
+    }
+  };
+
+  const analysisTaskText = (kind: "profile" | "strategy" | "group_track" | "group_reply") => {
+    const conversation = aiConversations.find((item) => item.id === aiConversationId);
+    const contactId = mcpWorkspace?.contact?.id || conversation?.contactId || "";
+    if (!conversation || !mcpWorkspace?.supported) return "";
+    const skills = (aiSettings?.skills || [])
+      .filter((skill) => aiSettings?.enabledSkillIds.includes(skill.id))
+      .map((skill) => `\n【技能：${skill.name}】\n${skill.prompt}`)
+      .join("\n");
+    if (conversation.conversationType === "group") {
+      const common = `你已连接 wxflow MCP。请只通过 wxflow MCP 读取和写回数据，不要要求用户粘贴聊天记录。\n\n分析对象：\n- accountId: ${mcpWorkspace.accountId}\n- conversationId: ${conversation.id}\n- 群聊：${mcpWorkspace.contactName}\n\n共同规则：\n1. 先调用 get_group_analysis_context，消息中的 messageId 是唯一证据引用。\n2. 调用 start_customer_analysis_run，scope_type 使用 conversation、scope_id 使用当前 conversationId；结束时必须调用 finish_customer_analysis_run。\n3. 群消息只能形成群聊洞察，不得写入任何个人客户事实、客户事件或个人画像。\n4. 活跃成员只描述可见发言行为，不推断身份、职位、性格、意图或隐私。\n5. 所有写入只保存到本机；reply_suggestion 只是待人工审核草稿，绝不发送微信消息。`;
+      if (kind === "group_reply") {
+        return `${common}\n\n任务：群内回复建议\n- analysis_type 使用 group_reply_suggestion。\n- 找出仍值得回复的问题或机会；没有必要回复时不要强行生成。\n- 仅用 reply_suggestion 类型调用 propose_group_insights，附上直接相关的 messageId。\n- 话术自然、简短、贴合上下文，不冒充群成员、不承诺未确认事项。\n- 最后用 completed 结束分析运行。${skills}`;
+      }
+      return `${common}\n\n任务：群聊跟踪\n- analysis_type 使用 group_tracking。\n- 归纳活跃成员、近期主题、未回复问题、机会和风险。\n- 使用 propose_group_insights 批量写入待审核候选；类型仅限 active_member、topic、unanswered_question、opportunity、risk。\n- 使用 save_conversation_summary 保存简明群聊摘要。\n- 没有证据的类型可以不输出。\n- 最后用 completed 结束分析运行。${skills}`;
+    }
+    if (!contactId) return "";
+    const common = `你已连接 wxflow MCP。请只通过 wxflow MCP 读取和写回数据，不要要求用户粘贴聊天记录。\n\n分析对象：\n- accountId: ${mcpWorkspace.accountId}\n- contactId: ${contactId}\n- conversationId: ${conversation.id}\n- 客户：${mcpWorkspace.contactName}\n\n共同规则：\n1. 先调用 get_customer_analysis_context，消息中的 messageId 是唯一证据引用。\n2. 调用 start_customer_analysis_run 创建运行记录；全部结束后必须调用 finish_customer_analysis_run。\n3. 不编造客户原话、预算、时间、承诺、身份或购买意向；推断必须写成推断。\n4. 每个结论都要引用该客户单聊中的具体 messageId；证据不足就不输出。\n5. 所有写入仅保存到 wxflow 本地数据库，不发送微信消息。`;
+    if (kind === "profile") {
+      return `${common}\n\n任务：客户画像\n- analysis_type 使用 customer_profile。\n- 归纳需求、购买意向、预算、异议、承诺和跟进信号。\n- 使用 propose_customer_insights 批量写入待审核候选；不要直接创建已确认事实、事件或任务。\n- 使用 save_conversation_summary 保存简明会话摘要。\n- 如果没有足够证据，可以只保存摘要并完成运行。\n- 最后用 completed 结束分析运行。${skills}`;
+    }
+    return `${common}\n\n任务：互动策略与任务建议\n- analysis_type 使用 engagement_strategy。\n- 先查看已有事实、待审核洞察、摘要和未完成任务，避免重复跟进。\n- 给出一个自然、克制、可人工审核的下一步；不得制造紧迫感或虚构优惠。\n- 有明确行动依据时，用 create_followup_task 写入任务。\n- 需要形成具体话术时，用 create_engagement_plan 创建单客户待审批策略；必须附证据 messageId，绝不批准或发送。\n- 话术遵循下列已启用技能。\n- 最后用 completed 结束分析运行。${skills}`;
+  };
+
+  const copyAnalysisTask = async (kind: "profile" | "strategy" | "group_track" | "group_reply") => {
+    const text = analysisTaskText(kind);
+    if (!text) {
+      setAiError("请选择一个可分析的单聊客户或群聊。");
+      return;
+    }
+    await copyAiText(text, kind);
+    const notice = kind === "profile"
+      ? "客户画像任务已复制，请粘贴给已连接 wxflow MCP 的外部 AI。"
+      : kind === "strategy"
+        ? "互动策略任务已复制；外部 AI 只能创建待审核草稿和任务。"
+        : kind === "group_track"
+          ? "群聊跟踪任务已复制；结果只会进入待审核群聊洞察。"
+          : "群内回复建议任务已复制；草稿不会自动发送。";
+    setAiNotice(notice);
+  };
+
+  const loadCustomerTasks = async (accountId = taskAccountId, status = "") => {
+    setTasksLoading(true);
+    try {
+      const [tasks, executionItems] = await Promise.all([
+        invoke<CustomerTask[]>("list_customer_tasks", {
+          accountId: accountId || null,
+          status: status || null,
+          limit: 500,
+        }),
+        invoke<EngagementTaskItem[]>("list_engagement_task_items", {
+          accountId: accountId || null,
+          limit: 1000,
+        }),
+      ]);
+      setCustomerTasks(tasks);
+      setEngagementTaskItems(executionItems);
+      setTasksError(null);
+    } catch (reason) {
+      setTasksError(reason instanceof Error ? reason.message : String(reason));
+    } finally {
+      setTasksLoading(false);
+    }
+  };
+
+  const loadTrackingRecords = async (accountId?: string) => {
+    setTrackingRecordsLoading(true);
+    try {
+      const records = await invoke<TrackingRecord[]>("list_tracking_records", { accountId: accountId || null });
+      setTrackingRecords(records);
+      setTrackingError(null);
+      return records;
+    } catch (reason) {
+      setTrackingError(reason instanceof Error ? reason.message : String(reason));
+      return [];
+    } finally {
+      setTrackingRecordsLoading(false);
+    }
+  };
+
+  const openTrackingSetup = async (accountId: string) => {
+    if (!accountId) return;
+    setTrackingAccountId(accountId);
+    setTrackingLoading(true);
+    setTrackingError(null);
+    try {
+      const targets = await invoke<TrackingTarget[]>("list_tracking_targets", { accountId });
+      setTrackingTargets(targets);
+      setTrackingSelection(new Set(targets.filter((item) => item.tracked).map((item) => item.conversationId)));
+      setTrackingTargetKind(targets.some((item) => item.conversationType === "direct") ? "direct" : "group");
+      setTrackingTargetSearch("");
+      setTrackingOnlySelected(false);
+      setTrackingSetupOpen(true);
+    } catch (reason) {
+      setTrackingError(reason instanceof Error ? reason.message : String(reason));
+    } finally {
+      setTrackingLoading(false);
+    }
+  };
+
+  const toggleTrackingTarget = (conversationId: string) => {
+    setTrackingSelection((current) => {
+      const next = new Set(current);
+      if (next.has(conversationId)) next.delete(conversationId); else next.add(conversationId);
+      return next;
+    });
+  };
+
+  const saveTrackingSelection = async () => {
+    const accountId = trackingAccountId || overview?.activeAccountId || accounts.find((account) => !account.archivedAt)?.id || "";
+    if (!accountId) { setTrackingError("当前没有可设置的微信账号"); return; }
+    setTrackingSaving(true);
+    setTrackingError(null);
+    try {
+      await invoke("save_tracking_selection", { accountId, conversationIds: Array.from(trackingSelection) });
+      const records = await loadTrackingRecords(accountId);
+      setTrackingSetupOpen(false);
+      setAiNotice(`已选择 ${records.length} 个跟踪对象。外部 AI 通过 MCP 分析后，报告会先进入人工审核。`);
+    } catch (reason) {
+      setTrackingError(reason instanceof Error ? reason.message : String(reason));
+    } finally {
+      setTrackingSaving(false);
+    }
+  };
+
+  const updateCustomerTask = async (taskId: string, status: string) => {
+    setTaskUpdatingId(taskId);
+    try {
+      await invoke("update_customer_task", { taskId, status, dueAt: null });
+      await loadCustomerTasks();
+      if (aiConversationId) void loadMcpWorkspace(aiConversationId);
+      setTasksError(null);
+    } catch (reason) {
+      setTasksError(reason instanceof Error ? reason.message : String(reason));
+    } finally {
+      setTaskUpdatingId(null);
+    }
+  };
+
   const [inspectingDatabase, setInspectingDatabase] = useState<string | null>(null);
   const [schemaReports, setSchemaReports] = useState<Record<string, DatabaseSchemaReport>>({});
   const [schemaErrors, setSchemaErrors] = useState<Record<string, string>>({});
@@ -992,23 +2051,49 @@ export default function App() {
   const [nativeContactImporting, setNativeContactImporting] = useState<string | null>(null);
   const [nativeContactImportErrors, setNativeContactImportErrors] = useState<Record<string, string>>({});
   const [nativeContactImportReports, setNativeContactImportReports] = useState<Record<string, NativeContactImportReport>>({});
+  const [contactProfilesRevision, setContactProfilesRevision] = useState(0);
 
 
 
   useEffect(() => {
+    void loadAiSettings();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(SIDEBAR_COLLAPSED_STORAGE_KEY, sidebarCollapsed ? "1" : "0");
+    } catch {
+      // 本地存储不可用时仅本次会话生效
+    }
+  }, [sidebarCollapsed]);
+
+  useEffect(() => {
+    void invoke<AccountSummary[]>("list_accounts")
+      .then((nextAccounts) => {
+        setAccounts(nextAccounts);
+        void refreshWorkspaceOverview();
+      })
+      .catch((reason: unknown) => setError(reason instanceof Error ? reason.message : String(reason)));
     Promise.all([
-      invoke<ServiceStatus>("get_service_status"),
-      invoke<McpConnectionInfo>("get_mcp_connection_info"),
+      invoke<ServiceStatus>("get_service_status").catch((reason: unknown) => {
+        setError(reason instanceof Error ? reason.message : String(reason));
+        return null;
+      }),
+      invoke<McpConnectionInfo>("get_mcp_connection_info").catch((reason: unknown) => {
+        setError(reason instanceof Error ? reason.message : String(reason));
+        return null;
+      }),
       invoke<AccountSummary[]>("list_accounts"),
-      invoke<WeChatAccountDiscovery[]>("discover_wechat_accounts"),
+      Promise.resolve<WeChatAccountDiscovery[]>([]),
       invoke<SavedWeChatDatabaseKeyResult[]>("load_saved_wechat_database_keys").catch((reason: unknown) => {
         setKeyCaptureError(reason instanceof Error ? reason.message : String(reason));
         return [];
       }),
     ])
       .then(([nextStatus, nextConnection, nextAccounts, discoveredAccounts, savedKeys]) => {
-        setStatus(nextStatus);
-        setConnection(nextConnection);
+        if (nextStatus) setStatus(nextStatus);
+        if (nextConnection) setConnection(nextConnection);
         setAccounts(nextAccounts);
         setNativeAccounts(discoveredAccounts);
         setSavedDatabaseKeyCount(savedKeys.length);
@@ -1027,6 +2112,42 @@ export default function App() {
             }
             return next;
           });
+          void (async () => {
+            let refreshed = false;
+            for (const account of discoveredAccounts) {
+              const saved = savedKeys.find((item) => item.verifiedAccountId === account.accountId);
+              const contactDatabases = account.databases.filter((database) => database.category === "contact");
+              if (!saved || contactDatabases.length === 0) continue;
+              try {
+                const needsSync = await invoke<boolean>("native_wechat_contact_profiles_need_sync", { sourceAccountId: account.accountId });
+                if (!needsSync) continue;
+                setNativeContactImporting(account.accountPath);
+                const report = await invoke<NativeContactImportReport>("import_native_wechat_contacts", {
+                  accountRoot: account.accountPath,
+                  sourceAccountId: account.accountId,
+                  displayName: account.accountId,
+                  contactDatabases: contactDatabases.map((database) => ({
+                    relativePath: database.relativePath,
+                    keyCandidate: database.format === "encrypted_or_unknown" ? saved.keyCandidate : null,
+                  })),
+                });
+                setNativeContactImportReports((current) => ({ ...current, [account.accountPath]: report }));
+                refreshed = true;
+              } catch (reason) {
+                setNativeContactImportErrors((current) => ({
+                  ...current,
+                  [account.accountPath]: reason instanceof Error ? reason.message : String(reason),
+                }));
+              } finally {
+                setNativeContactImporting(null);
+              }
+            }
+            if (refreshed) {
+              setAccounts(await invoke<AccountSummary[]>("list_accounts"));
+              await refreshWorkspaceOverview();
+              setContactProfilesRevision((revision) => revision + 1);
+            }
+          })();
         }
       })
       .catch((reason: unknown) => {
@@ -1058,15 +2179,29 @@ export default function App() {
   }, [activeView]);
 
   useEffect(() => {
+    if (contactProfilesRevision === 0) return;
+    if (selectedLocalAccountId) {
+      void loadLocalConversations(selectedLocalAccountId, selectedLocalConversationId || undefined, conversationKindFilter);
+    }
+    if (aiAccountId) {
+      void loadDailyReport(aiAccountId);
+    }
+    void loadTrackingRecords(taskAccountId || undefined);
+    // 资料补全完成时刷新当前可见数据，避免用户手动重进页面。
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [contactProfilesRevision]);
+
+  useEffect(() => {
     let active = true;
     const refresh = async () => {
       try {
-        const [notifications, plans, readiness, automationReadiness, deliveryHolds] = await Promise.all([
+        const [notifications, plans, readiness, automationReadiness, deliveryHolds, executionItems] = await Promise.all([
           invoke<EngagementNotification[]>("list_engagement_notifications", { limit: 100 }),
           invoke<PendingEngagementPlan[]>("list_pending_engagement_plans", { limit: 100 }),
           invoke<EngagementDeliveryReadiness>("get_engagement_delivery_readiness"),
           invoke<WeChatAutomationReadiness>("get_wechat_automation_readiness"),
           invoke<PendingDeliveryHold[]>("list_pending_delivery_holds", { limit: 100 }),
+          invoke<EngagementTaskItem[]>("list_engagement_task_items", { accountId: null, limit: 1000 }),
         ]);
         if (active) {
           const known = knownEngagementNotificationIds.current;
@@ -1088,6 +2223,7 @@ export default function App() {
           setEngagementReadiness(readiness);
           setWechatAutomationReadiness(automationReadiness);
           setPendingDeliveryHolds(deliveryHolds);
+          setEngagementTaskItems(executionItems);
           setEngagementError(null);
         }
       } catch (reason) {
@@ -1111,16 +2247,22 @@ export default function App() {
 
   const reviewEngagementPlan = async (planId: string, decision: "approve" | "reject") => {
     if (engagementPreview?.planId !== planId) { setEngagementError("请先打开该策略的预览，再进行批量确认。"); return; }
-    setEngagementBusy(true); setEngagementError(null);
+    if (decision === "approve" && !window.confirm("确认通过整批策略？通过后，整批任务会立即进入执行队列，不需要再逐条确认。")) return;
+    setEngagementBusy(true); setEngagementError(null); setEngagementNotice(null);
     try {
-      await invoke("review_engagement_plan", { planId, decision, note: null });
+      const result = await invoke<{ queued: number; cancelled: number }>("review_engagement_plan", { planId, decision, note: null });
       setEngagementPreview(null);
-      const [notifications, plans, readiness] = await Promise.all([
+      const [notifications, plans, readiness, executionItems] = await Promise.all([
         invoke<EngagementNotification[]>("list_engagement_notifications", { limit: 100 }),
         invoke<PendingEngagementPlan[]>("list_pending_engagement_plans", { limit: 100 }),
         invoke<EngagementDeliveryReadiness>("get_engagement_delivery_readiness"),
+        invoke<EngagementTaskItem[]>("list_engagement_task_items", { accountId: null, limit: 1000 }),
       ]);
       setEngagementNotifications(notifications); setPendingEngagementPlans(plans); setEngagementReadiness(readiness);
+      setEngagementTaskItems(executionItems);
+      setEngagementNotice(decision === "approve"
+        ? `整批策略已通过，${result.queued.toLocaleString("zh-CN")} 项任务已自动进入执行队列。`
+        : `整批策略已拒绝，${result.cancelled.toLocaleString("zh-CN")} 项任务已取消。`);
     } catch (reason) { setEngagementError(reason instanceof Error ? reason.message : String(reason)); }
     finally { setEngagementBusy(false); }
   };
@@ -1175,6 +2317,7 @@ export default function App() {
       setPendingDeliveryHolds(await invoke<PendingDeliveryHold[]>("list_pending_delivery_holds", { limit: 100 }));
       const readiness = await invoke<EngagementDeliveryReadiness>("get_engagement_delivery_readiness");
       setEngagementReadiness(readiness);
+      setEngagementTaskItems(await invoke<EngagementTaskItem[]>("list_engagement_task_items", { accountId: null, limit: 1000 }));
     } catch (reason) { setEngagementError(reason instanceof Error ? reason.message : String(reason)); }
     finally { setEngagementBusy(false); }
   };
@@ -1187,6 +2330,7 @@ export default function App() {
       setPendingDeliveryHolds(await invoke<PendingDeliveryHold[]>("list_pending_delivery_holds", { limit: 100 }));
       const readiness = await invoke<EngagementDeliveryReadiness>("get_engagement_delivery_readiness");
       setEngagementReadiness(readiness);
+      setEngagementTaskItems(await invoke<EngagementTaskItem[]>("list_engagement_task_items", { accountId: null, limit: 1000 }));
     } catch (reason) { setEngagementError(reason instanceof Error ? reason.message : String(reason)); }
     finally { setEngagementBusy(false); }
   };
@@ -1442,6 +2586,9 @@ export default function App() {
         perTableLimit: 5000,
       });
       setNativeImportReports((current) => ({ ...current, [key]: result }));
+      if (account.databases.some((database) => database.category === "contact")) {
+        await importNativeWechatContacts(account);
+      }
       setAccounts(await invoke<AccountSummary[]>("list_accounts"));
       void refreshWorkspaceOverview();
     } catch (reason) {
@@ -1475,6 +2622,7 @@ export default function App() {
         })),
       });
       setNativeContactImportReports((current) => ({ ...current, [key]: report }));
+      setContactProfilesRevision((revision) => revision + 1);
       setAccounts(await invoke<AccountSummary[]>("list_accounts"));
       void refreshWorkspaceOverview();
     } catch (reason) {
@@ -1573,32 +2721,38 @@ export default function App() {
     if (!conversationId) {
       setSelectedLocalConversationId("");
       setLocalTimeline([]);
+      setSelectedCustomerProfile(null);
       return;
     }
     setTimelineLoading(true);
     setTimelineError(null);
     setSelectedLocalConversationId(conversationId);
     setLocalTimeline([]);
+    setSelectedCustomerProfile(null);
+    setSelectedCustomerProfileLoading(true);
     try {
-      const rows = await invoke<LocalTimelineMessage[]>("read_local_conversation_timeline", {
-        conversationId,
-        limit: 200,
-      });
+      const [rows, workspace] = await Promise.all([
+        invoke<LocalTimelineMessage[]>("read_local_conversation_timeline", { conversationId, limit: 200 }),
+        invoke<McpAnalysisWorkspace>("get_customer_analysis_workspace", { conversationId }).catch(() => null),
+      ]);
       setLocalTimeline(rows);
+      setSelectedCustomerProfile(workspace?.supported && workspace.conversationType === "direct" ? workspace : null);
     } catch (reason) {
       setTimelineError(reason instanceof Error ? reason.message : String(reason));
       setLocalTimeline([]);
     } finally {
       setTimelineLoading(false);
+      setSelectedCustomerProfileLoading(false);
     }
   };
 
-  const loadLocalConversations = async (accountId: string, preferredConversationId?: string) => {
+  const loadLocalConversations = async (accountId: string, preferredConversationId?: string, requestedKind?: "direct" | "group") => {
     if (!accountId) {
       setLocalConversations([]);
       setSelectedLocalAccountId("");
       setSelectedLocalConversationId("");
       setLocalTimeline([]);
+      setSelectedCustomerProfile(null);
       return;
     }
     setConversationsLoading(true);
@@ -1606,6 +2760,7 @@ export default function App() {
     setSelectedLocalAccountId(accountId);
     setSelectedLocalConversationId("");
     setLocalTimeline([]);
+    setSelectedCustomerProfile(null);
     setConversationSearch("");
     try {
       const rows = await invoke<LocalConversationSummary[]>("list_local_conversations", {
@@ -1613,10 +2768,18 @@ export default function App() {
         limit: 300,
       });
       setLocalConversations(rows);
-      const targetId =
-        (preferredConversationId && rows.find((item) => item.id === preferredConversationId)?.id) ||
-        rows[0]?.id ||
-        "";
+      const preferred = preferredConversationId ? rows.find((item) => item.id === preferredConversationId) : undefined;
+      const nextKind = requestedKind || (preferred?.conversationType === "group"
+        ? "group"
+        : preferred?.conversationType === "direct"
+          ? "direct"
+          : rows.some((item) => item.conversationType === conversationKindFilter)
+            ? conversationKindFilter
+            : rows.some((item) => item.conversationType === "direct")
+              ? "direct"
+              : "group");
+      setConversationKindFilter(nextKind);
+      const targetId = preferred?.id || rows.find((item) => item.conversationType === nextKind)?.id || "";
       if (targetId) await loadLocalTimeline(targetId);
     } catch (reason) {
       setLocalConversations([]);
@@ -1626,24 +2789,43 @@ export default function App() {
     }
   };
 
-  const openConversation = (accountId: string, conversationId: string) => {
-    if (activeView === "customers") {
-      void loadLocalConversations(accountId, conversationId);
+  const openConversation = (accountId: string, conversationId: string, conversationType: "direct" | "group" = "direct") => {
+    const targetView: ViewId = conversationType === "group" ? "groups" : "customers";
+    if (activeView === targetView) {
+      void loadLocalConversations(accountId, conversationId, conversationType);
       return;
     }
-    pendingConversationRef.current = { accountId, conversationId };
-    setActiveView("customers");
+    pendingConversationRef.current = { accountId, conversationId, conversationType };
+    setActiveView(targetView);
+  };
+
+  const openTrackingAnalysis = (record: TrackingRecord) => {
+    pendingAiConversationRef.current = { accountId: record.accountId, conversationId: record.conversationId };
+    setActiveView("ai");
   };
 
   useEffect(() => {
-    if (activeView === "overview" || activeView === "customers" || activeView === "engagement") {
+    if (activeView === "overview" || activeView === "ai" || activeView === "customers" || activeView === "groups" || activeView === "engagement" || activeView === "tasks") {
       void refreshWorkspaceOverview();
     }
-    if (activeView === "customers" && accounts.length > 0) {
+    if (activeView === "ai") {
+      const pending = pendingAiConversationRef.current;
+      pendingAiConversationRef.current = null;
+      const targetAccountId =
+        pending?.accountId ||
+        (aiAccountId && accounts.some((account) => account.id === aiAccountId) ? aiAccountId : "") ||
+        accounts.find((account) => !account.archivedAt)?.id ||
+        accounts[0]?.id ||
+        "";
+      if (targetAccountId) void loadDailyReport(targetAccountId);
+    }
+    if ((activeView === "customers" || activeView === "groups") && accounts.length > 0) {
+      const requestedKind = activeView === "groups" ? "group" : "direct";
+      setConversationKindFilter(requestedKind);
       const pending = pendingConversationRef.current;
       pendingConversationRef.current = null;
       if (pending) {
-        void loadLocalConversations(pending.accountId, pending.conversationId);
+        void loadLocalConversations(pending.accountId, pending.conversationId, pending.conversationType);
         return;
       }
       const targetAccount =
@@ -1651,16 +2833,45 @@ export default function App() {
         accounts.find((account) => !account.archivedAt) ||
         accounts[0];
       if (targetAccount) {
-        void loadLocalConversations(targetAccount.id, selectedLocalConversationId || undefined);
+        const selected = localConversations.find((item) => item.id === selectedLocalConversationId && item.conversationType === requestedKind)?.id;
+        void loadLocalConversations(targetAccount.id, selected, requestedKind);
       }
+    }
+    if (activeView === "tasks") {
+      void loadTrackingRecords(taskAccountId || undefined);
+      void loadCustomerTasks();
     }
     // 仅在切换视图时刷新会话，避免覆盖当前筛选
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeView]);
 
   useEffect(() => {
+    if (onboardingStep !== null || activeView !== "overview" || accounts.length === 0) return;
+    const accountId = overview?.activeAccountId || accounts.find((account) => !account.archivedAt)?.id || accounts[0]?.id || "";
+    if (!accountId) return;
+    void loadTrackingRecords(accountId).then((records) => {
+      if (records.length > 0 || autoTrackingPromptedRef.current.has(accountId)) return;
+      autoTrackingPromptedRef.current.add(accountId);
+      void openTrackingSetup(accountId);
+    });
+    // 账号或首页范围变化时刷新；弹窗在单次运行中每个账号只自动出现一次
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeView, accounts, onboardingStep, overview?.activeAccountId]);
+
+  useEffect(() => {
     window.scrollTo({ top: 0 });
   }, [activeView]);
+
+  useEffect(() => {
+    if (activeView !== "engine" || settingsSection !== "notifications") return;
+    const accountId = reportNotificationSettings?.accountId
+      || accounts.find((account) => !account.archivedAt)?.id
+      || accounts[0]?.id
+      || "";
+    if (accountId) void loadReportNotificationSettings(accountId);
+    // 加载通知页时按当前账号读取；表单编辑期间不自动覆盖。
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeView, settingsSection]);
 
   useEffect(() => {
     const element = timelineListRef.current;
@@ -1721,13 +2932,28 @@ export default function App() {
     null;
   const selectedConversation =
     localConversations.find((conversation) => conversation.id === selectedLocalConversationId) || null;
+  const selectedCustomerProfileItems = selectedCustomerProfile ? [
+    ...selectedCustomerProfile.facts
+      .filter((fact) => fact.lifecycleState === "current" && fact.reviewState !== "rejected")
+      .map((fact) => ({ id: fact.id, label: insightTypeLabel(fact.key), value: fact.value, updatedAt: fact.updatedAt })),
+    ...Array.from(new Map(
+      selectedCustomerProfile.insightCandidates
+        .filter((candidate) => candidate.reviewStatus === "accepted")
+        .map((candidate) => [candidate.candidateType, { id: candidate.id, label: insightTypeLabel(candidate.candidateType), value: candidate.description, updatedAt: candidate.reviewedAt || candidate.createdAt }] as const)
+    ).values()),
+  ].slice(0, 12) : [];
+  const selectedCustomerProfileUpdatedAt = selectedCustomerProfileItems
+    .map((item) => parseDateValue(item.updatedAt)?.getTime() || 0)
+    .sort((left, right) => right - left)[0] || 0;
   const normalizedConversationSearch = conversationSearch.trim().toLowerCase();
-  const filteredConversations = normalizedConversationSearch
-    ? localConversations.filter((conversation) => {
-        const haystack = `${conversationTitle(conversation)} ${cleanMessagePreview(conversation.lastMessagePreview)}`.toLowerCase();
-        return haystack.includes(normalizedConversationSearch);
-      })
-    : localConversations;
+  const directConversationCount = localConversations.filter((conversation) => conversation.conversationType === "direct").length;
+  const groupConversationCount = localConversations.filter((conversation) => conversation.conversationType === "group").length;
+  const filteredConversations = localConversations.filter((conversation) => {
+    if (conversation.conversationType !== conversationKindFilter) return false;
+    if (!normalizedConversationSearch) return true;
+    const haystack = `${conversationTitle(conversation)} ${conversation.wechatAlias || ""} ${cleanMessagePreview(conversation.lastMessagePreview, conversation.lastMessageType)}`.toLowerCase();
+    return haystack.includes(normalizedConversationSearch);
+  });
   const timelineGroups = groupTimelineByDay(localTimeline);
   const selectedMacNativeAccount =
     nativeAccounts.find((item) => item.accountId === accounts.find((account) => account.id === selectedLocalAccountId)?.sourceAccountId) || null;
@@ -1740,37 +2966,159 @@ export default function App() {
   const accessibilityTreeStats = countAccessibilityNodes(wechatAccessibilityTree);
   const workspaceAccountCount = overview?.accountCount ?? accounts.length;
   const hasWorkspaceData = workspaceAccountCount > 0;
+  const aiSelectedConversation = aiConversations.find((conversation) => conversation.id === aiConversationId) || null;
+  const normalizedAiSearch = aiConversationSearch.trim().toLowerCase();
+  const filteredAiConversations = normalizedAiSearch
+    ? aiConversations.filter((conversation) => `${conversationTitle(conversation)} ${conversation.wechatAlias || ""}`.toLowerCase().includes(normalizedAiSearch))
+    : aiConversations;
+  const aiEnabledSkills = aiSettings ? aiSettings.skills.filter((skill) => aiSettings.enabledSkillIds.includes(skill.id)) : [];
+  const pendingInsightCount = overview
+    ? overview.pendingCustomerInsightCount + overview.pendingGroupInsightCount
+    : mcpWorkspace
+      ? [...mcpWorkspace.insightCandidates, ...mcpWorkspace.groupInsights].filter((item) => item.reviewStatus === "pending").length
+      : 0;
+  const openTaskCount = customerTasks.filter((task) => !["completed", "dismissed"].includes(task.status)).length;
+  const engagementReviewCount = pendingEngagementPlans.filter((plan) => plan.status === "pending_approval").length;
+  const engagementQueue = engagementReadiness?.queue;
+  const engagementQueuedCount = engagementQueue?.queued ?? 0;
+  const engagementSendingCount = engagementQueue?.sending ?? 0;
+  const engagementCompletedCount = engagementQueue?.sent ?? 0;
+  const engagementNeedsReviewCount = Math.max(engagementQueue?.outcomeUnknown ?? 0, pendingDeliveryHolds.length);
+  const deliveryHoldByItemId = new Map(pendingDeliveryHolds.map((item) => [item.itemId, item]));
+  const accountTaskPlans = pendingEngagementPlans.filter((plan) =>
+    (!taskAccountId || plan.accountId === taskAccountId) && (plan.status === "pending_approval" || plan.status === "paused")
+  );
+  const accountExecutionItems = engagementTaskItems.filter((item) => !taskAccountId || item.accountId === taskAccountId);
+  const accountCustomerTasks = customerTasks.filter((task) => !taskAccountId || task.accountId === taskAccountId);
+  const allTaskRows: TaskDisplayRow[] = [
+    ...accountTaskPlans.map((plan): TaskDisplayRow => ({
+      kind: "plan", id: plan.planId, group: "needs_action", sortAt: plan.createdAt, data: plan,
+    })),
+    ...accountExecutionItems.map((item): TaskDisplayRow => ({
+      kind: "execution",
+      id: item.itemId,
+      group: item.status === "failed" ? "needs_action" : item.status === "queued" || item.status === "sending" ? "active" : "completed",
+      sortAt: item.scheduledAt || item.updatedAt,
+      data: item,
+    })),
+    ...accountCustomerTasks.map((task): TaskDisplayRow => ({
+      kind: "followup",
+      id: task.id,
+      group: task.status === "suggested" || task.status === "snoozed" ? "needs_action" : task.status === "planned" ? "active" : "completed",
+      sortAt: task.dueAt || task.updatedAt || task.createdAt || "",
+      data: task,
+    })),
+  ];
+  const normalizedTaskSearch = taskSearch.trim().toLowerCase();
+  const visibleTaskRows = allTaskRows
+    .filter((row) => taskViewFilter === "all" || row.group === taskViewFilter)
+    .filter((row) => {
+      if (!normalizedTaskSearch) return true;
+      const text = row.kind === "plan"
+        ? `${row.data.title} ${row.data.objective} ${row.data.rationale}`
+        : row.kind === "execution"
+          ? `${row.data.contactName} ${row.data.planTitle} ${row.data.messageText}`
+          : `${row.data.contactName || ""} ${row.data.title} ${row.data.suggestedAction}`;
+      return text.toLowerCase().includes(normalizedTaskSearch);
+    })
+    .sort((left, right) => {
+      const groupOrder = { needs_action: 0, active: 1, completed: 2 };
+      const byGroup = groupOrder[left.group] - groupOrder[right.group];
+      if (byGroup !== 0) return byGroup;
+      return (parseDateValue(right.sortAt)?.getTime() || 0) - (parseDateValue(left.sortAt)?.getTime() || 0);
+    });
+  const taskCounts = allTaskRows.reduce((counts, row) => {
+    counts[row.group] += 1;
+    return counts;
+  }, { needs_action: 0, active: 0, completed: 0 });
+  const hasTaskActivity = allTaskRows.length > 0;
+  const trackedCustomerCount = trackingRecords.filter((record) => record.conversationType === "direct").length;
+  const trackedGroupCount = trackingRecords.filter((record) => record.conversationType === "group").length;
+  const filteredTrackingRecords = trackingKind === "all"
+    ? trackingRecords
+    : trackingRecords.filter((record) => record.conversationType === trackingKind);
+  const setupCustomerCount = trackingTargets.filter((target) => target.conversationType === "direct" && trackingSelection.has(target.conversationId)).length;
+  const setupGroupCount = trackingTargets.filter((target) => target.conversationType === "group" && trackingSelection.has(target.conversationId)).length;
+  const normalizedTrackingTargetSearch = trackingTargetSearch.trim().toLowerCase();
+  const visibleTrackingTargets = trackingTargets.filter((target) => {
+    if (target.conversationType !== trackingTargetKind) return false;
+    if (trackingOnlySelected && !trackingSelection.has(target.conversationId)) return false;
+    const friendlyName = friendlyConversationName(target.title, target.conversationType).toLowerCase();
+    return !normalizedTrackingTargetSearch || target.title.toLowerCase().includes(normalizedTrackingTargetSearch) || friendlyName.includes(normalizedTrackingTargetSearch) || (target.wechatAlias || "").toLowerCase().includes(normalizedTrackingTargetSearch);
+  });
+  const hadTrackedTargets = trackingTargets.some((target) => target.tracked);
+  const activeWorkspaceAccount = accounts.find((account) => account.id === (overview?.activeAccountId || trackingAccountId)) || accounts.find((account) => !account.archivedAt) || accounts[0] || null;
+  const trackingSetupAccount = accounts.find((account) => account.id === trackingAccountId) || activeWorkspaceAccount;
+  const todayReportEntries = dailyReportEntries.filter(({ workspace }) =>
+    workspace.analysisRuns.some((run) => isTodayValue(run.startedAt))
+    || workspace.summaries.some((summary) => isTodayValue(summary.createdAt))
+    || workspace.insightCandidates.some((candidate) => isTodayValue(candidate.createdAt))
+    || workspace.groupInsights.some((candidate) => isTodayValue(candidate.createdAt))
+    || workspace.strategies.some((strategy) => isTodayValue(strategy.createdAt))
+  );
+  const todayCustomerReports = todayReportEntries.filter((entry) => entry.record.conversationType === "direct");
+  const todayGroupReports = todayReportEntries.filter((entry) => entry.record.conversationType === "group");
+  const todayInsightCount = todayReportEntries.reduce((count, { workspace }) => count
+    + workspace.insightCandidates.filter((candidate) => isTodayValue(candidate.createdAt)).length
+    + workspace.groupInsights.filter((candidate) => isTodayValue(candidate.createdAt)).length, 0);
+  const todayStrategies = Array.from(new Map(todayReportEntries.flatMap(({ workspace }) =>
+    workspace.strategies.filter((strategy) => isTodayValue(strategy.createdAt)).map((strategy) => [strategy.id, strategy] as const)
+  )).values());
+  const todayDateLabel = new Intl.DateTimeFormat("zh-CN", { month: "long", day: "numeric", weekday: "long" }).format(new Date());
 
   return (
-    <div className="app-shell">
+    <div className={sidebarCollapsed ? "app-shell sidebar-collapsed" : "app-shell"}>
       <aside className="sidebar">
-        <div className="brand">
-          <div className="brand-mark">w</div>
-          <div>
-            <div className="brand-name">wxflow</div>
-            <div className="brand-caption">LOCAL WECHAT WORKSPACE</div>
+        <div className="sidebar-brand-row">
+          <div className="brand">
+            <div className="brand-mark">w</div>
+            <div>
+              <div className="brand-name">wxflow</div>
+              <div className="brand-caption">本机客户工作台</div>
+            </div>
           </div>
+          <button
+            type="button"
+            className="sidebar-toggle"
+            aria-label={sidebarCollapsed ? "展开侧边栏" : "收起侧边栏"}
+            aria-expanded={!sidebarCollapsed}
+            title={sidebarCollapsed ? "展开侧边栏" : "收起侧边栏"}
+            onClick={() => setSidebarCollapsed((collapsed) => !collapsed)}
+          >
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              {sidebarCollapsed ? <path d="m9 6 6 6-6 6" /> : <path d="m15 6-6 6 6 6" />}
+            </svg>
+          </button>
         </div>
 
         <nav className="sidenav" aria-label="工作台导航">
-          {NAV_ITEMS.map((item) => (
-            <button
+          {NAV_ITEMS.map((item) => {
+            const isActive = activeView === item.id || (item.id === "tasks" && activeView === "engagement");
+            return <button
               key={item.id}
               type="button"
-              className={activeView === item.id ? "nav-item active" : "nav-item"}
-              aria-current={activeView === item.id ? "page" : undefined}
+              className={`${isActive ? "nav-item active" : "nav-item"}${item.id === "engine" ? " nav-utility" : ""}`}
+              aria-current={isActive ? "page" : undefined}
+              aria-label={item.label}
+              title={item.label}
               onClick={() => setActiveView(item.id)}
             >
               <ViewIcon name={item.id} />
               <span>{item.label}</span>
-              {item.id === "engagement" && pendingEngagementPlans.length > 0 && (
-                <em className="nav-badge">{pendingEngagementPlans.length}</em>
+              {item.id === "customers" && trackedCustomerCount > 0 && (
+                <em className="nav-count">{trackedCustomerCount}</em>
               )}
-              {item.id === "customers" && accounts.length > 0 && (
-                <em className="nav-count">{accounts.length}</em>
+              {item.id === "groups" && trackedGroupCount > 0 && (
+                <em className="nav-count">{trackedGroupCount}</em>
               )}
-            </button>
-          ))}
+              {item.id === "ai" && pendingInsightCount > 0 && (
+                <em className="nav-badge">{pendingInsightCount}</em>
+              )}
+              {item.id === "tasks" && openTaskCount + engagementReviewCount + engagementQueuedCount + engagementSendingCount + engagementNeedsReviewCount > 0 && (
+                <em className="nav-count">{openTaskCount + engagementReviewCount + engagementQueuedCount + engagementSendingCount + engagementNeedsReviewCount}</em>
+              )}
+            </button>;
+          })}
         </nav>
 
         <div className="sidebar-foot">
@@ -1778,35 +3126,29 @@ export default function App() {
             <i className={status?.state === "running" ? "pill-dot" : "pill-dot pending"} aria-hidden="true" />
             本地模式
           </span>
-          <button type="button" className="sidebar-setup" onClick={() => { setOnboardingStep(0); window.scrollTo({ top: 0 }); }}>
+          <button type="button" className="sidebar-setup" title="引导配置" aria-label="引导配置" onClick={() => { setOnboardingStep(0); window.scrollTo({ top: 0 }); }}>
             <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
               <circle cx="12" cy="12" r="3" />
               <path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3h.1a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5h.1a1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8v.1a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1Z" />
             </svg>
-            引导配置
+            <span>引导配置</span>
           </button>
-          <p>数据仅存本机<br />无需注册 · 不会自动发送消息</p>
         </div>
       </aside>
 
       <main className="content">
         <div className="view" hidden={activeView !== "overview"}>
-          <section className="welcome">
-            <p className="eyebrow">YOUR CONVERSATION WORKSPACE</p>
-            <h1>
-              让每段沟通，<span className="accent-text">都有迹可循。</span>
-            </h1>
-            <p className="intro">
-              在本机整理会话、理解客户需求，并持续积累有证据来源的客户记忆。
-            </p>
-            <div className="hero-chips">
-              <span className="hero-chip"><i className="chip-dot" aria-hidden="true" />数据仅存本机</span>
-              <span className="hero-chip"><i className="chip-dot" aria-hidden="true" />MCP 仅监听 127.0.0.1</span>
-              <span className="hero-chip"><i className="chip-dot" aria-hidden="true" />无需注册</span>
-              <span className="hero-chip"><i className="chip-dot" aria-hidden="true" />不会自动发送消息</span>
-            </div>
-          </section>
-          {overviewError && <p className="error-text">读取工作台数据失败：{overviewError}</p>}
+          <header className="page-title-row overview-title">
+            <h1>工作台</h1>
+            {activeWorkspaceAccount && (
+              <span className="workspace-account-line">
+                {friendlyAccountName(activeWorkspaceAccount.displayName, activeWorkspaceAccount.sourceAccountId)}
+                <i aria-hidden="true">·</i>
+                {overview?.lastSyncAt ? `同步于 ${formatRelativeTime(overview.lastSyncAt)}` : "尚未同步"}
+              </span>
+            )}
+          </header>
+          {overviewError && <p className="error-text">{humanizeRuntimeError(overviewError)}</p>}
           {!hasWorkspaceData && (
             <section className="empty-data-card">
               <div className="empty-data-icon" aria-hidden="true">
@@ -1816,261 +3158,158 @@ export default function App() {
                 </svg>
               </div>
               <div className="empty-data-copy">
-                <p className="eyebrow">GET STARTED</p>
-                <h2>还没有本地会话数据</h2>
-                <p>wxflow 已经准备好。先在「数据引擎」捕获并保存微信密钥，再导入消息与联系人；也可以导入 JSON Bundle 开始体验。</p>
-                <ol className="empty-data-steps">
-                  <li><em>01</em><span>在数据引擎捕获并保存本机微信密钥</span></li>
-                  <li><em>02</em><span>导入消息与联系人到本地客户库</span></li>
-                  <li><em>03</em><span>在客户与会话中查看时间线与跟进线索</span></li>
-                </ol>
+                <h2>先连接一个微信账号</h2>
+                <p>连接微信后即可查看会话和选择跟踪对象。</p>
                 <div className="empty-data-actions">
-                  <button type="button" className="primary-cta" onClick={() => setActiveView("engine")}>去数据引擎导入</button>
-                  <button type="button" onClick={() => setActiveView("customers")}>查看客户与会话</button>
+                  <button type="button" className="primary-cta" onClick={() => setActiveView("engine")}>打开设置</button>
                 </div>
               </div>
             </section>
           )}
-          <div className="stat-grid workspace-stats" aria-label="工作台概览">
-            <div className="stat-card accent">
-              <span>本地账号</span>
-              <strong>{formatCompactCount(workspaceAccountCount)}</strong>
-              <small>{hasWorkspaceData ? friendlyAccountName(overview?.activeAccountName, overview?.activeAccountId) : "等待接入微信账号"}</small>
-            </div>
-            <div className="stat-card">
-              <span>联系人</span>
-              <strong>{formatCompactCount(overview?.contactCount ?? 0)}</strong>
-              <small>本机微信通讯录或 JSON 导入</small>
-            </div>
-            <div className="stat-card">
-              <span>会话</span>
-              <strong>{formatCompactCount(overview?.conversationCount ?? 0)}</strong>
-              <small>单聊与群聊，可按账号筛选</small>
-            </div>
-            <div className="stat-card">
-              <span>消息</span>
-              <strong>{formatCompactCount(overview?.messageCount ?? 0)}</strong>
-              <small>本地只读保存，保留来源</small>
-            </div>
-          </div>
-          <div className="insight-strip" aria-label="互动队列概览">
-            <button type="button" className="insight-card warn" onClick={() => setActiveView("engagement")}>
-              <span>待确认策略</span>
-              <strong>{pendingEngagementPlans.length}</strong>
-              <small>审核通过后才会进入受限队列</small>
-            </button>
-            <button type="button" className="insight-card" onClick={() => setActiveView("engagement")}>
-              <span>未读通知</span>
-              <strong>{engagementNotifications.length}</strong>
-              <small>互动与投递提醒</small>
-            </button>
-            <button type="button" className="insight-card" onClick={() => setActiveView("engagement")}>
-              <span>待发送队列</span>
-              <strong>{engagementReadiness ? engagementReadiness.queue.queued + engagementReadiness.queue.sending : "—"}</strong>
-              <small>{engagementReadiness ? `已确认送达 ${engagementReadiness.queue.sent} 条` : "正在读取服务状态"}</small>
-            </button>
-          </div>
-          <div className="workspace-grid">
-            <section className="workspace-panel recent-panel">
-              <div className="section-heading">
-                <div>
-                  <p className="eyebrow">RECENT CONVERSATIONS</p>
-                  <h2>最近会话</h2>
+          {hasWorkspaceData && (
+            <>
+              <section className="tracking-account-summary" aria-label="当前微信账号">
+                <span className={`conversation-avatar tone-${conversationTone(activeWorkspaceAccount?.id || "wechat")}`}>
+                  {Array.from(friendlyAccountName(activeWorkspaceAccount?.displayName, activeWorkspaceAccount?.sourceAccountId))[0]?.toUpperCase() || "微"}
+                </span>
+                <div className="tracking-account-copy">
+                  <strong>{friendlyAccountName(activeWorkspaceAccount?.displayName, activeWorkspaceAccount?.sourceAccountId)}</strong>
+                  <small>最近同步：{overview?.lastSyncAt ? formatFullDateTime(overview.lastSyncAt) : "尚未同步"}</small>
                 </div>
-                <button type="button" className="secondary-button" onClick={() => setActiveView("customers")}>查看全部会话</button>
-              </div>
-              {overview && overview.recentConversations.length > 0 ? (
-                <div className="recent-conversation-list">
-                  {overview.recentConversations.slice(0, 6).map((item) => (
-                    <button
-                      type="button"
-                      className="recent-conversation"
-                      key={item.id}
-                      onClick={() => openConversation(item.accountId, item.id)}
-                    >
-                      <span className={`conversation-avatar tone-${conversationTone(item.id)}`}>
-                        {conversationInitial(conversationTitle(item), item.conversationType)}
-                      </span>
-                      <span className="recent-conversation-main">
-                        <span className="recent-conversation-top">
-                          <strong>{conversationTitle(item)}</strong>
-                          <em>{item.conversationType === "group" ? "群聊" : item.conversationType === "direct" ? "单聊" : "会话"}</em>
-                          <time>{formatRelativeTime(item.lastMessageAt)}</time>
-                        </span>
-                        <span className="recent-conversation-preview">{cleanMessagePreview(item.lastMessagePreview)}</span>
-                      </span>
-                      <span className="recent-conversation-count">{formatCompactCount(item.messageCount)} 条</span>
-                    </button>
-                  ))}
-                </div>
-              ) : (
-                <div className="inline-empty-state">
-                  <span className="inline-empty-icon" aria-hidden="true">···</span>
-                  <div>
-                    <strong>还没有已导入的会话</strong>
-                    <p>在数据引擎导入微信消息后，最近的沟通会显示在这里。</p>
-                  </div>
-                  <button type="button" onClick={() => setActiveView("engine")}>去导入数据</button>
-                </div>
-              )}
-            </section>
-            <aside className="workspace-panel account-spotlight">
-              <p className="eyebrow">ACTIVE SOURCE</p>
-              <h2>当前数据源</h2>
-              {overview?.activeAccountName ? (
-                <>
-                  <div className="source-card">
-                    <span className={`conversation-avatar tone-${conversationTone(overview.activeAccountId || overview.activeAccountName)}`}>
-                      {Array.from(friendlyAccountName(overview.activeAccountName, overview.activeAccountId))[0]?.toUpperCase() || "微"}
-                    </span>
-                    <div title={overview.activeAccountId || undefined}>
-                      <strong>{friendlyAccountName(overview.activeAccountName, overview.activeAccountId)}</strong>
-                      <span>{overview.activeAccountSource === "wechat-native" ? "本机微信 · 只读导入" : overview.activeAccountSource || "本地数据源"}</span>
-                    </div>
-                    <em className="source-state">已接入</em>
-                  </div>
-                  <dl className="source-facts">
-                    <div><dt>联系人</dt><dd>{formatCompactCount(overview.contactCount)}</dd></div>
-                    <div><dt>会话</dt><dd>{formatCompactCount(overview.conversationCount)}</dd></div>
-                    <div><dt>消息</dt><dd>{formatCompactCount(overview.messageCount)}</dd></div>
-                  </dl>
-                  <p className="source-note">
-                    最近同步：{overview.lastSyncAt ? formatFullDateTime(overview.lastSyncAt) : "刚刚完成导入"}
-                  </p>
-                </>
-              ) : (
-                <p className="source-empty">还没有接入账号。打开数据引擎扫描并导入本机微信数据。</p>
-              )}
-              <div className="source-actions">
-                <button type="button" onClick={() => setActiveView("customers")}>查看客户会话</button>
-                <button type="button" onClick={() => setActiveView("engine")}>打开数据引擎</button>
-              </div>
-            </aside>
-          </div>
-          <div className="quick-actions" aria-label="快捷入口">
-            <button type="button" onClick={() => setActiveView("engagement")}>
-              审核待确认策略
-              {pendingEngagementPlans.length > 0 && <em>{pendingEngagementPlans.length}</em>}
-            </button>
-            <button type="button" onClick={() => setActiveView("customers")}>查看客户会话</button>
-            <button type="button" onClick={() => setActiveView("engine")}>扫描本机微信数据</button>
-          </div>
-          <div className="panel-grid">
-            <section id="runtime" className="status-panel">
-              <div className="section-heading">
-                <div>
-                  <p className="eyebrow">RUNTIME</p>
-                  <h2>本地服务</h2>
-                </div>
-                <span className={status?.state === "running" ? "status-dot" : "status-dot pending"} />
-              </div>
-              {error ? (
-                <p className="error-text">读取服务状态失败：{error}</p>
-              ) : status ? (
-                <div className="status-grid">
-                  <StatusItem label="运行模式" value={status.mode} />
-                  <StatusItem label="应用状态" value={status.state} />
-                  <StatusItem label="本地数据库" value={status.database} />
-                  <StatusItem label="MCP 服务" value={status.mcp} />
-                </div>
-              ) : (
-                <p className="muted">正在读取本地服务状态…</p>
-              )}
-            </section>
-
-            {connection && (
-              <section id="mcp" className="connection-panel">
-                <div className="section-heading">
-                  <div>
-                    <p className="eyebrow">MODEL CONTEXT PROTOCOL</p>
-                    <h2>本地 MCP 连接</h2>
-                  </div>
-                  <span className="connection-state">仅本机可访问</span>
-                </div>
-                <div className="connection-field">
-                  <span>Endpoint</span>
-                  <code>{connection.endpoint}</code>
-                </div>
-                <div className="connection-field token-field">
-                  <span>访问 Token</span>
-                  <code>{tokenVisible ? connection.token : "••••••••••••••••"}</code>
-                  <div className="token-actions">
-                    <button type="button" onClick={() => setTokenVisible((visible) => !visible)} aria-label={tokenVisible ? "隐藏 Token" : "显示 Token"}>
-                      {tokenVisible ? "隐藏 Token" : "显示 Token"}
-                    </button>
-                    <button type="button" onClick={copyToken}>复制 Token</button>
-                  </div>
-                </div>
-                <p className="connection-note">
-                  Token 保存在本机应用数据目录的 mcp.token 文件中。不要分享给其他人。
-                </p>
+                <dl className="tracking-account-counts">
+                  <div><dt>跟踪客户</dt><dd>{trackedCustomerCount}</dd></div>
+                  <div><dt>跟踪群聊</dt><dd>{trackedGroupCount}</dd></div>
+                </dl>
+                <button type="button" onClick={() => activeWorkspaceAccount && void openTrackingSetup(activeWorkspaceAccount.id)}>
+                  {trackingRecords.length ? "管理跟踪对象" : "选择跟踪对象"}
+                </button>
               </section>
-            )}
-          </div>
-          <section id="import" className="import-panel">
-            <div className="section-heading">
-              <div>
-                <p className="eyebrow">LOCAL DATA INGESTION</p>
-                <h2>导入微信会话</h2>
-              </div>
-              <span className="connection-state">本地处理</span>
-            </div>
-            <p className="import-description">
-              选择符合 wxflow JSON Bundle v1 格式的文件。数据会先校验，再写入本机 SQLite；不会上传到云端，也不会修改微信。
-            </p>
-            <label className={importing ? "import-button disabled" : "import-button"}>
-              {importing ? "正在导入…" : "选择 JSON 文件"}
-              <input type="file" accept=".json,application/json" disabled={importing} onChange={handleImport} />
-            </label>
-            {importMessage && <p className="import-success">{importMessage}</p>}
-            {importError && <p className="error-text">{importError}</p>}
-          </section>
-          <section className="next-step">
-            <div className="next-icon">01</div>
-            <div>
-              <h3>连接微信数据源</h3>
-              <p>自研数据引擎已具备账号发现、数据库快照、SQLCipher 只读打开和结构指纹识别；macOS Apple Silicon 可对调试签名副本捕获本机密钥并逐库校验，官方原版微信受 Hardened Runtime 保护，需使用调试副本。</p>
-            </div>
-            <span className="coming-soon">macOS ARM64 已支持捕获</span>
-          </section>
+
+              <section className="workspace-panel priority-work-panel">
+                <div className="section-heading">
+                  <h2>待办</h2>
+                </div>
+                {pendingInsightCount + engagementReviewCount + openTaskCount + pendingDeliveryHolds.length > 0 ? <div className="priority-work-list">
+                  {pendingInsightCount > 0 && <button type="button" onClick={() => setActiveView("ai")}><span><strong>审核分析报告</strong></span><em className="attention-count">{pendingInsightCount}</em></button>}
+                  {engagementReviewCount > 0 && <button type="button" onClick={() => setActiveView("tasks")}><span><strong>审核策略</strong></span><em className="attention-count">{engagementReviewCount}</em></button>}
+                  {openTaskCount > 0 && <button type="button" onClick={() => setActiveView("tasks")}><span><strong>处理人工提醒</strong></span><em className="attention-count">{openTaskCount}</em></button>}
+                  {pendingDeliveryHolds.length > 0 && (
+                    <button type="button" onClick={() => setActiveView("engagement")}>
+                      <span><strong>核对任务结果</strong></span>
+                      <em className="attention-count">{pendingDeliveryHolds.length}</em>
+                    </button>
+                  )}
+                </div> : <p className="panel-empty">暂无待办</p>}
+              </section>
+
+              <section className="workspace-panel tracking-activity-panel">
+                <div className="section-heading">
+                  <h2>最近动态</h2>
+                  <button type="button" onClick={() => setActiveView("tasks")}>查看全部</button>
+                </div>
+                {trackingRecordsLoading && trackingRecords.length === 0 ? (
+                  <p className="panel-empty">正在读取跟踪对象状态…</p>
+                ) : trackingRecords.length > 0 ? (
+                  <div className="tracking-record-list compact">
+                    {trackingRecords.slice(0, 6).map((record) => (
+                      <article className="tracking-record-row" key={record.conversationId}>
+                        <ConversationAvatar id={record.conversationId} title={friendlyConversationName(record.title, record.conversationType)} conversationType={record.conversationType} avatarUrl={record.avatarUrl} />
+                        <div className="tracking-record-copy">
+                          <div><strong>{friendlyConversationName(record.title, record.conversationType)}</strong><em>{record.conversationType === "group" ? "群聊" : "客户"}</em><time>{formatRelativeTime(record.lastMessageAt)}</time></div>
+                          <p>{record.latestSummary || record.lastMessagePreview || "等待新的聊天记录"}</p>
+                        </div>
+                        <div className="tracking-record-signals">
+                          {record.pendingInsightCount > 0 && <span>{record.pendingInsightCount} 条待审核</span>}
+                          {record.openTaskCount > 0 && <span>{record.openTaskCount} 项跟进</span>}
+                          {!record.pendingInsightCount && !record.openTaskCount && <small>{record.lastAnalysisStatus ? `最近外部 AI 报告：${analysisStatusLabel(record.lastAnalysisStatus)}` : "暂无外部 AI 报告"}</small>}
+                        </div>
+                        <button type="button" onClick={() => openConversation(record.accountId, record.conversationId, record.conversationType)}>查看</button>
+                      </article>
+                    ))}
+                  </div>
+                ) : (
+                  <div className="tracking-empty">
+                    <strong>还没有跟踪对象</strong>
+                    <button type="button" className="primary-cta" onClick={() => activeWorkspaceAccount && void openTrackingSetup(activeWorkspaceAccount.id)}>开始选择</button>
+                  </div>
+                )}
+              </section>
+            </>
+          )}
         </div>
 
+        <div className="view analysis-view" hidden={activeView !== "ai"}>
+          <header className="page-title-row daily-report-title">
+            <div>
+              <h1>今日分析报告</h1>
+              <time>{todayDateLabel}</time>
+            </div>
+            <div className="page-actions">
+              {accounts.length > 1 && <select aria-label="微信账号" value={aiAccountId} onChange={(event) => void loadDailyReport(event.target.value)}>{accounts.map((account) => <option key={account.id} value={account.id}>{friendlyAccountName(account.displayName, account.sourceAccountId)}</option>)}</select>}
+              <button type="button" disabled={!aiAccountId || dailyReportLoading} onClick={() => void loadDailyReport(aiAccountId)}>{dailyReportLoading ? "读取中…" : "刷新"}</button>
+            </div>
+          </header>
+
+          {aiError && <p className="error-text">{humanizeRuntimeError(aiError)}</p>}
+          {aiNotice && <p className="import-success">{aiNotice}</p>}
+
+          {dailyReportLoading && dailyReportEntries.length === 0 ? (
+            <section className="analysis-report-empty"><p>正在读取今日报告…</p></section>
+          ) : !dailyReport ? (
+            <section className="analysis-report-empty"><h2>今天还没有分析报告</h2></section>
+          ) : (
+            <article className="analysis-report-sheet daily-report-sheet">
+              <header className="daily-report-command">
+                <div>
+                  <span className={dailyReport.status === "published" ? "report-state published" : "report-state"}>{dailyReport.status === "published" ? "已发布" : "草稿"}</span>
+                  <p>{todayCustomerReports.length} 位客户 · {todayGroupReports.length} 个群聊 · {todayInsightCount} 条画像与洞察{todayStrategies.length ? ` · ${todayStrategies.length} 个策略` : ""}</p>
+                  {dailyReportUpdatedAt && <time>更新于 {dailyReportUpdatedAt.toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit" })}</time>}
+                </div>
+                <div className="report-primary-actions">
+                  {dailyReport.status === "draft" && !dailyReportEditing && <button type="button" disabled={dailyReportSaving} onClick={() => { setDailyReportDraft(dailyReport.contentMarkdown); setDailyReportEditing(true); }}>修改报告</button>}
+                  {dailyReport.status === "draft" && dailyReportEditing && <button type="button" disabled={dailyReportSaving} onClick={() => { setDailyReportDraft(dailyReport.contentMarkdown); setDailyReportEditing(false); }}>取消</button>}
+                  {dailyReport.status === "draft" && dailyReportEditing && <button type="button" disabled={dailyReportSaving || !dailyReportDraft.trim()} onClick={() => void saveDailyReport()}>{dailyReportSaving ? "保存中…" : "保存草稿"}</button>}
+                  {dailyReport.status === "draft" && <button type="button" className="primary-cta" disabled={dailyReportSaving} onClick={() => void publishDailyReport()}>{dailyReportSaving ? "处理中…" : "确认发布"}</button>}
+                </div>
+              </header>
+              {dailyReportEditing ? (
+                <textarea className="daily-report-editor" aria-label="报告正文" value={dailyReportDraft} onChange={(event) => setDailyReportDraft(event.target.value)} />
+              ) : (
+                <ReportMarkdown content={dailyReport.contentMarkdown} />
+              )}
+
+              <details className="report-evidence">
+                <summary>查看分析依据</summary>
+                {[...todayCustomerReports, ...todayGroupReports].map(({ record, workspace }) => {
+                  const isGroup = record.conversationType === "group";
+                  const candidates = (isGroup ? workspace.groupInsights : workspace.insightCandidates).filter((item) => isTodayValue(item.createdAt));
+                  return <section key={record.conversationId}>
+                    <header><strong>{friendlyConversationName(record.title, isGroup ? "group" : "direct")}</strong><button type="button" onClick={() => openConversation(record.accountId, record.conversationId, isGroup ? "group" : "direct")}>查看会话</button></header>
+                    {candidates.map((candidate) => <details key={candidate.id}><summary>{insightTypeLabel(candidate.candidateType)}：{candidate.description}</summary><ul className="evidence-list">{candidate.evidence.map((evidence) => <li key={candidate.id + evidence.messageId + evidence.role}><p>{evidence.excerpt || "非文本消息"}</p><small>{formatFullDateTime(evidence.createdAt)}</small></li>)}</ul></details>)}
+                  </section>;
+                })}
+              </details>
+            </article>
+          )}
+        </div>
         <div className="view" hidden={activeView !== "engagement"}>
+          <header className="page-title-row">
+            <h1>策略审核</h1>
+          </header>
           <section id="engagement" className="status-panel engagement-panel">
             <div className="section-heading">
-              <div><p className="eyebrow">ENGAGEMENT</p><h2>客户互动与待确认策略</h2></div>
-              <span className="connection-state">{pendingEngagementPlans.length} 项策略 · {engagementNotifications.length} 条通知</span>
-            </div>
-            <p className="muted">助手可在后台生成批量互动方案；你只需审核策略范围和抽样内容。未确认的方案不会发送。确认后进入受限队列，不代表已经送达。</p>
-
-            <div className="engagement-summary-grid">
-              <div className="engagement-stat">
-                <span>自动化环境</span>
-                <strong>{wechatAutomationReadiness ? (wechatAutomationReadiness.readyForUiInspection ? "可界面探测" : "尚未就绪") : "检测中"}</strong>
-                <small>{wechatAutomationReadiness ? `平台 ${wechatAutomationReadiness.platform}` : "正在读取环境状态"}</small>
-              </div>
-              <div className="engagement-stat">
-                <span>微信发送通道</span>
-                <strong>{engagementReadiness ? (engagementReadiness.automaticSendReady ? "已登记能力" : "尚未接通") : "读取中"}</strong>
-                <small>当前不会自动发送消息</small>
-              </div>
-              <div className="engagement-stat warn">
-                <span>待确认策略</span>
-                <strong>{pendingEngagementPlans.length}</strong>
-                <small>整批审核后才会进入受限队列</small>
-              </div>
-              <div className="engagement-stat">
-                <span>人工核对</span>
-                <strong>{pendingDeliveryHolds.length}</strong>
-                <small>发送结果待核实的任务</small>
-              </div>
+              <div><h2>审核队列</h2></div>
+              <span className="connection-state">{engagementReviewCount} 项待审核 · {engagementNotifications.length} 条通知</span>
             </div>
 
+            {engagementNotice && <p className="import-success">{engagementNotice}</p>}
+
+            <details className="advanced-diagnostics">
+              <summary>高级诊断与发送通道状态</summary>
             {wechatAutomationReadiness && (
               <div className="automation-panel">
                 <div className="automation-panel-head">
                   <div>
-                    <p className="eyebrow">WECHAT AUTOMATION</p>
                     <h3>本机微信自动化环境</h3>
                   </div>
                   <span className={wechatAutomationReadiness.readyForUiInspection ? "status-pill ok" : "status-pill warn"}>
@@ -2109,7 +3348,6 @@ export default function App() {
               <div className="automation-panel">
                 <div className="automation-panel-head">
                   <div>
-                    <p className="eyebrow">WECHAT DELIVERY</p>
                     <h3>微信发送通道</h3>
                   </div>
                   <span className={engagementReadiness.automaticSendReady ? "status-pill ok" : "status-pill warn"}>
@@ -2127,9 +3365,10 @@ export default function App() {
                 <p className="automation-note">当前平台：{engagementReadiness.hostPlatform}。即使策略已批准，发送执行器仍保持关闭；不会把排队状态误报为发送成功。</p>
               </div>
             )}
+            </details>
 
             {pendingDeliveryHolds.length > 0 && (
-              <section className="engagement-section">
+              <section className="engagement-section delivery-holds-section">
                 <div className="engagement-section-head">
                   <h3>需要人工核对的发送任务</h3>
                   <span className="count-pill">{pendingDeliveryHolds.length}</span>
@@ -2165,10 +3404,10 @@ export default function App() {
               </section>
             )}
 
-            {engagementError && <p className="error-text">{engagementError}</p>}
+            {engagementError && <p className="error-text">{humanizeRuntimeError(engagementError)}</p>}
 
             {engagementNotifications.length > 0 && (
-              <section className="engagement-section">
+              <section className="engagement-section notification-section">
                 <div className="engagement-section-head">
                   <h3>通知</h3>
                   <span className="count-pill">{engagementNotifications.length}</span>
@@ -2189,9 +3428,9 @@ export default function App() {
               </section>
             )}
 
-            <section className="engagement-section">
+            <section className="engagement-section strategy-review-section">
               <div className="engagement-section-head">
-                <h3>互动策略</h3>
+                <h3>待审核策略与已授权批次</h3>
                 <span className="count-pill">{pendingEngagementPlans.length}</span>
               </div>
               {pendingEngagementPlans.length > 0 ? (
@@ -2232,10 +3471,10 @@ export default function App() {
                 </div>
               ) : (
                 <div className="inline-empty-state">
-                  <span className="inline-empty-icon" aria-hidden="true">✓</span>
+                  <span className="inline-empty-icon" aria-hidden="true">无</span>
                   <div>
                     <strong>目前没有待确认的互动策略</strong>
-                    <p>助手生成新的批量互动方案后会显示在这里，审核前不会发送。</p>
+                    <p>外部 AI 通过 MCP 提交新的批量策略后会显示在这里，审核前不会进入执行队列。</p>
                   </div>
                   <button type="button" onClick={() => setActiveView("customers")}>查看客户会话</button>
                 </div>
@@ -2246,7 +3485,6 @@ export default function App() {
               <section className="engagement-preview">
                 <div className="engagement-section-head">
                   <div>
-                    <p className="eyebrow">PLAN PREVIEW</p>
                     <h3>方案预览：{engagementPreview.title}</h3>
                   </div>
                   <span className="count-pill">已加载 {engagementPreview.items.length} 条</span>
@@ -2305,53 +3543,165 @@ export default function App() {
                 </div>
                 {engagementPreview.status === "pending_approval" && (
                   <div className="engagement-actions preview-approval-actions">
-                    <button type="button" disabled={engagementBusy} onClick={() => void reviewEngagementPlan(engagementPreview.planId, "approve")}>确认整批策略并排队</button>
+                    <button type="button" disabled={engagementBusy} onClick={() => void reviewEngagementPlan(engagementPreview.planId, "approve")}>通过整批策略并自动执行</button>
                     <button type="button" disabled={engagementBusy} onClick={() => void reviewEngagementPlan(engagementPreview.planId, "reject")}>拒绝整批策略</button>
                   </div>
                 )}
-                <p className="automation-note">确认范围是整批不可变方案，不是当前页。发送执行器与微信发送适配器尚未接通，当前不会实际发送。</p>
               </section>
             )}
           </section>
         </div>
 
-        <div className="view" hidden={activeView !== "customers"}>
-          <section id="accounts" className="status-panel accounts-panel">
-            <div className="section-heading">
-              <div><p className="eyebrow">WECHAT ACCOUNTS</p><h2>微信账号</h2></div>
-              <span className="connection-state">{accounts.length} 个账号</span>
+        <div className="view task-view" hidden={activeView !== "tasks"}>
+          <header className="page-title-row">
+            <h1>任务</h1>
+            <div className="page-actions">
+              <button type="button" disabled={tasksLoading} onClick={() => void loadCustomerTasks()}>{tasksLoading ? "刷新中…" : "刷新"}</button>
             </div>
-            {accounts.length === 0 ? (
-              <p className="muted">尚无已导入账号。导入包含多个账号的 Bundle 后，会分别显示在这里。</p>
-            ) : (
-              <div className="account-list">
-                {accounts.map((account) => (
-                  <article className="account-row" key={account.id}>
-                    <div className="account-main">
-                      <strong>{friendlyAccountName(account.displayName, account.sourceAccountId)}</strong>
-                      <span>
-                        {account.sourceType}
-                        {account.sourceInstanceId && account.sourceInstanceId !== account.sourceAccountId ? ` · 实例 ${account.sourceInstanceId}` : ""}
-                        {" · "}
-                        {account.sourceAccountId}
-                      </span>
+          </header>
+
+          <div className="task-manager-toolbar">
+            <div className="task-filter-tabs" role="tablist" aria-label="任务状态">
+              <button type="button" role="tab" aria-selected={taskViewFilter === "all"} className={taskViewFilter === "all" ? "active" : ""} onClick={() => setTaskViewFilter("all")}>全部 <span>{allTaskRows.length}</span></button>
+              <button type="button" role="tab" aria-selected={taskViewFilter === "needs_action"} className={taskViewFilter === "needs_action" ? "active" : ""} onClick={() => setTaskViewFilter("needs_action")}>待处理 <span>{taskCounts.needs_action}</span></button>
+              <button type="button" role="tab" aria-selected={taskViewFilter === "active"} className={taskViewFilter === "active" ? "active" : ""} onClick={() => setTaskViewFilter("active")}>执行中 <span>{taskCounts.active}</span></button>
+              <button type="button" role="tab" aria-selected={taskViewFilter === "completed"} className={taskViewFilter === "completed" ? "active" : ""} onClick={() => setTaskViewFilter("completed")}>已完成 <span>{taskCounts.completed}</span></button>
+            </div>
+            <div className="task-toolbar-spacer" />
+            <input className="task-search" type="search" aria-label="搜索任务" placeholder="搜索客户或任务" value={taskSearch} onChange={(event) => setTaskSearch(event.target.value)} />
+            <select aria-label="微信账号" value={taskAccountId} onChange={(event) => { const value = event.target.value; setTaskAccountId(value); void loadCustomerTasks(value, ""); }}>
+              <option value="">全部账号</option>
+              {accounts.map((account) => <option key={account.id} value={account.id}>{friendlyAccountName(account.displayName, account.sourceAccountId)}</option>)}
+            </select>
+          </div>
+
+          {tasksLoading && !hasTaskActivity ? (
+            <section className="task-page-empty"><p>正在读取任务…</p></section>
+          ) : !hasTaskActivity ? (
+            <section className="task-page-empty">
+              <h2>暂无任务</h2>
+            </section>
+          ) : (
+            <section className="task-unified-list" aria-label="任务列表">
+              <div className="task-list-heading" aria-hidden="true"><span>任务</span><span>状态</span><span>操作</span></div>
+              {visibleTaskRows.map((row) => {
+                if (row.kind === "plan") {
+                  const plan = row.data;
+                  return (
+                    <article className="task-unified-row" key={`plan-${row.id}`}>
+                      <span className="task-kind">策略审核</span>
+                      <div className="task-unified-main">
+                        <strong>{plan.title}</strong>
+                        <p>{plan.objective}</p>
+                        <small>{plan.recipientCount.toLocaleString("zh-CN")} 位客户 · {formatRelativeTime(plan.createdAt)}</small>
+                      </div>
+                      <span className={`status-pill ${plan.status === "pending_approval" ? "warn" : ""}`}>{plan.status === "pending_approval" ? "待审核" : "已暂停"}</span>
+                      <div className="task-row-actions">
+                        <button type="button" className={plan.status === "pending_approval" ? "primary-cta" : ""} onClick={() => void openEngagementPreview(plan.planId)}>{plan.status === "pending_approval" ? "审核" : "查看"}</button>
+                        {plan.status === "paused" && <button type="button" disabled={engagementBusy} onClick={() => void controlEngagementPlan(plan.planId, "resume")}>恢复</button>}
+                      </div>
+                    </article>
+                  );
+                }
+                if (row.kind === "execution") {
+                  const item = row.data;
+                  const hold = deliveryHoldByItemId.get(item.itemId);
+                  return (
+                    <article className="task-unified-row" key={`execution-${row.id}`}>
+                      <span className="task-kind automatic">自动执行</span>
+                      <div className="task-unified-main">
+                        <strong>{item.contactName}</strong>
+                        <p>{item.messageText}</p>
+                        <small>{item.planTitle} · {item.scheduledAt ? `计划 ${formatFullDateTime(item.scheduledAt)}` : formatRelativeTime(item.updatedAt)}</small>
+                        {item.lastError && <small className="task-row-error">{item.lastError}</small>}
+                      </div>
+                      <span className={`status-pill ${item.status === "sent" ? "ok" : item.status === "failed" ? "warn" : ""}`}>{executionStatusLabel(item.status, Boolean(hold))}</span>
+                      <div className="task-row-actions">
+                        <button type="button" onClick={() => openConversation(item.accountId, item.conversationId, "direct")}>会话</button>
+                        {hold?.resolution === "pending" && <button type="button" className="primary-cta" disabled={engagementBusy} onClick={() => void reconcileDeliveryHold(item.itemId, "sent")}>已发送</button>}
+                        {hold?.resolution === "pending" && <button type="button" disabled={engagementBusy} onClick={() => void reconcileDeliveryHold(item.itemId, "not_sent")}>未发送</button>}
+                        {hold?.resolution === "reconciled_not_sent" && <button type="button" className="primary-cta" disabled={engagementBusy} onClick={() => void retryReconciledDelivery(item.itemId)}>重新执行</button>}
+                      </div>
+                    </article>
+                  );
+                }
+                const task = row.data;
+                return (
+                  <article className="task-unified-row" key={`followup-${row.id}`}>
+                    <span className="task-kind secondary">人工跟进</span>
+                    <div className="task-unified-main">
+                      <strong>{task.title}</strong>
+                      <p>{task.contactName || "客户"} · {task.suggestedAction}</p>
+                      <small>{task.dueAt ? `截止 ${formatFullDateTime(task.dueAt)}` : formatRelativeTime(task.updatedAt || task.createdAt)}</small>
                     </div>
-                    <span className={account.archivedAt ? "account-state" : account.syncState === "completed" ? "account-state complete" : account.syncState === "failed" ? "account-state failed" : "account-state"}>{accountSyncStateLabel(account)}</span>
-                    <button type="button" className="secondary-button" onClick={() => void toggleAccountArchive(account)}>{account.archivedAt ? "恢复账号" : "归档账号"}</button>
-                    {account.archivedAt && <p className="muted account-error">归档于 {account.archivedAt}；本地消息和客户历史均保留。</p>}
-                    {account.syncState === "running" && account.syncStage && <small className="muted">同步阶段：{({ contacts: "联系人", conversations: "会话", messages: "消息" } as Record<string, string>)[account.syncStage] ?? account.syncStage}</small>}
-                     {account.lastSyncError && <p className="error-text account-error">{account.lastSyncError}</p>}
+                    <span className="status-pill">{taskStatusLabel(task.status)}</span>
+                    <div className="task-row-actions">
+                      {task.conversationId && <button type="button" onClick={() => openConversation(task.accountId || "", task.conversationId || "", "direct")}>会话</button>}
+                      {(task.status === "suggested" || task.status === "snoozed") && <button type="button" className="primary-cta" disabled={taskUpdatingId === task.id} onClick={() => void updateCustomerTask(task.id, "planned")}>开始</button>}
+                      {task.status === "planned" && <button type="button" className="primary-cta" disabled={taskUpdatingId === task.id} onClick={() => void updateCustomerTask(task.id, "completed")}>完成</button>}
+                      {task.status === "planned" && <button type="button" disabled={taskUpdatingId === task.id} onClick={() => void updateCustomerTask(task.id, "snoozed")}>稍后</button>}
+                      {!(["completed", "dismissed"].includes(task.status)) && <button type="button" className="quiet-action" disabled={taskUpdatingId === task.id} onClick={() => void updateCustomerTask(task.id, "dismissed")}>忽略</button>}
+                    </div>
                   </article>
-                ))}
-              </div>
-            )}
-          </section>
-          <section id="timeline" className="status-panel timeline-panel">
-            <div className="section-heading">
-              <div><p className="eyebrow">CUSTOMER CONVERSATIONS</p><h2>客户会话时间线</h2></div>
-              <span className="connection-state">本地只读</span>
+                );
+              })}
+              {visibleTaskRows.length === 0 && <div className="task-filter-empty">没有符合条件的任务</div>}
+            </section>
+          )}
+          {!engagementReadiness?.automaticSendReady && accountExecutionItems.some((item) => item.status === "queued") && (
+            <p className="task-queue-warning">自动执行尚未接通，已批准任务会保留在待执行状态。</p>
+          )}
+          {tasksError && <p className="error-text">{humanizeRuntimeError(tasksError)}</p>}
+
+          {engagementPreview && activeView === "tasks" && (
+            <div className="task-detail-backdrop" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) setEngagementPreview(null); }}>
+              <section className="task-detail-panel" role="dialog" aria-modal="true" aria-label="策略审核">
+                <header className="task-detail-header">
+                  <div><span>策略审核</span><h2>{engagementPreview.title}</h2></div>
+                  <button type="button" aria-label="关闭" onClick={() => setEngagementPreview(null)}>关闭</button>
+                </header>
+                <div className="task-detail-body">
+                  <dl className="task-detail-summary">
+                    <div><dt>目标</dt><dd>{engagementPreview.objective}</dd></div>
+                    <div><dt>依据</dt><dd>{engagementPreview.rationale}</dd></div>
+                    <div><dt>范围</dt><dd>{engagementPreview.recipientCount.toLocaleString("zh-CN")} 位客户</dd></div>
+                    <div><dt>执行节奏</dt><dd>每天最多 {engagementPreview.maxPerDay} 条，每小时最多 {engagementPreview.maxPerHour} 条</dd></div>
+                  </dl>
+                  <div className="task-preview-toolbar">
+                    <strong>执行内容</strong>
+                    <input aria-label="筛选客户" placeholder="筛选客户" value={engagementRecipientQuery} onChange={(event) => setEngagementRecipientQuery(event.target.value)} />
+                    <button type="button" disabled={engagementBusy} onClick={() => void openEngagementPreview(engagementPreview.planId, 0)}>筛选</button>
+                  </div>
+                  <div className="task-preview-list">
+                    {engagementPreview.items.map((item) => (
+                      <article key={item.itemId}>
+                        <div><strong>{item.recipientName}</strong><small>{item.rationale}</small></div>
+                        <p>{item.messageText}</p>
+                      </article>
+                    ))}
+                    {engagementPreview.items.length === 0 && <div className="task-filter-empty">没有符合条件的客户</div>}
+                  </div>
+                </div>
+                <footer className="task-detail-footer">
+                  <span>{engagementPreview.totalMatching.toLocaleString("zh-CN")} 条</span>
+                  <div>
+                    {engagementPreview.status === "pending_approval" && <button type="button" disabled={engagementBusy} onClick={() => void reviewEngagementPlan(engagementPreview.planId, "reject")}>拒绝</button>}
+                    {engagementPreview.status === "pending_approval" && <button type="button" className="primary-cta" disabled={engagementBusy} onClick={() => void reviewEngagementPlan(engagementPreview.planId, "approve")}>通过并开始执行</button>}
+                  </div>
+                </footer>
+              </section>
             </div>
-            <p className="import-description">按账号查看已导入的会话。消息正文、发送方向、时间和已关联附件来自本地客户库；不会读取或修改微信原始数据。</p>
+          )}
+        </div>
+
+        <div className="view customer-view" hidden={activeView !== "customers" && activeView !== "groups"}>
+          <header className="page-title-row customer-title-row">
+            <h1>{activeView === "groups" ? "群聊" : "客户"}</h1>
+            <div className="page-actions">
+              <button type="button" onClick={() => activeWorkspaceAccount && void openTrackingSetup(activeWorkspaceAccount.id)}>管理跟踪对象</button>
+            </div>
+          </header>
+          <section id="timeline" className="status-panel timeline-panel customer-timeline">
             <div className="timeline-controls inbox-toolbar">
               <label>
                 <span>微信账号</span>
@@ -2359,54 +3709,35 @@ export default function App() {
                   <option value="">选择本地账号</option>
                   {accounts.map((account) => (
                     <option key={account.id} value={account.id}>
-                      {friendlyAccountName(account.displayName, account.sourceAccountId) + (isRawWechatIdentifier(account.displayName) ? "（" + shortIdentifier(account.sourceAccountId) + "）" : "") + " · " + (account.archivedAt ? "已归档 · " : "") + account.sourceType}
+                      {friendlyAccountName(account.displayName, account.sourceAccountId) + " · " + (account.archivedAt ? "已归档 · " : "") + account.sourceType}
                     </option>
                   ))}
                 </select>
               </label>
-              <label>
-                <span>会话</span>
-                <select value={selectedLocalConversationId} onChange={(event) => void loadLocalTimeline(event.target.value)} disabled={!localConversations.length}>
-                  <option value="">选择会话</option>
-                  {localConversations.map((conversation) => (
-                    <option key={conversation.id} value={conversation.id}>
-                      {conversationTitle(conversation) + " · " + conversation.messageCount + " 条"}
-                    </option>
-                  ))}
-                </select>
+              <label className="inbox-search-field">
+                <span>搜索</span>
+                <input type="search" placeholder={conversationKindFilter === "group" ? "群聊名称或消息" : "客户名称、微信号或消息"} value={conversationSearch} onChange={(event) => setConversationSearch(event.target.value)} />
               </label>
               <button type="button" disabled={!selectedLocalAccountId || timelineLoading} onClick={() => void loadLocalConversations(selectedLocalAccountId, selectedLocalConversationId || undefined)}>
                 {timelineLoading ? "读取中…" : "刷新会话"}
               </button>
             </div>
-            {timelineError && <p className="error-text">{timelineError}</p>}
+            {timelineError && <p className="error-text">{humanizeRuntimeError(timelineError)}</p>}
             {!selectedLocalAccountId && (
               <div className="inline-empty-state">
                 <span className="inline-empty-icon" aria-hidden="true">···</span>
                 <div>
                   <strong>选择一个微信账号开始查看</strong>
-                  <p>{accounts.length ? "从上方选择账号，会话列表会自动加载最新消息。" : "当前还没有已导入账号，请先到数据引擎完成导入。"}</p>
+                  <p>{accounts.length ? "从上方选择账号，聊天列表会自动加载最新消息。" : "当前还没有已连接账号，请先到设置完成连接。"}</p>
                 </div>
-                {!accounts.length && <button type="button" onClick={() => setActiveView("engine")}>去数据引擎</button>}
+                {!accounts.length && <button type="button" onClick={() => setActiveView("engine")}>打开设置</button>}
               </div>
             )}
             {selectedLocalAccountId && (
               <div className="inbox-layout">
                 <aside className="conversation-sidebar" aria-label="会话列表">
-                  <div className="conversation-search">
-                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" aria-hidden="true">
-                      <circle cx="11" cy="11" r="7" /><path d="m20 20-3.5-3.5" />
-                    </svg>
-                    <input
-                      type="search"
-                      placeholder="搜索联系人或消息内容"
-                      value={conversationSearch}
-                      onChange={(event) => setConversationSearch(event.target.value)}
-                    />
-                    {conversationSearch && <button type="button" onClick={() => setConversationSearch("")} aria-label="清除搜索">×</button>}
-                  </div>
                   <div className="conversation-list-meta">
-                    <span>{conversationSearch ? `匹配 ${filteredConversations.length} / ${localConversations.length}` : localConversations.length >= 300 ? `最近 ${localConversations.length} 个会话` : `共 ${localConversations.length} 个会话`}</span>
+                    <span>{conversationSearch ? `匹配 ${filteredConversations.length}` : `共 ${conversationKindFilter === "direct" ? directConversationCount : groupConversationCount} 个`}</span>
                     <small title={selectedAccount?.sourceAccountId || ""}>{selectedAccount ? friendlyAccountName(selectedAccount.displayName, selectedAccount.sourceAccountId) : ""}</small>
                   </div>
                   {conversationsLoading ? (
@@ -2415,15 +3746,15 @@ export default function App() {
                     </div>
                   ) : localConversations.length === 0 ? (
                     <div className="conversation-empty">
-                      <strong>该账号暂时没有会话</strong>
-                      <p>在数据引擎导入微信消息后，会话会按最近活跃时间显示在这里。</p>
-                      <button type="button" onClick={() => setActiveView("engine")}>去导入消息</button>
+                      <strong>该账号暂时没有聊天记录</strong>
+                      <p>在设置中连接并同步微信后，聊天会按最近活跃时间显示在这里。</p>
+                      <button type="button" onClick={() => setActiveView("engine")}>打开设置</button>
                     </div>
                   ) : filteredConversations.length === 0 ? (
                     <div className="conversation-empty">
-                      <strong>没有匹配的会话</strong>
-                      <p>换个关键词试试，或清除搜索查看全部会话。</p>
-                      <button type="button" onClick={() => setConversationSearch("")}>清除搜索</button>
+                      <strong>{conversationSearch ? "没有匹配的聊天" : conversationKindFilter === "direct" ? "还没有客户单聊" : "还没有群聊"}</strong>
+                      <p>{conversationSearch ? "换个关键词试试，或清除搜索查看全部。" : conversationKindFilter === "direct" ? "连接并同步微信后，单聊客户会显示在这里。" : "连接并同步微信后，群聊会显示在这里。"}</p>
+                      {conversationSearch && <button type="button" onClick={() => setConversationSearch("")}>清除搜索</button>}
                     </div>
                   ) : (
                     <div className="conversation-list">
@@ -2438,7 +3769,7 @@ export default function App() {
                             onClick={() => void loadLocalTimeline(conversation.id)}
                             aria-pressed={active}
                           >
-                            <span className={`conversation-avatar tone-${conversationTone(conversation.id)}`}>{conversationInitial(title, conversation.conversationType)}</span>
+                            <ConversationAvatar id={conversation.id} title={title} conversationType={conversation.conversationType} avatarUrl={conversation.avatarUrl} />
                             <span className="conversation-item-main">
                               <span className="conversation-item-top">
                                 <strong>{title}</strong>
@@ -2446,8 +3777,9 @@ export default function App() {
                               </span>
                               <span className="conversation-item-bottom">
                                 <span className="conversation-preview">
+                                  {conversation.wechatAlias ? `微信号 ${conversation.wechatAlias} · ` : ""}
                                   {conversation.lastMessageDirection === "outgoing" ? "我：" : ""}
-                                  {cleanMessagePreview(conversation.lastMessagePreview)}
+                                  {cleanMessagePreview(conversation.lastMessagePreview, conversation.lastMessageType)}
                                 </span>
                                 <em>{formatCompactCount(conversation.messageCount)}</em>
                               </span>
@@ -2463,21 +3795,37 @@ export default function App() {
                   {selectedConversation ? (
                     <>
                       <header className="conversation-thread-head">
-                        <span className={`conversation-avatar tone-${conversationTone(selectedConversation.id)}`}>
-                          {conversationInitial(conversationTitle(selectedConversation), selectedConversation.conversationType)}
-                        </span>
+                        <ConversationAvatar id={selectedConversation.id} title={conversationTitle(selectedConversation)} conversationType={selectedConversation.conversationType} avatarUrl={selectedConversation.avatarUrl} />
                         <div className="conversation-thread-title">
                           <strong>{conversationTitle(selectedConversation)}</strong>
                           <span>
                             {selectedConversation.conversationType === "group" ? "群聊" : selectedConversation.conversationType === "direct" ? "单聊" : selectedConversation.conversationType}
                             <i aria-hidden="true">·</i>
-                            共 {formatCompactCount(selectedConversation.messageCount)} 条消息
+                            {selectedConversation.wechatAlias ? `微信号 ${selectedConversation.wechatAlias}` : `共 ${formatCompactCount(selectedConversation.messageCount)} 条消息`}
+                            {selectedConversation.wechatAlias && <><i aria-hidden="true">·</i>共 {formatCompactCount(selectedConversation.messageCount)} 条消息</>}
                             <i aria-hidden="true">·</i>
                             最近 {formatRelativeTime(selectedConversation.lastMessageAt)}
                           </span>
                         </div>
                         <span className="connection-state">本地只读</span>
                       </header>
+                      {selectedConversation.conversationType === "direct" && (
+                        <section className="customer-profile-panel" aria-label="客户画像">
+                          <header>
+                            <h2>客户画像</h2>
+                            {selectedCustomerProfileUpdatedAt > 0 && <time>更新于 {formatFullDateTime(new Date(selectedCustomerProfileUpdatedAt).toISOString())}</time>}
+                          </header>
+                          {selectedCustomerProfileLoading ? (
+                            <p>正在读取画像…</p>
+                          ) : selectedCustomerProfileItems.length > 0 ? (
+                            <dl>
+                              {selectedCustomerProfileItems.map((item) => <div key={item.id}><dt>{item.label}</dt><dd>{item.value}</dd></div>)}
+                            </dl>
+                          ) : (
+                            <p>暂无已发布画像。</p>
+                          )}
+                        </section>
+                      )}
                       <div className="timeline-list" aria-live="polite" ref={timelineListRef}>
                         {timelineLoading && <div className="thread-loading"><span />正在读取消息…</div>}
                         {!timelineLoading && !localTimeline.length && (
@@ -2491,14 +3839,15 @@ export default function App() {
                             <div className="timeline-day-label"><span>{group.label}</span></div>
                             {group.messages.map((message) => {
                               const mood = message.direction === "outgoing" ? "outgoing" : message.direction === "incoming" ? "incoming" : "";
+                              const presentation = parseMessagePresentation(message.contentText, message.messageType);
                               return (
                                 <article className={`timeline-message ${mood}`.trim()} key={message.id}>
                                   <div className="timeline-message-heading">
-                                    <strong>{isRawWechatIdentifier(message.senderName) ? (message.direction === "outgoing" ? "我方账号" : "微信联系人") : (message.senderName || (message.direction === "outgoing" ? "我方账号" : "发送者未知"))}</strong>
+                                    <strong>{message.senderName || (message.direction === "outgoing" ? "我方账号" : "发送者未知")}</strong>
                                     <span>{messageDirectionLabel(message.direction)} · {messageTypeLabel(message.messageType)}</span>
                                     <time title={formatFullDateTime(message.createdAt)}>{formatClockTime(message.createdAt)}</time>
                                   </div>
-                                  <p className="timeline-body">{messageDisplayText(message)}</p>
+                                  <MessageContent presentation={presentation} hasAttachment={message.attachments.length > 0} />
                                   {!!message.attachments.length && (
                                     <div className="timeline-attachments">
                                       {message.attachments.map((attachment) => {
@@ -2569,25 +3918,185 @@ export default function App() {
         </div>
 
         <div className="view" hidden={activeView !== "engine"}>
-          <section id="native" className="status-panel providers-panel">
+          <header className="page-title-row">
+            <h1>设置</h1>
+            {settingsSection === "wechat" && <span className={encryptedDatabaseKeysReady ? "status-pill ok" : "status-pill warn"}>{encryptedDatabaseKeysReady ? "密钥已就绪" : "等待密钥"}</span>}
+          </header>
+
+          <nav className="settings-tabs" aria-label="设置分类">
+            <button type="button" className={settingsSection === "wechat" ? "active" : ""} onClick={() => setSettingsSection("wechat")}>微信账号</button>
+            <button type="button" className={settingsSection === "ai" ? "active" : ""} onClick={() => setSettingsSection("ai")}>AI 接入</button>
+            <button type="button" className={settingsSection === "notifications" ? "active" : ""} onClick={() => setSettingsSection("notifications")}>通知</button>
+            <button type="button" className={settingsSection === "advanced" ? "active" : ""} onClick={() => setSettingsSection("advanced")}>高级</button>
+          </nav>
+
+          <section className="work-panel settings-ai-panel" hidden={settingsSection !== "ai"}>
+            <div className="panel-title-row">
+              <div>
+                <h2>任务模板</h2>
+              </div>
+              <label className="skill-import">
+                导入 SKILL.md
+                <input type="file" accept=".md,.markdown,.txt,text/markdown,text/plain" onChange={(event) => void handleAiSkillFile(event)} />
+              </label>
+            </div>
+            {aiSettingsLoading ? (
+              <p className="panel-empty">正在读取任务模板…</p>
+            ) : (
+              <div className="skill-list">
+                {(aiSettings?.skills || []).map((skill) => {
+                  const enabled = aiSettings?.enabledSkillIds.includes(skill.id) ?? false;
+                  return (
+                    <article className={enabled ? "skill-row is-enabled" : "skill-row"} key={skill.id}>
+                      <label>
+                        <input type="checkbox" checked={enabled} disabled={aiSettingsSaving} onChange={() => void toggleAiSkill(skill.id)} />
+                        <span>
+                          <strong>{skill.name}</strong>
+                          <small>{skill.description}</small>
+                        </span>
+                      </label>
+                      <div>
+                        <em>{skill.category}</em>
+                        {!skill.builtin && <button type="button" disabled={aiSettingsSaving} onClick={() => void removeCustomAiSkill(skill.id)}>移除</button>}
+                      </div>
+                    </article>
+                  );
+                })}
+              </div>
+            )}
+            {aiSkillError && <p className="error-text">{humanizeRuntimeError(aiSkillError)}</p>}
+            {aiSkillNotice && <p className="import-success">{aiSkillNotice}</p>}
+            {aiSettingsError && <p className="error-text">{humanizeRuntimeError(aiSettingsError)}</p>}
+            {connection && (
+              <section id="mcp" className="settings-mcp-block">
+                <div className="section-heading"><h2>MCP 连接</h2><span className="connection-state">仅本机</span></div>
+                <div className="connection-field"><span>Endpoint</span><code>{connection.endpoint}</code></div>
+                <div className="connection-field token-field">
+                  <span>访问 Token</span>
+                  <code>{tokenVisible ? connection.token : "••••••••••••••••"}</code>
+                  <div className="token-actions">
+                    <button type="button" onClick={() => setTokenVisible((visible) => !visible)}>{tokenVisible ? "隐藏 Token" : "显示 Token"}</button>
+                    <button type="button" onClick={copyToken}>复制 Token</button>
+                    <button type="button" onClick={() => void copyAiText(JSON.stringify({ mcpServers: { wxflow: { type: "http", url: connection.endpoint, headers: { Authorization: "Bearer " + connection.token } } } }, null, 2), "mcp-config")}>{aiCopied === "mcp-config" ? "配置已复制" : "复制客户端配置"}</button>
+                  </div>
+                </div>
+              </section>
+            )}
+          </section>
+
+          <section className="work-panel report-notification-settings" hidden={settingsSection !== "notifications"}>
+            <div className="panel-title-row">
+              <div><h2>报告通知</h2></div>
+            </div>
+            {!reportNotificationSettings ? (
+              <p className="panel-empty">{accounts.length ? "正在读取通知设置…" : "请先连接微信账号。"}</p>
+            ) : (
+              <div className="notification-settings-form">
+                <label>
+                  <span>微信账号</span>
+                  <select value={reportNotificationSettings.accountId} onChange={(event) => void loadReportNotificationSettings(event.target.value)}>
+                    {accounts.map((account) => <option key={account.id} value={account.id}>{friendlyAccountName(account.displayName, account.sourceAccountId)}</option>)}
+                  </select>
+                </label>
+                <label className="notification-toggle-row">
+                  <span><strong>启用远程通知</strong><small>外部 AI 完成日报、以及日报发布后发送。</small></span>
+                  <input type="checkbox" checked={reportNotificationSettings.enabled} onChange={(event) => setReportNotificationSettings({ ...reportNotificationSettings, enabled: event.target.checked })} />
+                </label>
+                <label>
+                  <span>通知渠道</span>
+                  <select value={reportNotificationSettings.channel} onChange={(event) => setReportNotificationSettings({ ...reportNotificationSettings, channel: event.target.value as ReportNotificationSettings["channel"] })}>
+                    <option value="generic">通用 Webhook</option>
+                    <option value="feishu">飞书群机器人</option>
+                    <option value="dingtalk">钉钉群机器人</option>
+                    <option value="wecom">企业微信群机器人</option>
+                  </select>
+                </label>
+                <label>
+                  <span>Webhook 地址</span>
+                  <input type="url" placeholder="https://…" value={reportNotificationSettings.webhookUrl} onChange={(event) => setReportNotificationSettings({ ...reportNotificationSettings, webhookUrl: event.target.value })} />
+                </label>
+                <label className="notification-toggle-row">
+                  <span><strong>通知中包含报告全文</strong><small>默认只发送状态和摘要；客户内容不会外传。</small></span>
+                  <input type="checkbox" checked={reportNotificationSettings.includeContent} onChange={(event) => setReportNotificationSettings({ ...reportNotificationSettings, includeContent: event.target.checked })} />
+                </label>
+                <div className="notification-settings-actions">
+                  <button type="button" disabled={reportNotificationSaving || !reportNotificationSettings.enabled} onClick={() => void testReportNotification()}>发送测试</button>
+                  <button type="button" className="primary-cta" disabled={reportNotificationSaving} onClick={() => void saveReportNotificationSettings()}>{reportNotificationSaving ? "保存中…" : "保存"}</button>
+                </div>
+              </div>
+            )}
+            {reportNotificationNotice && <p className="import-success">{reportNotificationNotice}</p>}
+            {reportNotificationError && <p className="error-text">{humanizeRuntimeError(reportNotificationError)}</p>}
+          </section>
+
+          <details className="engine-utilities" open hidden={settingsSection !== "advanced"}>
+            <summary>本机工具</summary>
+            <div className="panel-grid engine-utility-grid">
+              <section id="runtime" className="status-panel">
+                <div className="section-heading">
+                  <div><h2>本地服务</h2></div>
+                  <span className={status?.state === "running" ? "status-dot" : "status-dot pending"} />
+                </div>
+                {error ? (
+                  <p className="error-text">读取服务状态失败：{error}</p>
+                ) : status ? (
+                  <div className="status-grid">
+                    <StatusItem label="运行模式" value={status.mode} />
+                    <StatusItem label="应用状态" value={status.state} />
+                    <StatusItem label="本地数据库" value={status.database} />
+                    <StatusItem label="MCP 服务" value={status.mcp} />
+                  </div>
+                ) : <p className="muted">正在读取本地服务状态…</p>}
+              </section>
+
+              {connection && (
+                <section id="mcp" className="connection-panel">
+                  <div className="section-heading">
+                    <div><h2>本地 MCP 连接</h2></div>
+                    <span className="connection-state">仅本机</span>
+                  </div>
+                  <div className="connection-field"><span>Endpoint</span><code>{connection.endpoint}</code></div>
+                  <div className="connection-field token-field">
+                    <span>访问 Token</span>
+                    <code>{tokenVisible ? connection.token : "••••••••••••••••"}</code>
+                    <div className="token-actions">
+                      <button type="button" onClick={() => setTokenVisible((visible) => !visible)}>{tokenVisible ? "隐藏 Token" : "显示 Token"}</button>
+                      <button type="button" onClick={copyToken}>复制 Token</button>
+                      <button type="button" onClick={() => void copyAiText(JSON.stringify({ mcpServers: { wxflow: { type: "http", url: connection.endpoint, headers: { Authorization: "Bearer " + connection.token } } } }, null, 2), "mcp-config")}>{aiCopied === "mcp-config" ? "配置已复制" : "复制客户端配置"}</button>
+                    </div>
+                  </div>
+                </section>
+              )}
+            </div>
+            <section id="import" className="import-panel compact-import-panel">
+              <div className="section-heading">
+                <div><h2>导入 JSON Bundle</h2></div>
+                <label className={importing ? "import-button disabled" : "import-button"}>
+                  {importing ? "正在导入…" : "选择 JSON 文件"}
+                  <input type="file" accept=".json,application/json" disabled={importing} onChange={handleImport} />
+                </label>
+              </div>
+              <p className="import-description">校验 wxflow JSON Bundle v1 后写入本机 SQLite，不上传也不修改微信原始数据。</p>
+              {importMessage && <p className="import-success">{importMessage}</p>}
+              {importError && <p className="error-text">{importError}</p>}
+            </section>
+          </details>
+
+          <section id="native" className="status-panel providers-panel" hidden={settingsSection !== "wechat"}>
             <div className="section-heading">
-              <div><p className="eyebrow">NATIVE WECHAT ENGINE</p><h2>本机微信数据发现</h2></div>
+              <div><h2>微信账号</h2></div>
               <button type="button" disabled={discovering} onClick={scanWechatData}>
                 {discovering ? "扫描中…" : "重新扫描"}
-              </button>
-              <button type="button" disabled={checkingKeyReadiness} onClick={() => void checkKeyAcquisitionReadiness()}>
-                {checkingKeyReadiness ? "检测中…" : "检测密钥获取环境"}
-              </button>
-              <button type="button" disabled={runningDoctor} onClick={() => void runWechatDoctor()}>
-                {runningDoctor ? "诊断中…" : "生成本机诊断报告"}
               </button>
               <button type="button" disabled={cloningKey || capturingKey || encryptedDatabaseKeysReady} onClick={() => void captureWechatDatabaseKeyViaClone()}>
                 {cloningKey ? "自动捕获流程进行中…" : encryptedDatabaseKeysReady ? savedDatabaseKeyCount > 0 ? "本机密钥已加载，无需重新登录" : "数据库密钥已就绪" : "首次捕获并保存密钥"}
               </button>
             </div>
             <p className="import-description">
-              首次自动流程会在 wxflow 私有缓存中创建一份临时微信副本，仅为副本添加调试授权并自动点击登录窗口的「进入微信」；捕获到的 32 字节账号口令通过逐库校验后写入本机 wxflow 应用数据目录的受限文件（仅当前用户可读写），随后终止并删除临时副本。以后启动会自动加载并重新校验本机密钥，校验有效时无需再次启动副本或登录微信。
+              密钥保存后会在后续启动时自动加载，无需重复登录。
             </p>
+            <details className="key-capture-details" open={cloningKey}>
+              <summary>密钥捕获详情</summary>
             <div className={`key-clone-flow${cloningKey ? " is-running" : ""}`}>
               <div className="key-clone-flow-head">
                 <div>
@@ -2600,7 +4109,7 @@ export default function App() {
                 {KEY_CLONE_STEPS.map((step, index) => {
                   const state = cloneProgress[step.stage];
                   const status = state?.status ?? "pending";
-                  const marker = status === "done" ? "✓" : status === "failed" ? "!" : String(index + 1).padStart(2, "0");
+                  const marker = status === "done" ? "已" : status === "failed" ? "!" : String(index + 1);
                   return (
                     <li key={step.stage} className={`key-clone-step is-${status}`}>
                       <span className="key-clone-step-marker">{marker}</span>
@@ -2613,15 +4122,23 @@ export default function App() {
                 })}
               </ol>
               <p className="key-clone-hint">
-                只有首次捕获或本机密钥失效时，才需要先完全退出正在运行的微信（⌘Q）。流程不需要管理员密码、不会关闭 SIP，但自动点击需要 macOS 辅助功能授权（系统设置 → 隐私与安全性 → 辅助功能 → wxflow）。流程结束会自动清理副本并重新打开原版微信。
+                仅首次捕获或密钥失效时需要完全退出微信（⌘Q）。自动点击需要 macOS 辅助功能授权。
               </p>
             </div>
             <div className="key-clone-legacy">
-              <span>旧版手动模式（管理员授权 + 手动点击「进入微信」）仍可使用：</span>
+              <span>手动捕获</span>
               <button type="button" disabled={capturingKey || cloningKey} onClick={() => void captureWechatDatabaseKey()}>
                 {capturingKey ? "等待管理员授权并捕获密钥…" : "管理员授权捕获"}
               </button>
             </div>
+            </details>
+            <details className="native-diagnostics">
+              <summary>诊断</summary>
+              <div className="native-diagnostic-actions">
+                <button type="button" disabled={checkingKeyReadiness} onClick={() => void checkKeyAcquisitionReadiness()}>{checkingKeyReadiness ? "检测中…" : "检测密钥环境"}</button>
+                <button type="button" disabled={runningDoctor} onClick={() => void runWechatDoctor()}>{runningDoctor ? "诊断中…" : "生成诊断报告"}</button>
+              </div>
+            </details>
             {keyCaptureError && <p className="error-text">{keyCaptureError}</p>}
             {keyCaptureResult && (
               <div className="schema-report">
@@ -2630,7 +4147,7 @@ export default function App() {
                   目标 {keyCaptureResult.targetKind} · {keyCaptureResult.targetModule} @ {keyCaptureResult.targetAddress} · PID {keyCaptureResult.pid} · 耗时 {keyCaptureResult.elapsedMs} ms
                 </small>
                 <small>
-                  已用 {keyCaptureResult.verifiedDatabase} 校验成功（共发现 {keyCaptureResult.encryptedDatabaseCount} 个加密或未知格式数据库）；已将密钥候选填充到该账号的加密数据库输入框，请点击「导入消息到客户库」与「导入联系人资料」完成导入。
+                  已用 {keyCaptureResult.verifiedDatabase} 校验成功（共发现 {keyCaptureResult.encryptedDatabaseCount} 个加密或未知格式数据库）；已将密钥候选填充到该账号的加密数据库输入框，请点击「同步聊天与联系人」完成导入。
                 </small>
                 {keyCaptureResult.cleanupWarning ? (
                   <small className="error-text">清理提示：{keyCaptureResult.cleanupWarning}</small>
@@ -2643,10 +4160,7 @@ export default function App() {
                 ) : null}
               </div>
             )}
-            <p className="import-description">
-              wxflow 直接发现本机微信数据。结构检查会先复制数据库和 WAL 到本地私有缓存，再只读打开快照；不会写入微信原始目录。
-            </p>
-            {discoveryError && <p className="error-text">{discoveryError}</p>}
+            {discoveryError && <p className="error-text">{humanizeRuntimeError(discoveryError)}</p>}
             {keyReadinessError && <p className="error-text">{keyReadinessError}</p>}
             {doctorError && <p className="error-text">{doctorError}</p>}
             {doctorReport && (
@@ -2683,11 +4197,8 @@ export default function App() {
                 {keyReadiness.limitations.map((item) => <small key={item}>{item}</small>)}
               </div>
             )}
-            <p className="import-description">
-              加密数据库的密钥候选按数据库分别填写；不同数据库的盐值不同，不会共用同一密钥。手工填写的候选只在本次应用内存中使用，不保存到配置；自动捕获的账号密钥经逐库校验后由 wxflow 本机密钥存储保管。
-            </p>
             {nativeAccounts.length === 0 ? (
-              <p className="muted">暂未发现标准位置下的微信数据目录。请确认微信已安装并登录。</p>
+              <p className="muted">未发现微信账号</p>
             ) : (
               <div className="provider-list">
                 {nativeAccounts.map((account) => (
@@ -2698,10 +4209,10 @@ export default function App() {
                       <small>{account.dbStoragePath}</small>
                       <button
                         type="button"
-                        disabled={nativeImporting !== null}
+                        disabled={nativeImporting !== null || nativeContactImporting !== null}
                         onClick={() => void importNativeWechatAccount(account)}
                       >
-                        {nativeImporting === account.accountPath ? "正在导入消息…" : "导入消息到客户库"}
+                        {nativeImporting === account.accountPath ? "正在同步聊天与联系人…" : "同步聊天与联系人"}
                       </button>
                       {nativeImportErrors[account.accountPath] && <small className="error-text">{nativeImportErrors[account.accountPath]}</small>}
                       <button
@@ -2709,7 +4220,7 @@ export default function App() {
                         disabled={nativeContactImporting !== null}
                         onClick={() => void importNativeWechatContacts(account)}
                       >
-                        {nativeContactImporting === account.accountPath ? "正在导入联系人…" : "导入联系人资料"}
+                        {nativeContactImporting === account.accountPath ? "正在同步联系人…" : "仅重新同步联系人资料"}
                       </button>
                       {nativeContactImportErrors[account.accountPath] && <small className="error-text">{nativeContactImportErrors[account.accountPath]}</small>}
                       {nativeContactImportReports[account.accountPath] && (
@@ -2982,7 +4493,65 @@ export default function App() {
           </section>
         </div>
 
-        <footer>数据默认保存在此设备 · 无需注册 · 不会自动发送消息</footer>
+        {trackingSetupOpen && (
+          <div className="tracking-setup-backdrop" role="presentation">
+            <section className="tracking-setup" role="dialog" aria-modal="true" aria-labelledby="tracking-setup-title">
+              <header className="tracking-setup-head">
+                <div>
+                  <span>{friendlyAccountName(trackingSetupAccount?.displayName, trackingSetupAccount?.sourceAccountId)}</span>
+                  <h1 id="tracking-setup-title">选择要持续跟踪的对象</h1>
+                  <p>只选真正需要关注的客户和群聊。后续分析会形成画像、群聊洞察和策略草稿，全部由你审核。</p>
+                </div>
+                <button type="button" className="tracking-setup-close" aria-label="稍后设置" onClick={() => setTrackingSetupOpen(false)}>×</button>
+              </header>
+
+              <div className="tracking-setup-tabs" role="tablist" aria-label="跟踪对象类型">
+                <button type="button" role="tab" aria-selected={trackingTargetKind === "direct"} className={trackingTargetKind === "direct" ? "active" : ""} onClick={() => setTrackingTargetKind("direct")}>客户 <span>{trackingTargets.filter((target) => target.conversationType === "direct").length}</span></button>
+                <button type="button" role="tab" aria-selected={trackingTargetKind === "group"} className={trackingTargetKind === "group" ? "active" : ""} onClick={() => setTrackingTargetKind("group")}>群聊 <span>{trackingTargets.filter((target) => target.conversationType === "group").length}</span></button>
+              </div>
+
+              <div className="tracking-target-toolbar">
+                <label className="tracking-target-search">
+                  <span>查找{trackingTargetKind === "direct" ? "客户" : "群聊"}</span>
+                  <input type="search" value={trackingTargetSearch} onChange={(event) => setTrackingTargetSearch(event.target.value)} placeholder={trackingTargetKind === "direct" ? "输入备注或昵称" : "输入群聊名称"} />
+                </label>
+                <label className="tracking-selected-filter">
+                  <input type="checkbox" checked={trackingOnlySelected} onChange={(event) => setTrackingOnlySelected(event.target.checked)} />
+                  只看已选
+                </label>
+              </div>
+
+              {trackingError && <p className="error-text tracking-setup-error">{trackingError}</p>}
+              <div className="tracking-target-list">
+                {visibleTrackingTargets.length > 0 ? visibleTrackingTargets.map((target) => (
+                  <label className="tracking-target-row" key={target.conversationId}>
+                    <input type="checkbox" checked={trackingSelection.has(target.conversationId)} onChange={() => toggleTrackingTarget(target.conversationId)} />
+                    <ConversationAvatar id={target.conversationId} title={friendlyConversationName(target.title, target.conversationType)} conversationType={target.conversationType} avatarUrl={target.avatarUrl} />
+                    <span className="tracking-target-copy">
+                      <strong>{friendlyConversationName(target.title, target.conversationType)}</strong>
+                      <small>{target.wechatAlias ? `微信号 ${target.wechatAlias} · ` : ""}{formatCompactCount(target.messageCount)} 条消息 · 最近活跃 {formatRelativeTime(target.lastMessageAt)}</small>
+                    </span>
+                    <em>{trackingSelection.has(target.conversationId) ? "已选择" : ""}</em>
+                  </label>
+                )) : (
+                  <div className="tracking-target-empty">
+                    <strong>{trackingOnlySelected ? "当前分类还没有已选对象" : trackingTargetSearch ? "没有匹配结果" : trackingTargetKind === "direct" ? "没有可选客户" : "没有可选群聊"}</strong>
+                    <p>{trackingOnlySelected ? "关闭“只看已选”继续选择。" : trackingTargetSearch ? "换个关键词试试。" : "连接并同步相应聊天记录后，再回来选择。"}</p>
+                    {trackingOnlySelected ? <button type="button" onClick={() => setTrackingOnlySelected(false)}>查看全部</button> : trackingTargetSearch ? <button type="button" onClick={() => setTrackingTargetSearch("")}>清除搜索</button> : <button type="button" onClick={() => { setTrackingSetupOpen(false); setActiveView("engine"); }}>打开设置</button>}
+                  </div>
+                )}
+              </div>
+
+              <footer className="tracking-setup-footer">
+                <div><strong>已选 {trackingSelection.size} 个</strong><span>{setupCustomerCount} 位客户 · {setupGroupCount} 个群聊</span></div>
+                <div>
+                  <button type="button" onClick={() => setTrackingSetupOpen(false)}>稍后设置</button>
+                  <button type="button" className="primary-cta" disabled={trackingSaving || (!hadTrackedTargets && trackingSelection.size === 0)} onClick={() => void saveTrackingSelection()}>{trackingSaving ? "保存中…" : hadTrackedTargets ? "保存设置" : "开始跟踪"}</button>
+                </div>
+              </footer>
+            </section>
+          </div>
+        )}
       </main>
     </div>
   );
