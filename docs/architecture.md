@@ -22,19 +22,20 @@ The first implementation uses a single local application process wherever practi
 ## 2. Technology and boundaries
 
 ### Desktop host
-- Tauri 2 manages windows, tray integration, startup, shutdown, and platform integration. Required desktop targets are Windows x86_64 and macOS Intel x86_64; Apple Silicon-only binaries or APIs are not acceptable.
+- Tauri 2 manages windows, tray integration, startup, shutdown, and platform integration. macOS Apple Silicon is the current development and hands-on acceptance platform; Windows x86_64 and macOS Intel x86_64 keep the same feature surface and independent build artifacts.
 - React + TypeScript + Vite provides the UI.
 - Rust owns application services and access to local data.
 - UI code calls narrowly scoped Tauri commands; it does not access source databases directly.
 
-### Required desktop platform matrix
+### Desktop platform matrix
 
-| Platform | Required target | Validation |
-|---|---|---|
-| Windows 10/11 x64 | `x86_64-pc-windows-msvc` | Native Windows CI build and runtime smoke test |
-| macOS Intel | `x86_64-apple-darwin` | Native Intel macOS CI build and runtime smoke test |
+| Platform | Target | Feature status | Validation |
+|---|---|---|---|
+| macOS Apple Silicon | `aarch64-apple-darwin` | Native key capture implemented | Current development and hands-on acceptance platform |
+| Windows 10/11 x64 | `x86_64-pc-windows-msvc` | Native key capture implemented; full core and outbound contract preserved | CI build passing; on-device acceptance pending a Windows machine |
+| macOS Intel | `x86_64-apple-darwin` | Core, import path, and UI available; DTrace key-capture backend pending | CI build target; on-device acceptance pending |
 
-All Rust dependencies must support both targets. Platform-specific behavior belongs behind explicit capability interfaces; the normalized core and MCP contract remain platform-neutral. Do not assume that a Mac development machine means Apple Silicon. Release artifacts must be built for each target independently.
+All Rust dependencies must support the target matrix. Platform-specific behavior belongs behind explicit capability interfaces; the normalized core and MCP contract remain platform-neutral. Lack of on-device acceptance on Windows or macOS Intel is never a reason to stub or remove functionality from those builds. Release artifacts must be built for each target independently.
 
 ### Core
 - Domain types and business rules are independent of Tauri UI code.
@@ -157,15 +158,17 @@ Registration, license keys, subscriptions, cloud sync, and multi-device accounts
 ## 8. Current implementation baseline
 
 The repository currently has:
-- a Tauri 2 host and React/Vite UI;
-- a Rust workspace with `wxflow-core` and `wxflow-mcp`;
-- SQLite initialization and a first migration for local metadata, source accounts, contacts, conversations, messages, sync checkpoints, customer facts/evidence, and follow-up tasks;
-- a Streamable HTTP MCP endpoint bound to loopback on an OS-assigned port;
-- a per-install bearer token stored in the application data directory;
-- local SQLite synchronization primitives for accounts, contacts, conversations, and transactional message pages;
-- read-only MCP tools for accounts, contacts, conversations, messages, and local message search.
+- a Tauri 2 host and React/Vite UI, with a Rust workspace (`wxflow-core`, `wxflow-mcp`, `wxflow-desktop`) and 30 versioned SQLite migrations;
+- a wxflow-owned, read-only WeChat data engine: account/database discovery, WAL snapshots, bundled SQLCipher 4 read-only access, schema fingerprinting, bounded plain/Zstandard message decoding, media/resource indexes, and native key acquisition for macOS Apple Silicon and Windows x64;
+- multi-account isolation, JSON Bundle v1 import, sync coordinator, and tracked customers/groups;
+- user-defined custom analysis tasks exposed via `get_analysis_work_plan`, evidence-bound customer insight candidates, group insight candidates, summaries, follow-up tasks, and an immutable daily-report publication flow;
+- an outbound plan/queue model supporting direct conversations only; on macOS, the selector-profile calibration/persistence, runtime PID binding, per-process UI lock, fail-closed `MacosWeChatTransport`, and dispatcher background worker are wired up, while sending itself remains gated on a verified outgoing-receipt path;
+- a Streamable HTTP MCP endpoint bound to loopback on an OS-assigned port with a per-install bearer token;
+- native CI workflows building desktop bundles for macOS Apple Silicon, macOS Intel, and Windows x64.
 
-The source-specific WeChat adapter, automatic synchronization orchestration, customer analysis, and evidence-backed profile tools are not implemented yet. Cross-platform CI is configured for Windows x64 and macOS Intel; passing both native jobs remains a release gate.
+An on-device OCR execution layer now complements the inaccessible AX path: `wechat_ocr.swift` (Apple Vision + screencapture + CoreGraphics input), `wechat_ocr_driver.rs` (unique-match gating + receipt classification), `wechat_greeting.rs` (single guided greeting, dry-run by default), `human_pacing.rs` (hard-clamped daily/hourly/gap/cooldown guards), and `customer_engagement.rs` + migration 0031 (silence ranking, explicit user intent, greeting audit). Contact removal/blocking signals are derived from observed send notices ("friend verification" / "message rejected") and written to the greeting audit — there is no silent local-database inference.
+
+Not implemented yet: a verified **automatic** outgoing-receipt path for the AX-based queue transport (that queue still stays fail-closed), group engagement plans, bulk messaging, and the macOS Intel DTrace key-acquisition backend. The OCR greeting path is intentionally limited to human-paced, explicitly-marked one-to-one greetings with pre-approved text. See `README.md` for the platform validation matrix and `docs/outbound-adapter-research.md` for the measured WeChat 4.2.2 macOS accessibility finding.
 
 ## 9. Implementation sequence
 
@@ -177,4 +180,4 @@ The source-specific WeChat adapter, automatic synchronization orchestration, cus
 6. Implement evidence-backed customer memory.
 7. Implement follow-up tasks and message drafting.
 8. Validate desktop packaging, startup, shutdown, backup, and recovery.
-9. Research sending separately; do not couple it to ingestion or customer memory.
+9. Deliver the platform-specific WeChat send transport with verifiable receipts, then enable the background worker and group targets only after on-device validation; keep sending decoupled from ingestion and customer memory.

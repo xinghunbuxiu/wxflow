@@ -6082,6 +6082,7 @@ dependencies = [
  "sqlx",
  "tokio",
  "uuid",
+ "windows-sys 0.61.2",
  "zeroize",
  "zstd",
 ]
@@ -6090,7 +6091,9 @@ dependencies = [
 name = "wxflow-desktop"
 version = "0.1.0"
 dependencies = [
+ "async-trait",
  "axuielement",
+ "chrono",
  "png 0.17.16",
  "reqwest 0.12.28",
  "serde",
@@ -6102,6 +6105,7 @@ dependencies = [
  "tokio",
  "uiautomation",
  "uuid",
+ "windows-sys 0.61.2",
  "wxflow-core",
  "wxflow-mcp",
 ]

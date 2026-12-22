@@ -74,11 +74,12 @@ fn classify_table(schema: &TableSchema) -> TableClassification {
     let mut missing = Vec::new();
 
     let (role, confidence, required): (TableRole, &str, &[&str]) =
-        if name.starts_with("msg_")
-            && has_all(&columns, &["local_id", "create_time", "message_content"])
+        if (name.starts_with("msg_") || name.starts_with("bizmsg_"))
+            && has_all(&columns, &["local_id", "create_time"])
+            && has_any(&columns, &["message_content", "compress_content"])
             && has_any(&columns, &["local_type", "type"])
         {
-            (TableRole::Message, "strong_signature", &["local_id", "create_time", "message_content"])
+            (TableRole::Message, "strong_signature", &["local_id", "create_time"])
         } else if name.starts_with("chat_")
             && has_all(&columns, &["meslocalid", "createtime", "message"])
             && has_any(&columns, &["type", "des"])

@@ -17,3 +17,11 @@ src-tauri/gen/
 *.db
 *.log
 .DS_Store
+tsconfig.tsbuildinfo
+
+# Local AI tool artifacts (not project source)
+.codex/
+.taste-skill/
+
+# Compiled helper binary (source .swift is tracked; rebuild on target machine)
+src-tauri/helpers/wechat_ocr

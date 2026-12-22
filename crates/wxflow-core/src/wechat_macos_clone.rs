@@ -178,7 +178,7 @@ pub fn verify_captured_database_key(
     key_candidate: &str,
     cache_root: &Path,
 ) -> Result<VerifiedDatabaseKey, String> {
-    let _format_check = crate::wechat_keys::DatabaseKeyCandidate::parse(key_candidate)?;
+    let parsed_candidate = crate::wechat_keys::DatabaseKeyCandidate::parse(key_candidate)?;
     let accounts = crate::wechat::discover_accounts()?;
     let mut candidates = Vec::new();
     for account in &accounts {
@@ -204,6 +204,15 @@ pub fn verify_captured_database_key(
     let mut attempts = 0usize;
     let mut last_error = None;
     for (account, database) in candidates {
+        let source_path = Path::new(&account.account_path).join(&database.relative_path);
+        match parsed_candidate.matches_database(&source_path) {
+            Ok(true) => {}
+            Ok(false) => continue,
+            Err(error) => {
+                last_error = Some(error);
+                continue;
+            }
+        }
         if attempts >= 24 {
             break;
         }

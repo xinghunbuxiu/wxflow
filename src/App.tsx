@@ -61,28 +61,55 @@ type LocalConversationSummary = {
   lastMessageType?: string | null;
 };
 
-type AiSkillDefinition = {
+type WritingRuleDefinition = {
   id: string;
   name: string;
   description: string;
-  category: string;
   builtin: boolean;
   source: string | null;
   prompt: string;
 };
 
-type CustomAiSkill = {
+type CustomWritingRule = {
   id: string;
   name: string;
   description: string;
   prompt: string;
 };
 
-type AiSettingsPayload = {
-  enabledSkillIds: string[];
-  customSkills: CustomAiSkill[];
-  skills: AiSkillDefinition[];
+type AnalysisTaskDefinition = {
+  id: string;
+  name: string;
+  description: string;
+  result: string;
+  appliesTo: string;
+  requiredTools: string[];
 };
+
+type UserAnalysisTask = {
+  id: string;
+  name: string;
+  instruction: string;
+  enabled: boolean;
+  targetKind: "direct" | "group";
+  analysisWindow: AnalysisWindow;
+  outputs: string[];
+  scheduleMode: "manual" | "daily";
+  preferredLocalTime: string | null;
+};
+
+type AiSettingsPayload = {
+  tasks: UserAnalysisTask[];
+  enabledTaskIds: string[];
+  analysisWindow: AnalysisWindow;
+  preferredRunTime: string;
+  enabledRuleIds: string[];
+  customRules: CustomWritingRule[];
+  analysisTasks: AnalysisTaskDefinition[];
+  writingRules: WritingRuleDefinition[];
+};
+
+type AnalysisWindow = "since_last_run" | "last_24_hours" | "last_7_days";
 
 type AnalysisEvidence = {
   messageId: string;
@@ -261,6 +288,64 @@ type EngagementDeliveryReadiness = {
     supportedPlatforms: string[];
   }>;
 };
+type SilenceCandidate = {
+  contactId: string;
+  accountId: string;
+  displayName: string;
+  remark: string | null;
+  sourceContactId: string;
+  conversationId: string | null;
+  lastAnyMessageAt: string | null;
+  lastOutgoingAt: string | null;
+  lastIncomingAt: string | null;
+  silentDays: number | null;
+  intentEnabled: boolean;
+  intentNote: string | null;
+  tracked: boolean;
+};
+type GreetingOutcome = {
+  ok: boolean;
+  sent: boolean;
+  dryRun: boolean;
+  stage: string;
+  receiptSignal: string | null;
+  evidence: string[];
+  reason: string;
+};
+type OcrInspection = {
+  ok: boolean;
+  platform: string;
+  accessibilityTrusted: boolean;
+  screenCaptureAvailable: boolean;
+  visionAvailable: boolean;
+  helperAvailable: boolean;
+  reason: string;
+};
+type SendPreflightResult = {
+  automation: WeChatAutomationReadiness;
+  selector: {
+    hasProfile: boolean;
+    profile: unknown | null;
+    activePids: number[];
+    matchCounts: Record<string, number> | null;
+    boundPid: number | null;
+    calibrationReady: boolean;
+    calibrationError: string | null;
+  };
+  transport: {
+    calibrated: boolean;
+    bound?: boolean;
+    profileId?: string;
+    clientVersion?: string;
+    processId?: number;
+    matchCounts?: Record<string, number>;
+    receiptVerified?: boolean;
+    reason: string;
+  } | null;
+  delivery: EngagementDeliveryReadiness;
+  sendAllowed: boolean;
+  reason: string;
+};
 type PendingDeliveryHold = {
   itemId: string; resolution: "pending" | "reconciled_not_sent"; reason: string;
   createdAt: string; recipientName: string; messageText: string; attemptCount: number; planTitle: string;
@@ -281,8 +366,8 @@ type EngagementTaskItem = {
 };
 type TaskDisplayRow =
   | { kind: "plan"; id: string; group: "needs_action"; sortAt: string; data: PendingEngagementPlan }
-  | { kind: "execution"; id: string; group: "needs_action" | "active" | "completed"; sortAt: string; data: EngagementTaskItem }
-  | { kind: "followup"; id: string; group: "needs_action" | "active" | "completed"; sortAt: string; data: CustomerTask };
+  | { kind: "execution"; id: string; group: "needs_action" | "queued" | "active" | "completed" | "ended"; sortAt: string; data: EngagementTaskItem }
+  | { kind: "followup"; id: string; group: "needs_action" | "active" | "completed" | "ended"; sortAt: string; data: CustomerTask };
 type EngagementPlanPreview = {
   planId: string; title: string; objective: string; rationale: string; status: string;
   recipientCount: number; maxPerDay: number; maxPerHour: number; quietHoursStart: string | null;
@@ -367,6 +452,7 @@ type NativeWeChatMessage = {
   localId: number | null;
   serverId: number | null;
   localType: number | null;
+  rawLocalType: number | null;
   sortSeq: number | null;
   createTime: number | null;
   realSenderId: number | null;
@@ -1045,13 +1131,13 @@ function groupTimelineByDay(messages: LocalTimelineMessage[]): TimelineDayGroup[
   return groups;
 }
 
-function parseSkillMarkdown(content: string, fileName: string): CustomAiSkill {
+function parseWritingRuleMarkdown(content: string, fileName: string): CustomWritingRule {
   const nameMatch = content.match(/^---[\s\S]*?^name:\s*(.+)$/m);
   const descriptionMatch = content.match(/^---[\s\S]*?^description:\s*(.+)$/m);
   const body = content.replace(/^---[\s\S]*?---\s*/, "").trim();
-  const fallbackName = fileName.replace(/\.(md|markdown|txt)$/i, "").trim() || "自定义技能";
+  const fallbackName = fileName.replace(/\.(md|markdown|txt)$/i, "").trim() || "自定义话术规则";
   const name = (nameMatch?.[1] || fallbackName).replace(/^["']|["']$/g, "").trim().slice(0, 60);
-  const description = (descriptionMatch?.[1] || "从本地技能文件导入").replace(/^["']|["']$/g, "").trim().slice(0, 240);
+  const description = (descriptionMatch?.[1] || "从本地规则文件导入").replace(/^["']|["']$/g, "").trim().slice(0, 240);
   return {
     id: `custom-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
     name,
@@ -1317,7 +1403,7 @@ function OnboardingWizard({ step, onStep, onFinish, status, connection, nativeAc
               发现本机微信数据<span className="accent-text">。</span>
             </h1>
             <p className="onboarding-lead">
-              wxflow 只读扫描微信的标准数据目录，识别本机账号。此步骤可以稍后在「设置」中继续。
+              请先安装并登录微信，再手动扫描本机数据。wxflow 不会在后台反复扫描。
             </p>
             <div className="onboarding-scan-state">
               {discovering ? (
@@ -1325,7 +1411,7 @@ function OnboardingWizard({ step, onStep, onFinish, status, connection, nativeAc
               ) : discoveryError ? (
                 <p className="error-text">扫描失败：{discoveryError}</p>
               ) : nativeAccounts.length === 0 ? (
-                <p className="muted">未发现标准位置下的微信记录。可确认微信已安装并登录后重试，或先跳过，稍后在「设置」中配置。</p>
+                <p className="muted">尚未扫描。登录微信后点击“扫描微信数据”；也可以先跳过，稍后在「设置」中继续。</p>
               ) : (
                 <div className="onboarding-source-list">
                   {nativeAccounts.map((account) => (
@@ -1345,7 +1431,7 @@ function OnboardingWizard({ step, onStep, onFinish, status, connection, nativeAc
                 {nativeAccounts.length > 0 ? "下一步：连接 MCP" : "先继续，稍后配置"}
               </button>
               <button type="button" className="onboarding-ghost" disabled={discovering} onClick={onScan}>
-                {discovering ? "扫描中…" : "重新扫描"}
+                {discovering ? "扫描中…" : "扫描微信数据"}
               </button>
               <button type="button" className="onboarding-link" onClick={() => onStep(0)}>上一步</button>
             </div>
@@ -1461,6 +1547,11 @@ export default function App() {
   const [engagementReadiness, setEngagementReadiness] = useState<EngagementDeliveryReadiness | null>(null);
   const [wechatAutomationReadiness, setWechatAutomationReadiness] = useState<WeChatAutomationReadiness | null>(null);
   const [wechatAccessibilityTree, setWechatAccessibilityTree] = useState<string | null>(null);
+  const [sendPreflight, setSendPreflight] = useState<SendPreflightResult | null>(null);
+  const [silenceCandidates, setSilenceCandidates] = useState<SilenceCandidate[]>([]);
+  const [silenceMinDays, setSilenceMinDays] = useState(30);
+  const [ocrInspection, setOcrInspection] = useState<OcrInspection | null>(null);
+  const [greetingOutcome, setGreetingOutcome] = useState<GreetingOutcome | null>(null);
   const [pendingEngagementPlans, setPendingEngagementPlans] = useState<PendingEngagementPlan[]>([]);
   const [engagementPreview, setEngagementPreview] = useState<EngagementPlanPreview | null>(null);
   const [engagementError, setEngagementError] = useState<string | null>(null);
@@ -1470,12 +1561,14 @@ export default function App() {
   const knownEngagementNotificationIds = useRef<Set<string> | null>(null);
   const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(readSidebarCollapsed);
   const [settingsSection, setSettingsSection] = useState<"wechat" | "ai" | "notifications" | "advanced">("wechat");
+  const [hostPlatform, setHostPlatform] = useState("");
   const [aiSettings, setAiSettings] = useState<AiSettingsPayload | null>(null);
   const [aiSettingsLoading, setAiSettingsLoading] = useState(true);
   const [aiSettingsSaving, setAiSettingsSaving] = useState(false);
   const [aiSettingsError, setAiSettingsError] = useState<string | null>(null);
   const [aiSkillNotice, setAiSkillNotice] = useState<string | null>(null);
   const [aiSkillError, setAiSkillError] = useState<string | null>(null);
+  const [analysisTaskEditor, setAnalysisTaskEditor] = useState<UserAnalysisTask | null>(null);
   const [aiAccountId, setAiAccountId] = useState("");
   const [aiConversationId, setAiConversationId] = useState("");
   const [aiConversationSearch, setAiConversationSearch] = useState("");
@@ -1498,7 +1591,7 @@ export default function App() {
   const [customerTasks, setCustomerTasks] = useState<CustomerTask[]>([]);
   const [engagementTaskItems, setEngagementTaskItems] = useState<EngagementTaskItem[]>([]);
   const [taskAccountId, setTaskAccountId] = useState("");
-  const [taskViewFilter, setTaskViewFilter] = useState<"all" | "needs_action" | "active" | "completed">("all");
+  const [taskViewFilter, setTaskViewFilter] = useState<"all" | "needs_action" | "queued" | "active" | "completed" | "ended">("all");
   const [taskSearch, setTaskSearch] = useState("");
   const [tasksLoading, setTasksLoading] = useState(false);
   const [tasksError, setTasksError] = useState<string | null>(null);
@@ -1576,7 +1669,7 @@ export default function App() {
   const loadAiSettings = async () => {
     setAiSettingsLoading(true);
     try {
-      const payload = await invoke<AiSettingsPayload>("get_analysis_skill_settings");
+      const payload = await invoke<AiSettingsPayload>("get_analysis_task_settings");
       setAiSettings(payload);
       setAiSettingsError(null);
     } catch (reason) {
@@ -1790,37 +1883,29 @@ export default function App() {
     }
   };
 
-  const testReportNotification = async () => {
-    if (!reportNotificationSettings) return;
-    setReportNotificationSaving(true);
-    setReportNotificationError(null);
-    setReportNotificationNotice(null);
-    try {
-      await invoke("test_report_notification", { accountId: reportNotificationSettings.accountId });
-      setReportNotificationNotice("测试通知已发送。");
-    } catch (reason) {
-      setReportNotificationError(reason instanceof Error ? reason.message : String(reason));
-    } finally {
-      setReportNotificationSaving(false);
-    }
-  };
-
   const openAiForConversation = (accountId: string, conversationId: string) => {
     pendingAiConversationRef.current = { accountId, conversationId };
     setActiveView("ai");
   };
 
-  const saveAiSkillSettings = async (enabledSkillIds: string[], customSkills: CustomAiSkill[]) => {
+  const saveAiSettings = async (next: AiSettingsPayload, notice = "分析任务设置已保存。") => {
     setAiSettingsSaving(true);
     setAiSkillError(null);
     setAiSkillNotice(null);
     try {
-      const payload = await invoke<AiSettingsPayload>("save_analysis_skill_settings", {
-        settings: { enabledSkillIds, customSkills },
+      const payload = await invoke<AiSettingsPayload>("save_analysis_task_settings", {
+        settings: {
+          tasks: next.tasks,
+          enabledTaskIds: next.enabledTaskIds,
+          analysisWindow: next.analysisWindow,
+          preferredRunTime: next.preferredRunTime,
+          enabledRuleIds: next.enabledRuleIds,
+          customRules: next.customRules,
+        },
       });
       setAiSettings(payload);
       setAiSettingsError(null);
-      setAiSkillNotice("技能选择已保存，会加入复制给外部 AI 的任务说明。");
+      setAiSkillNotice(notice);
       return true;
     } catch (reason) {
       setAiSkillError(reason instanceof Error ? reason.message : String(reason));
@@ -1833,12 +1918,69 @@ export default function App() {
   const toggleAiSkill = async (skillId: string) => {
     if (!aiSettings) return;
     const previous = aiSettings;
-    const enabled = new Set(previous.enabledSkillIds);
+    const enabled = new Set(previous.enabledRuleIds);
     if (enabled.has(skillId)) enabled.delete(skillId);
     else enabled.add(skillId);
-    const nextEnabled = previous.skills.map((skill) => skill.id).filter((id) => enabled.has(id));
-    setAiSettings({ ...previous, enabledSkillIds: nextEnabled });
-    const saved = await saveAiSkillSettings(nextEnabled, previous.customSkills);
+    const nextEnabled = previous.writingRules.map((rule) => rule.id).filter((id) => enabled.has(id));
+    const next = { ...previous, enabledRuleIds: nextEnabled };
+    setAiSettings(next);
+    const saved = await saveAiSettings(next, "话术规则已保存。");
+    if (!saved) setAiSettings(previous);
+  };
+
+  const toggleAnalysisTask = async (taskId: string) => {
+    if (!aiSettings) return;
+    const previous = aiSettings;
+    const tasks = previous.tasks.map((task) => task.id === taskId ? { ...task, enabled: !task.enabled } : task);
+    const next = { ...previous, tasks, enabledTaskIds: tasks.filter((task) => task.enabled).map((task) => task.id) };
+    setAiSettings(next);
+    const saved = await saveAiSettings(next);
+    if (!saved) setAiSettings(previous);
+  };
+
+  const createAnalysisTask = () => {
+    setAnalysisTaskEditor({
+      id: `task-${Date.now().toString(36)}`,
+      name: "",
+      instruction: "",
+      enabled: true,
+      targetKind: "direct",
+      analysisWindow: "since_last_run",
+      outputs: ["customer_profile"],
+      scheduleMode: "daily",
+      preferredLocalTime: "09:00",
+    });
+  };
+
+  const saveAnalysisTaskEditor = async () => {
+    if (!aiSettings || !analysisTaskEditor) return;
+    const previous = aiSettings;
+    const exists = previous.tasks.some((task) => task.id === analysisTaskEditor.id);
+    const tasks = exists
+      ? previous.tasks.map((task) => task.id === analysisTaskEditor.id ? analysisTaskEditor : task)
+      : [...previous.tasks, analysisTaskEditor];
+    const next = { ...previous, tasks, enabledTaskIds: tasks.filter((task) => task.enabled).map((task) => task.id) };
+    setAiSettings(next);
+    const saved = await saveAiSettings(next, exists ? "分析任务已更新。" : "分析任务已创建。");
+    if (saved) setAnalysisTaskEditor(null); else setAiSettings(previous);
+  };
+
+  const removeAnalysisTask = async (taskId: string) => {
+    if (!aiSettings) return;
+    const previous = aiSettings;
+    const tasks = previous.tasks.filter((task) => task.id !== taskId);
+    const next = { ...previous, tasks, enabledTaskIds: tasks.filter((task) => task.enabled).map((task) => task.id) };
+    setAiSettings(next);
+    const saved = await saveAiSettings(next, "分析任务已删除。");
+    if (!saved) setAiSettings(previous);
+  };
+
+  const updateAnalysisSchedule = async (values: Partial<Pick<AiSettingsPayload, "analysisWindow" | "preferredRunTime">>) => {
+    if (!aiSettings) return;
+    const previous = aiSettings;
+    const next = { ...previous, ...values };
+    setAiSettings(next);
+    const saved = await saveAiSettings(next);
     if (!saved) setAiSettings(previous);
   };
 
@@ -1847,28 +1989,29 @@ export default function App() {
     event.currentTarget.value = "";
     if (!file || !aiSettings) return;
     if (file.size > 256 * 1024) {
-      setAiSkillError("技能文件超过 256 KB 限制");
+      setAiSkillError("规则文件超过 256 KB 限制");
       return;
     }
     try {
       const content = await file.text();
-      const skill = parseSkillMarkdown(content, file.name);
+      const skill = parseWritingRuleMarkdown(content, file.name);
       if (!skill.name || !skill.prompt) {
-        setAiSkillError("技能文件内容为空，无法导入");
+        setAiSkillError("规则文件内容为空，无法导入");
         return;
       }
-      if (aiSettings.customSkills.length >= 20) {
-        setAiSkillError("自定义技能数量已达上限（20 个）");
+      if (aiSettings.customRules.length >= 20) {
+        setAiSkillError("自定义话术规则已达上限（20 条）");
         return;
       }
       const previous = aiSettings;
-      const nextCustom = [...previous.customSkills, skill];
-      const nextEnabled = [...previous.enabledSkillIds, skill.id];
-      setAiSettings({ ...previous, customSkills: nextCustom, enabledSkillIds: nextEnabled, skills: [...previous.skills, {
-        id: skill.id, name: skill.name, description: skill.description, category: "自定义技能",
+      const nextCustom = [...previous.customRules, skill];
+      const nextEnabled = [...previous.enabledRuleIds, skill.id];
+      const next = { ...previous, customRules: nextCustom, enabledRuleIds: nextEnabled, writingRules: [...previous.writingRules, {
+        id: skill.id, name: skill.name, description: skill.description,
         builtin: false, source: "本地导入", prompt: skill.prompt,
-      }] });
-      const saved = await saveAiSkillSettings(nextEnabled, nextCustom);
+      }] };
+      setAiSettings(next);
+      const saved = await saveAiSettings(next, "自定义话术规则已导入。");
       if (!saved) setAiSettings(previous);
     } catch (reason) {
       setAiSkillError(reason instanceof Error ? reason.message : String(reason));
@@ -1878,15 +2021,16 @@ export default function App() {
   const removeCustomAiSkill = async (skillId: string) => {
     if (!aiSettings) return;
     const previous = aiSettings;
-    const nextCustom = previous.customSkills.filter((skill) => skill.id !== skillId);
-    const nextEnabled = previous.enabledSkillIds.filter((id) => id !== skillId);
-    setAiSettings({
+    const nextCustom = previous.customRules.filter((rule) => rule.id !== skillId);
+    const nextEnabled = previous.enabledRuleIds.filter((id) => id !== skillId);
+    const next = {
       ...previous,
-      customSkills: nextCustom,
-      enabledSkillIds: nextEnabled,
-      skills: previous.skills.filter((skill) => skill.id !== skillId),
-    });
-    const saved = await saveAiSkillSettings(nextEnabled, nextCustom);
+      customRules: nextCustom,
+      enabledRuleIds: nextEnabled,
+      writingRules: previous.writingRules.filter((rule) => rule.id !== skillId),
+    };
+    setAiSettings(next);
+    const saved = await saveAiSettings(next, "自定义话术规则已移除。");
     if (!saved) setAiSettings(previous);
   };
 
@@ -1903,24 +2047,13 @@ export default function App() {
   const analysisTaskText = (kind: "profile" | "strategy" | "group_track" | "group_reply") => {
     const conversation = aiConversations.find((item) => item.id === aiConversationId);
     const contactId = mcpWorkspace?.contact?.id || conversation?.contactId || "";
-    if (!conversation || !mcpWorkspace?.supported) return "";
-    const skills = (aiSettings?.skills || [])
-      .filter((skill) => aiSettings?.enabledSkillIds.includes(skill.id))
-      .map((skill) => `\n【技能：${skill.name}】\n${skill.prompt}`)
-      .join("\n");
-    if (conversation.conversationType === "group") {
-      const common = `你已连接 wxflow MCP。请只通过 wxflow MCP 读取和写回数据，不要要求用户粘贴聊天记录。\n\n分析对象：\n- accountId: ${mcpWorkspace.accountId}\n- conversationId: ${conversation.id}\n- 群聊：${mcpWorkspace.contactName}\n\n共同规则：\n1. 先调用 get_group_analysis_context，消息中的 messageId 是唯一证据引用。\n2. 调用 start_customer_analysis_run，scope_type 使用 conversation、scope_id 使用当前 conversationId；结束时必须调用 finish_customer_analysis_run。\n3. 群消息只能形成群聊洞察，不得写入任何个人客户事实、客户事件或个人画像。\n4. 活跃成员只描述可见发言行为，不推断身份、职位、性格、意图或隐私。\n5. 所有写入只保存到本机；reply_suggestion 只是待人工审核草稿，绝不发送微信消息。`;
-      if (kind === "group_reply") {
-        return `${common}\n\n任务：群内回复建议\n- analysis_type 使用 group_reply_suggestion。\n- 找出仍值得回复的问题或机会；没有必要回复时不要强行生成。\n- 仅用 reply_suggestion 类型调用 propose_group_insights，附上直接相关的 messageId。\n- 话术自然、简短、贴合上下文，不冒充群成员、不承诺未确认事项。\n- 最后用 completed 结束分析运行。${skills}`;
-      }
-      return `${common}\n\n任务：群聊跟踪\n- analysis_type 使用 group_tracking。\n- 归纳活跃成员、近期主题、未回复问题、机会和风险。\n- 使用 propose_group_insights 批量写入待审核候选；类型仅限 active_member、topic、unanswered_question、opportunity、risk。\n- 使用 save_conversation_summary 保存简明群聊摘要。\n- 没有证据的类型可以不输出。\n- 最后用 completed 结束分析运行。${skills}`;
-    }
-    if (!contactId) return "";
-    const common = `你已连接 wxflow MCP。请只通过 wxflow MCP 读取和写回数据，不要要求用户粘贴聊天记录。\n\n分析对象：\n- accountId: ${mcpWorkspace.accountId}\n- contactId: ${contactId}\n- conversationId: ${conversation.id}\n- 客户：${mcpWorkspace.contactName}\n\n共同规则：\n1. 先调用 get_customer_analysis_context，消息中的 messageId 是唯一证据引用。\n2. 调用 start_customer_analysis_run 创建运行记录；全部结束后必须调用 finish_customer_analysis_run。\n3. 不编造客户原话、预算、时间、承诺、身份或购买意向；推断必须写成推断。\n4. 每个结论都要引用该客户单聊中的具体 messageId；证据不足就不输出。\n5. 所有写入仅保存到 wxflow 本地数据库，不发送微信消息。`;
-    if (kind === "profile") {
-      return `${common}\n\n任务：客户画像\n- analysis_type 使用 customer_profile。\n- 归纳需求、购买意向、预算、异议、承诺和跟进信号。\n- 使用 propose_customer_insights 批量写入待审核候选；不要直接创建已确认事实、事件或任务。\n- 使用 save_conversation_summary 保存简明会话摘要。\n- 如果没有足够证据，可以只保存摘要并完成运行。\n- 最后用 completed 结束分析运行。${skills}`;
-    }
-    return `${common}\n\n任务：互动策略与任务建议\n- analysis_type 使用 engagement_strategy。\n- 先查看已有事实、待审核洞察、摘要和未完成任务，避免重复跟进。\n- 给出一个自然、克制、可人工审核的下一步；不得制造紧迫感或虚构优惠。\n- 有明确行动依据时，用 create_followup_task 写入任务。\n- 需要形成具体话术时，用 create_engagement_plan 创建单客户待审批策略；必须附证据 messageId，绝不批准或发送。\n- 话术遵循下列已启用技能。\n- 最后用 completed 结束分析运行。${skills}`;
+    if (!conversation || !mcpWorkspace?.supported || !aiSettings) return "";
+    const requiredOutput = kind === "profile" ? "customer_profile" : kind === "strategy" ? "engagement_plan" : "group_insight";
+    const task = aiSettings.tasks.find((item) => item.enabled && item.targetKind === conversation.conversationType && item.outputs.includes(requiredOutput));
+    if (!task || (conversation.conversationType === "direct" && !contactId)) return "";
+    const scopeType = conversation.conversationType === "group" ? "conversation" : "contact";
+    const scopeId = conversation.conversationType === "group" ? conversation.id : contactId;
+    return `你已连接 wxflow MCP。请执行一项已配置的分析任务。\n\n账号：${mcpWorkspace.accountId}\n任务：${task.name}（taskId: ${task.id}）\n对象：${mcpWorkspace.contactName}\ncontactId: ${contactId || "不适用"}\nconversationId: ${conversation.id}\n\n先调用 get_analysis_work_plan，确认该任务仍启用且当前对象仍在 targets 中。然后调用 start_customer_analysis_run，scope_type=${scopeType}、scope_id=${scopeId}、analysis_type=${task.id}。只创建 allowedOutputs 中的结果；所有结论和任务必须引用本次会话的 messageId，并携带 analysis_run_id。完成后调用 finish_customer_analysis_run。不要审核自己的结果、操作微信或直接发送消息。`;
   };
 
   const copyAnalysisTask = async (kind: "profile" | "strategy" | "group_track" | "group_reply") => {
@@ -1938,6 +2071,26 @@ export default function App() {
           ? "群聊跟踪任务已复制；结果只会进入待审核群聊洞察。"
           : "群内回复建议任务已复制；草稿不会自动发送。";
     setAiNotice(notice);
+  };
+
+  const dailyAnalysisTaskText = () => {
+    if (!aiSettings || !aiAccountId || aiSettings.enabledTaskIds.length === 0) return "";
+    const account = accounts.find((item) => item.id === aiAccountId);
+    const taskNames = aiSettings.tasks
+      .filter((task) => task.enabled)
+      .map((task) => task.name)
+      .join("、");
+    return `你已连接 wxflow MCP。请执行今天的跟踪分析并写回 wxflow。\n\naccountId: ${aiAccountId}\n微信账号: ${friendlyAccountName(account?.displayName, account?.sourceAccountId)}\n报告日期: ${dayKey(new Date())}\n启用任务: ${taskNames}\n\n先调用 get_analysis_work_plan，并严格按返回的 jobs、targets、allowedOutputs 和 executionContract 执行。每个任务和对象先调用 start_customer_analysis_run，analysis_type 使用任务 id；所有写入携带 analysis_run_id 和消息证据。处理完全部工作项后调用 save_daily_analysis_report 保存一份完整日报草稿。不要发布报告、审核自己的结果、操作微信界面或直接发送消息。`;
+  };
+
+  const copyDailyAnalysisTask = async () => {
+    const text = dailyAnalysisTaskText();
+    if (!text) {
+      setAiError("请先选择微信账号，并在设置中启用至少一项分析任务。");
+      return;
+    }
+    await copyAiText(text, "daily-analysis");
+    setAiNotice("今日分析任务已复制。交给已连接 wxflow MCP 的外部 AI 执行即可。");
   };
 
   const loadCustomerTasks = async (accountId = taskAccountId, status = "") => {
@@ -2057,6 +2210,9 @@ export default function App() {
 
   useEffect(() => {
     void loadAiSettings();
+    void invoke<string>("get_host_platform")
+      .then(setHostPlatform)
+      .catch((reason: unknown) => setError(reason instanceof Error ? reason.message : String(reason)));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -2192,48 +2348,51 @@ export default function App() {
   }, [contactProfilesRevision]);
 
   useEffect(() => {
+    if (onboardingStep !== null) return;
     let active = true;
     const refresh = async () => {
       try {
-        const [notifications, plans, readiness, automationReadiness, deliveryHolds, executionItems] = await Promise.all([
+        const [notifications, plans, readiness, deliveryHolds, executionItems] = await Promise.all([
           invoke<EngagementNotification[]>("list_engagement_notifications", { limit: 100 }),
           invoke<PendingEngagementPlan[]>("list_pending_engagement_plans", { limit: 100 }),
           invoke<EngagementDeliveryReadiness>("get_engagement_delivery_readiness"),
-          invoke<WeChatAutomationReadiness>("get_wechat_automation_readiness"),
           invoke<PendingDeliveryHold[]>("list_pending_delivery_holds", { limit: 100 }),
           invoke<EngagementTaskItem[]>("list_engagement_task_items", { accountId: null, limit: 1000 }),
         ]);
-        if (active) {
-          const known = knownEngagementNotificationIds.current;
-          if (known === null) {
-            knownEngagementNotificationIds.current = new Set(notifications.map((item) => item.notificationId));
-          } else {
-            const fresh = notifications.filter((item) => !known.has(item.notificationId));
-            for (const item of notifications) known.add(item.notificationId);
-            if (fresh.length > 0) {
-              void (async () => {
-                let granted = await isPermissionGranted();
-                if (!granted) granted = (await requestPermission()) === "granted";
-                if (granted) for (const item of fresh) sendNotification({ title: item.title, body: item.body });
-              })();
-            }
+        if (!active) return;
+        const known = knownEngagementNotificationIds.current;
+        if (known === null) {
+          knownEngagementNotificationIds.current = new Set(notifications.map((item) => item.notificationId));
+        } else {
+          const fresh = notifications.filter((item) => !known.has(item.notificationId));
+          for (const item of notifications) known.add(item.notificationId);
+          if (fresh.length > 0) {
+            void (async () => {
+              let granted = await isPermissionGranted();
+              if (!granted) granted = (await requestPermission()) === "granted";
+              if (granted) for (const item of fresh) sendNotification({ title: item.title, body: item.body });
+            })();
           }
-          setEngagementNotifications(notifications);
-          setPendingEngagementPlans(plans);
-          setEngagementReadiness(readiness);
-          setWechatAutomationReadiness(automationReadiness);
-          setPendingDeliveryHolds(deliveryHolds);
-          setEngagementTaskItems(executionItems);
-          setEngagementError(null);
+        }
+        setEngagementNotifications(notifications);
+        setPendingEngagementPlans(plans);
+        setEngagementReadiness(readiness);
+        setPendingDeliveryHolds(deliveryHolds);
+        setEngagementTaskItems(executionItems);
+        setEngagementError(null);
+
+        // 微信进程与 UI Automation 只在用户打开策略诊断页时检查，
+        // 不在后台轮询尚未登录的微信。
+        if (activeView === "engagement") {
+          setWechatAutomationReadiness(await invoke<WeChatAutomationReadiness>("get_wechat_automation_readiness"));
         }
       } catch (reason) {
         if (active) setEngagementError(reason instanceof Error ? reason.message : String(reason));
       }
     };
     void refresh();
-    const timer = window.setInterval(() => void refresh(), 15000);
-    return () => { active = false; window.clearInterval(timer); };
-  }, []);
+    return () => { active = false; };
+  }, [activeView, onboardingStep]);
 
   const openEngagementPreview = async (planId: string, offset = 0, recipientQuery = engagementRecipientQuery) => {
     setEngagementBusy(true); setEngagementError(null);
@@ -2241,28 +2400,6 @@ export default function App() {
       setEngagementPreview(await invoke<EngagementPlanPreview>("get_engagement_plan_preview", {
         planId, offset, limit: 20, recipientQuery: recipientQuery.trim() || null,
       }));
-    } catch (reason) { setEngagementError(reason instanceof Error ? reason.message : String(reason)); }
-    finally { setEngagementBusy(false); }
-  };
-
-  const reviewEngagementPlan = async (planId: string, decision: "approve" | "reject") => {
-    if (engagementPreview?.planId !== planId) { setEngagementError("请先打开该策略的预览，再进行批量确认。"); return; }
-    if (decision === "approve" && !window.confirm("确认通过整批策略？通过后，整批任务会立即进入执行队列，不需要再逐条确认。")) return;
-    setEngagementBusy(true); setEngagementError(null); setEngagementNotice(null);
-    try {
-      const result = await invoke<{ queued: number; cancelled: number }>("review_engagement_plan", { planId, decision, note: null });
-      setEngagementPreview(null);
-      const [notifications, plans, readiness, executionItems] = await Promise.all([
-        invoke<EngagementNotification[]>("list_engagement_notifications", { limit: 100 }),
-        invoke<PendingEngagementPlan[]>("list_pending_engagement_plans", { limit: 100 }),
-        invoke<EngagementDeliveryReadiness>("get_engagement_delivery_readiness"),
-        invoke<EngagementTaskItem[]>("list_engagement_task_items", { accountId: null, limit: 1000 }),
-      ]);
-      setEngagementNotifications(notifications); setPendingEngagementPlans(plans); setEngagementReadiness(readiness);
-      setEngagementTaskItems(executionItems);
-      setEngagementNotice(decision === "approve"
-        ? `整批策略已通过，${result.queued.toLocaleString("zh-CN")} 项任务已自动进入执行队列。`
-        : `整批策略已拒绝，${result.cancelled.toLocaleString("zh-CN")} 项任务已取消。`);
     } catch (reason) { setEngagementError(reason instanceof Error ? reason.message : String(reason)); }
     finally { setEngagementBusy(false); }
   };
@@ -2299,6 +2436,65 @@ export default function App() {
     try {
       const tree = await invoke<unknown>("inspect_wechat_accessibility_tree");
       setWechatAccessibilityTree(JSON.stringify(tree, null, 2));
+    } catch (reason) { setEngagementError(reason instanceof Error ? reason.message : String(reason)); }
+    finally { setEngagementBusy(false); }
+  };
+
+  const runSendPreflight = async () => {
+    setEngagementBusy(true); setEngagementError(null);
+    try {
+      const result = await invoke<SendPreflightResult>("preflight_wechat_send");
+      setSendPreflight(result);
+      setEngagementReadiness(result.delivery);
+      setOcrInspection(await invoke<OcrInspection>("inspect_ocr_execution"));
+    } catch (reason) { setEngagementError(reason instanceof Error ? reason.message : String(reason)); }
+    finally { setEngagementBusy(false); }
+  };
+
+  const loadSilenceCandidates = async (minDays = silenceMinDays) => {
+    setEngagementBusy(true); setEngagementError(null);
+    try {
+      setSilenceCandidates(await invoke<SilenceCandidate[]>("list_silence_candidates", {
+        accountId: null, minSilentDays: minDays, intentOnly: false, limit: 200,
+      }));
+    } catch (reason) { setEngagementError(reason instanceof Error ? reason.message : String(reason)); }
+    finally { setEngagementBusy(false); }
+  };
+
+  const toggleEngagementIntent = async (candidate: SilenceCandidate) => {
+    setEngagementBusy(true); setEngagementError(null);
+    try {
+      await invoke("set_customer_engagement_intent", {
+        contactId: candidate.contactId, enabled: !candidate.intentEnabled, note: candidate.intentNote,
+      });
+      await loadSilenceCandidates();
+    } catch (reason) { setEngagementError(reason instanceof Error ? reason.message : String(reason)); }
+    finally { setEngagementBusy(false); }
+  };
+
+  const sendGreeting = async (candidate: SilenceCandidate, dryRun: boolean) => {
+    if (!candidate.conversationId) {
+      setEngagementError("该客户没有单聊会话，无法定位"); return;
+    }
+    setEngagementBusy(true); setEngagementError(null); setGreetingOutcome(null);
+    try {
+      const text = window.prompt(
+        dryRun ? "预演：确认要填入的打招呼话术（不会发送）" : "确认要发送的打招呼话术（将真实发送一次）",
+        `您好，${candidate.remark || candidate.displayName}，最近还好吗？`,
+      );
+      if (!text || !text.trim()) { setEngagementBusy(false); return; }
+      if (!dryRun && !window.confirm(`即将向「${candidate.displayName}」真实发送一次消息，确定继续？`)) {
+        setEngagementBusy(false); return;
+      }
+      setGreetingOutcome(await invoke<GreetingOutcome>("greet_contact", {
+        contactId: candidate.contactId,
+        accountId: candidate.accountId,
+        wechatId: candidate.sourceContactId,
+        expectedName: candidate.remark || candidate.displayName,
+        messageText: text.trim(),
+        dryRun,
+      }));
+      await loadSilenceCandidates();
     } catch (reason) { setEngagementError(reason instanceof Error ? reason.message : String(reason)); }
     finally { setEngagementBusy(false); }
   };
@@ -2391,21 +2587,32 @@ export default function App() {
     setDiscovering(true);
     setDiscoveryError(null);
     try {
-      setNativeAccounts(await invoke<WeChatAccountDiscovery[]>("discover_wechat_accounts"));
+      const discovered = await invoke<WeChatAccountDiscovery[]>("discover_wechat_accounts");
+      setNativeAccounts(discovered);
+      const savedKeys = await invoke<SavedWeChatDatabaseKeyResult[]>("load_saved_wechat_database_keys");
+      setSavedDatabaseKeyCount(savedKeys.length);
+      if (savedKeys.length > 0) {
+        setDatabaseKeyCandidates((current) => {
+          const next = { ...current };
+          for (const saved of savedKeys) {
+            for (const account of discovered) {
+              if (account.accountId !== saved.verifiedAccountId) continue;
+              for (const database of account.databases) {
+                if (database.format === "encrypted_or_unknown") {
+                  next[`${account.accountPath}::${database.relativePath}`] = saved.keyCandidate;
+                }
+              }
+            }
+          }
+          return next;
+        });
+      }
     } catch (reason) {
       setDiscoveryError(reason instanceof Error ? reason.message : String(reason));
     } finally {
       setDiscovering(false);
     }
   };
-
-  useEffect(() => {
-    if (onboardingStep === 1 && nativeAccounts.length === 0 && !discoveryError && !discovering) {
-      void scanWechatData();
-    }
-    // 仅在进入引导的数据源步骤时触发一次扫描
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [onboardingStep]);
 
   const decodeWechatImage = async (account: WeChatAccountDiscovery, relativePath: string, uin: string, accountName: string) => {
     const key = account.accountPath + "::" + relativePath + "::" + uin + "::" + accountName;
@@ -2465,6 +2672,10 @@ export default function App() {
   };
 
   const captureWechatDatabaseKeyViaClone = async () => {
+    if (hostPlatform !== "macos-arm64") {
+      setKeyCaptureError("当前平台不使用微信副本。Windows 只扫描当前官方微信；数据库密钥需由 Windows 当前进程捕获后端读取。");
+      return;
+    }
     setCloningKey(true);
     setKeyCaptureError(null);
     setKeyCaptureResult(null);
@@ -2480,13 +2691,17 @@ export default function App() {
   };
 
   const captureWechatDatabaseKey = async () => {
+    if (hostPlatform !== "macos-arm64" && hostPlatform !== "windows-x64") {
+      setKeyCaptureError("当前平台不支持此密钥捕获方式。");
+      return;
+    }
     setCapturingKey(true);
     setKeyCaptureError(null);
     setKeyCaptureResult(null);
     try {
       const result = await invoke<WeChatKeyCaptureResult>("capture_wechat_database_key", {
         pid: keyReadiness?.processes[0]?.pid ?? null,
-        timeoutSeconds: 180,
+        timeoutSeconds: hostPlatform === "windows-x64" ? 120 : 180,
       });
       await applyCapturedDatabaseKey(result);
     } catch (reason) {
@@ -2874,6 +3089,17 @@ export default function App() {
   }, [activeView, settingsSection]);
 
   useEffect(() => {
+    if (activeView !== "engine" || settingsSection !== "ai") return;
+    const accountId = overview?.activeAccountId
+      || accounts.find((account) => !account.archivedAt)?.id
+      || accounts[0]?.id
+      || "";
+    if (accountId) void loadTrackingRecords(accountId);
+    // 进入 AI 任务设置时读取当前跟踪范围，不做微信目录扫描。
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeView, settingsSection]);
+
+  useEffect(() => {
     const element = timelineListRef.current;
     if (!element || timelineLoading) return;
     element.scrollTop = element.scrollHeight;
@@ -2971,7 +3197,10 @@ export default function App() {
   const filteredAiConversations = normalizedAiSearch
     ? aiConversations.filter((conversation) => `${conversationTitle(conversation)} ${conversation.wechatAlias || ""}`.toLowerCase().includes(normalizedAiSearch))
     : aiConversations;
-  const aiEnabledSkills = aiSettings ? aiSettings.skills.filter((skill) => aiSettings.enabledSkillIds.includes(skill.id)) : [];
+  const enabledWritingRules = aiSettings ? aiSettings.writingRules.filter((rule) => aiSettings.enabledRuleIds.includes(rule.id)) : [];
+  const hasEnabledEngagementTask = aiSettings?.tasks.some((task) => task.enabled && task.outputs.includes("engagement_plan")) ?? false;
+  const usesMacCloneKeyCapture = hostPlatform === "macos-arm64";
+  const usesWindowsCurrentWechat = hostPlatform === "windows-x64";
   const pendingInsightCount = overview
     ? overview.pendingCustomerInsightCount + overview.pendingGroupInsightCount
     : mcpWorkspace
@@ -2986,7 +3215,7 @@ export default function App() {
   const engagementNeedsReviewCount = Math.max(engagementQueue?.outcomeUnknown ?? 0, pendingDeliveryHolds.length);
   const deliveryHoldByItemId = new Map(pendingDeliveryHolds.map((item) => [item.itemId, item]));
   const accountTaskPlans = pendingEngagementPlans.filter((plan) =>
-    (!taskAccountId || plan.accountId === taskAccountId) && (plan.status === "pending_approval" || plan.status === "paused")
+    (!taskAccountId || plan.accountId === taskAccountId) && plan.status === "paused"
   );
   const accountExecutionItems = engagementTaskItems.filter((item) => !taskAccountId || item.accountId === taskAccountId);
   const accountCustomerTasks = customerTasks.filter((task) => !taskAccountId || task.accountId === taskAccountId);
@@ -2997,14 +3226,28 @@ export default function App() {
     ...accountExecutionItems.map((item): TaskDisplayRow => ({
       kind: "execution",
       id: item.itemId,
-      group: item.status === "failed" ? "needs_action" : item.status === "queued" || item.status === "sending" ? "active" : "completed",
+      group: item.status === "failed" || item.status === "awaiting_approval"
+        ? "needs_action"
+        : item.status === "queued"
+          ? "queued"
+          : item.status === "sending"
+            ? "active"
+            : item.status === "sent"
+              ? "completed"
+              : "ended",
       sortAt: item.scheduledAt || item.updatedAt,
       data: item,
     })),
     ...accountCustomerTasks.map((task): TaskDisplayRow => ({
       kind: "followup",
       id: task.id,
-      group: task.status === "suggested" || task.status === "snoozed" ? "needs_action" : task.status === "planned" ? "active" : "completed",
+      group: task.status === "suggested" || task.status === "snoozed"
+        ? "needs_action"
+        : task.status === "planned"
+          ? "active"
+          : task.status === "completed"
+            ? "completed"
+            : "ended",
       sortAt: task.dueAt || task.updatedAt || task.createdAt || "",
       data: task,
     })),
@@ -3022,7 +3265,7 @@ export default function App() {
       return text.toLowerCase().includes(normalizedTaskSearch);
     })
     .sort((left, right) => {
-      const groupOrder = { needs_action: 0, active: 1, completed: 2 };
+      const groupOrder = { needs_action: 0, queued: 1, active: 2, completed: 3, ended: 4 };
       const byGroup = groupOrder[left.group] - groupOrder[right.group];
       if (byGroup !== 0) return byGroup;
       return (parseDateValue(right.sortAt)?.getTime() || 0) - (parseDateValue(left.sortAt)?.getTime() || 0);
@@ -3030,7 +3273,7 @@ export default function App() {
   const taskCounts = allTaskRows.reduce((counts, row) => {
     counts[row.group] += 1;
     return counts;
-  }, { needs_action: 0, active: 0, completed: 0 });
+  }, { needs_action: 0, queued: 0, active: 0, completed: 0, ended: 0 });
   const hasTaskActivity = allTaskRows.length > 0;
   const trackedCustomerCount = trackingRecords.filter((record) => record.conversationType === "direct").length;
   const trackedGroupCount = trackingRecords.filter((record) => record.conversationType === "group").length;
@@ -3247,6 +3490,7 @@ export default function App() {
             <div className="page-actions">
               {accounts.length > 1 && <select aria-label="微信账号" value={aiAccountId} onChange={(event) => void loadDailyReport(event.target.value)}>{accounts.map((account) => <option key={account.id} value={account.id}>{friendlyAccountName(account.displayName, account.sourceAccountId)}</option>)}</select>}
               <button type="button" disabled={!aiAccountId || dailyReportLoading} onClick={() => void loadDailyReport(aiAccountId)}>{dailyReportLoading ? "读取中…" : "刷新"}</button>
+              <button type="button" className="primary-cta" disabled={!aiAccountId || aiSettingsLoading || !aiSettings?.enabledTaskIds.length} onClick={() => void copyDailyAnalysisTask()}>{aiCopied === "daily-analysis" ? "任务已复制" : "复制今日分析任务"}</button>
             </div>
           </header>
 
@@ -3256,7 +3500,7 @@ export default function App() {
           {dailyReportLoading && dailyReportEntries.length === 0 ? (
             <section className="analysis-report-empty"><p>正在读取今日报告…</p></section>
           ) : !dailyReport ? (
-            <section className="analysis-report-empty"><h2>今天还没有分析报告</h2></section>
+            <section className="analysis-report-empty"><h2>今天还没有分析报告</h2><p>复制上方任务交给已连接 MCP 的外部 AI。AI 完成诊断并写回后，报告才会出现在这里。</p></section>
           ) : (
             <article className="analysis-report-sheet daily-report-sheet">
               <header className="daily-report-command">
@@ -3303,6 +3547,123 @@ export default function App() {
             </div>
 
             {engagementNotice && <p className="import-success">{engagementNotice}</p>}
+
+            <div className="automation-panel send-preflight-panel">
+              <div className="automation-panel-head">
+                <div>
+                  <h3>发送就绪预检</h3>
+                  <p className="muted compact">按本机当前状态逐项核对自动化环境、控件校准与回执门控；预检只读，不会输入内容或发送消息。</p>
+                </div>
+                <span className={sendPreflight?.sendAllowed ? "status-pill ok" : "status-pill warn"}>
+                  {sendPreflight ? (sendPreflight.sendAllowed ? "允许发送" : "发送保持关闭") : "尚未预检"}
+                </span>
+              </div>
+              <div className="engagement-actions">
+                <button type="button" disabled={engagementBusy} onClick={() => void runSendPreflight()}>
+                  {engagementBusy ? "正在预检…" : (sendPreflight ? "重新预检" : "运行发送就绪预检")}
+                </button>
+                {sendPreflight && (
+                  <button type="button" disabled={engagementBusy} onClick={() => setSendPreflight(null)}>清除结果</button>
+                )}
+              </div>
+              {sendPreflight && (
+                <>
+                  <div className="status-chip-row">
+                    <span className="status-chip"><i className={sendPreflight.automation.accessibilityPermission ? "chip-indicator ok" : "chip-indicator warn"} />辅助功能权限：{sendPreflight.automation.accessibilityPermission ? "已授权" : "未授权"}</span>
+                    <span className="status-chip"><i className={sendPreflight.automation.wechatProcessDetected ? "chip-indicator ok" : "chip-indicator warn"} />微信进程：{sendPreflight.automation.wechatProcessDetected ? "已检测到" : "未检测到"}</span>
+                    <span className="status-chip"><i className={sendPreflight.selector.calibrationReady ? "chip-indicator ok" : "chip-indicator warn"} />控件校准：{sendPreflight.selector.calibrationReady ? "唯一匹配" : (sendPreflight.selector.hasProfile ? "未通过" : "无配置")}</span>
+                    <span className="status-chip"><i className={sendPreflight.selector.boundPid !== null ? "chip-indicator ok" : "chip-indicator warn"} />运行时绑定：{sendPreflight.selector.boundPid !== null ? `PID ${sendPreflight.selector.boundPid}` : "未绑定"}</span>
+                    <span className="status-chip"><i className={sendPreflight.transport?.calibrated ? "chip-indicator ok" : "chip-indicator warn"} />发送适配器：{sendPreflight.transport ? (sendPreflight.transport.calibrated ? "校准通过" : "未校准") : "当前平台不适用"}</span>
+                    <span className="status-chip"><i className={sendPreflight.transport?.receiptVerified ? "chip-indicator ok" : "chip-indicator warn"} />可验证回执：{sendPreflight.transport?.receiptVerified ? "已建立" : "未建立"}</span>
+                    <span className="status-chip"><i className={sendPreflight.delivery.dispatchEnabled ? "chip-indicator ok" : "chip-indicator warn"} />后台执行器：{sendPreflight.delivery.dispatchEnabled ? "已启动" : "未运行"}</span>
+                    <span className="status-chip"><i className={sendPreflight.delivery.automaticSendReady ? "chip-indicator ok" : "chip-indicator warn"} />自动发送能力：{sendPreflight.delivery.automaticSendReady ? "已登记" : "未登记"}</span>
+                  </div>
+                  <p className="automation-reason">{sendPreflight.reason}</p>
+                  {sendPreflight.transport?.reason && (
+                    <p className="automation-reason">适配器：{sendPreflight.transport.reason}</p>
+                  )}
+                  {sendPreflight.selector.calibrationError && (
+                    <p className="automation-reason">校准错误：{sendPreflight.selector.calibrationError}</p>
+                  )}
+                  {Object.keys(sendPreflight.selector.matchCounts ?? {}).length > 0 && (
+                    <details className="tree-details">
+                      <summary>查看选择器匹配数量（{Object.keys(sendPreflight.selector.matchCounts ?? {}).length} 项）</summary>
+                      <div className="status-chip-row">
+                        {Object.entries(sendPreflight.selector.matchCounts ?? {}).map(([name, count]) => (
+                          <span className="status-chip" key={name}>
+                            <i className={count === 1 ? "chip-indicator ok" : "chip-indicator warn"} />{name}：{count}
+                          </span>
+                        ))}
+                      </div>
+                    </details>
+                  )}
+                  <p className="automation-note">预检仅供诊断；开放发送仍需控件唯一匹配、账号与收件人身份校验、真实发送回执路径全部建立。</p>
+                </>
+              )}
+            </div>
+
+            <div className="automation-panel">
+              <div className="automation-panel-head">
+                <div>
+                  <h3>客户沉默分析与打招呼</h3>
+                  <p className="muted compact">按最后沟通时间排序，挑出许久没联系的客户；标记"要互动"后可逐个预演或真实发送一次打招呼。默认预演，真实发送需二次确认。</p>
+                </div>
+                <span className="status-pill warn">每日上限 30 · 间隔 5–30 秒</span>
+              </div>
+              <div className="engagement-actions">
+                <button type="button" disabled={engagementBusy} onClick={() => void loadSilenceCandidates()}>
+                  {engagementBusy ? "加载中…" : "刷新沉默客户"}
+                </button>
+                <label className="silence-filter">
+                  距上次沟通 ≥
+                  <input type="number" min={1} max={365} value={silenceMinDays}
+                    onChange={(e) => setSilenceMinDays(Math.max(1, Number(e.target.value) || 1))} />
+                  天
+                </label>
+              </div>
+              {silenceCandidates.length === 0 && (
+                <p className="muted compact">暂无数据。先同步客户消息，再点击"刷新沉默客户"。</p>
+              )}
+              {silenceCandidates.length > 0 && (
+                <div className="silence-list">
+                  {silenceCandidates.slice(0, 50).map((candidate) => (
+                    <div className="silence-row" key={candidate.contactId}>
+                      <div className="silence-row-main">
+                        <strong>{candidate.remark || candidate.displayName}</strong>
+                        <small>
+                          {candidate.silentDays === null
+                            ? "从未沟通过"
+                            : `已 ${candidate.silentDays} 天未沟通`}
+                          {candidate.lastOutgoingAt ? ` · 上次发出 ${candidate.lastOutgoingAt}` : ""}
+                        </small>
+                      </div>
+                      <div className="silence-row-actions">
+                        <label className="silence-toggle" title="标记后进入互动候选">
+                          <input type="checkbox" checked={candidate.intentEnabled}
+                            disabled={engagementBusy}
+                            onChange={() => void toggleEngagementIntent(candidate)} />
+                          要互动
+                        </label>
+                        <button type="button" disabled={engagementBusy || !candidate.conversationId}
+                          onClick={() => void sendGreeting(candidate, true)}>预演</button>
+                        <button type="button" disabled={engagementBusy || !candidate.conversationId}
+                          onClick={() => void sendGreeting(candidate, false)}>发送</button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+              {greetingOutcome && (
+                <div className={`greeting-outcome ${greetingOutcome.receiptSignal || ""}`}>
+                  <strong>{greetingOutcome.ok ? "完成" : "未发送/需核对"}</strong>
+                  <span>{greetingOutcome.reason}</span>
+                  {greetingOutcome.evidence.length > 0 && (
+                    <small>{greetingOutcome.evidence.join("；")}</small>
+                  )}
+                </div>
+              )}
+              <p className="automation-note">OCR 执行层：{ocrInspection ? (ocrInspection.ok ? "就绪" : "不可用") : "尚未检测（点上方『运行发送就绪预检』）"}。发送前会自动检查活跃时段、每日上限与联系人冷却期；结果不确定时隔离待人工核对，不会自动重试。</p>
+            </div>
 
             <details className="advanced-diagnostics">
               <summary>高级诊断与发送通道状态</summary>
@@ -3362,9 +3723,10 @@ export default function App() {
                   <div><span>结果待核对</span><strong>{engagementReadiness.queue.outcomeUnknown}</strong></div>
                   <div><span>失败</span><strong>{engagementReadiness.queue.failed}</strong></div>
                 </div>
-                <p className="automation-note">当前平台：{engagementReadiness.hostPlatform}。即使策略已批准，发送执行器仍保持关闭；不会把排队状态误报为发送成功。</p>
+                <p className="automation-note">当前平台：{engagementReadiness.hostPlatform}。{engagementReadiness.dispatchEnabled ? "后台执行器已启动，但未登记可验证回执的微信发送通道时，队列不会被执行。" : "发送执行器未运行；不会把排队状态误报为发送成功。"}</p>
               </div>
             )}
+
             </details>
 
             {pendingDeliveryHolds.length > 0 && (
@@ -3430,7 +3792,7 @@ export default function App() {
 
             <section className="engagement-section strategy-review-section">
               <div className="engagement-section-head">
-                <h3>待审核策略与已授权批次</h3>
+                <h3>策略批次</h3>
                 <span className="count-pill">{pendingEngagementPlans.length}</span>
               </div>
               {pendingEngagementPlans.length > 0 ? (
@@ -3473,8 +3835,8 @@ export default function App() {
                 <div className="inline-empty-state">
                   <span className="inline-empty-icon" aria-hidden="true">无</span>
                   <div>
-                    <strong>目前没有待确认的互动策略</strong>
-                    <p>外部 AI 通过 MCP 提交新的批量策略后会显示在这里，审核前不会进入执行队列。</p>
+                    <strong>目前没有互动策略</strong>
+                    <p>分析生成的策略会随今日报告一起确认，确认前不会进入执行队列。</p>
                   </div>
                   <button type="button" onClick={() => setActiveView("customers")}>查看客户会话</button>
                 </div>
@@ -3541,12 +3903,7 @@ export default function App() {
                   <small>{engagementPreview.totalMatching === 0 ? 0 : engagementPreview.offset + 1}–{Math.min(engagementPreview.offset + engagementPreview.items.length, engagementPreview.totalMatching)} / {engagementPreview.totalMatching}</small>
                   <button type="button" disabled={engagementBusy || !engagementPreview.hasMore} onClick={() => void openEngagementPreview(engagementPreview.planId, engagementPreview.offset + engagementPreview.limit)}>下一页</button>
                 </div>
-                {engagementPreview.status === "pending_approval" && (
-                  <div className="engagement-actions preview-approval-actions">
-                    <button type="button" disabled={engagementBusy} onClick={() => void reviewEngagementPlan(engagementPreview.planId, "approve")}>通过整批策略并自动执行</button>
-                    <button type="button" disabled={engagementBusy} onClick={() => void reviewEngagementPlan(engagementPreview.planId, "reject")}>拒绝整批策略</button>
-                  </div>
-                )}
+                {engagementPreview.status === "pending_approval" && <p className="muted compact">此策略随今日报告整体确认，不能在这里单独批准。</p>}
               </section>
             )}
           </section>
@@ -3564,8 +3921,10 @@ export default function App() {
             <div className="task-filter-tabs" role="tablist" aria-label="任务状态">
               <button type="button" role="tab" aria-selected={taskViewFilter === "all"} className={taskViewFilter === "all" ? "active" : ""} onClick={() => setTaskViewFilter("all")}>全部 <span>{allTaskRows.length}</span></button>
               <button type="button" role="tab" aria-selected={taskViewFilter === "needs_action"} className={taskViewFilter === "needs_action" ? "active" : ""} onClick={() => setTaskViewFilter("needs_action")}>待处理 <span>{taskCounts.needs_action}</span></button>
+              <button type="button" role="tab" aria-selected={taskViewFilter === "queued"} className={taskViewFilter === "queued" ? "active" : ""} onClick={() => setTaskViewFilter("queued")}>待执行 <span>{taskCounts.queued}</span></button>
               <button type="button" role="tab" aria-selected={taskViewFilter === "active"} className={taskViewFilter === "active" ? "active" : ""} onClick={() => setTaskViewFilter("active")}>执行中 <span>{taskCounts.active}</span></button>
               <button type="button" role="tab" aria-selected={taskViewFilter === "completed"} className={taskViewFilter === "completed" ? "active" : ""} onClick={() => setTaskViewFilter("completed")}>已完成 <span>{taskCounts.completed}</span></button>
+              <button type="button" role="tab" aria-selected={taskViewFilter === "ended"} className={taskViewFilter === "ended" ? "active" : ""} onClick={() => setTaskViewFilter("ended")}>已结束 <span>{taskCounts.ended}</span></button>
             </div>
             <div className="task-toolbar-spacer" />
             <input className="task-search" type="search" aria-label="搜索任务" placeholder="搜索客户或任务" value={taskSearch} onChange={(event) => setTaskSearch(event.target.value)} />
@@ -3589,15 +3948,15 @@ export default function App() {
                   const plan = row.data;
                   return (
                     <article className="task-unified-row" key={`plan-${row.id}`}>
-                      <span className="task-kind">策略审核</span>
+                    <span className="task-kind">已暂停策略</span>
                       <div className="task-unified-main">
                         <strong>{plan.title}</strong>
                         <p>{plan.objective}</p>
                         <small>{plan.recipientCount.toLocaleString("zh-CN")} 位客户 · {formatRelativeTime(plan.createdAt)}</small>
                       </div>
-                      <span className={`status-pill ${plan.status === "pending_approval" ? "warn" : ""}`}>{plan.status === "pending_approval" ? "待审核" : "已暂停"}</span>
+                      <span className="status-pill">已暂停</span>
                       <div className="task-row-actions">
-                        <button type="button" className={plan.status === "pending_approval" ? "primary-cta" : ""} onClick={() => void openEngagementPreview(plan.planId)}>{plan.status === "pending_approval" ? "审核" : "查看"}</button>
+                        <button type="button" onClick={() => void openEngagementPreview(plan.planId)}>查看</button>
                         {plan.status === "paused" && <button type="button" disabled={engagementBusy} onClick={() => void controlEngagementPlan(plan.planId, "resume")}>恢复</button>}
                       </div>
                     </article>
@@ -3685,8 +4044,7 @@ export default function App() {
                 <footer className="task-detail-footer">
                   <span>{engagementPreview.totalMatching.toLocaleString("zh-CN")} 条</span>
                   <div>
-                    {engagementPreview.status === "pending_approval" && <button type="button" disabled={engagementBusy} onClick={() => void reviewEngagementPlan(engagementPreview.planId, "reject")}>拒绝</button>}
-                    {engagementPreview.status === "pending_approval" && <button type="button" className="primary-cta" disabled={engagementBusy} onClick={() => void reviewEngagementPlan(engagementPreview.planId, "approve")}>通过并开始执行</button>}
+                    {engagementPreview.status === "pending_approval" && <span>此策略随今日报告整体确认。</span>}
                   </div>
                 </footer>
               </section>
@@ -3822,7 +4180,7 @@ export default function App() {
                               {selectedCustomerProfileItems.map((item) => <div key={item.id}><dt>{item.label}</dt><dd>{item.value}</dd></div>)}
                             </dl>
                           ) : (
-                            <p>暂无已发布画像。</p>
+                            <p>尚未形成画像。外部 AI 完成有证据的诊断、并随今日报告发布后才会显示。</p>
                           )}
                         </section>
                       )}
@@ -3925,7 +4283,7 @@ export default function App() {
 
           <nav className="settings-tabs" aria-label="设置分类">
             <button type="button" className={settingsSection === "wechat" ? "active" : ""} onClick={() => setSettingsSection("wechat")}>微信账号</button>
-            <button type="button" className={settingsSection === "ai" ? "active" : ""} onClick={() => setSettingsSection("ai")}>AI 接入</button>
+            <button type="button" className={settingsSection === "ai" ? "active" : ""} onClick={() => setSettingsSection("ai")}>AI 任务</button>
             <button type="button" className={settingsSection === "notifications" ? "active" : ""} onClick={() => setSettingsSection("notifications")}>通知</button>
             <button type="button" className={settingsSection === "advanced" ? "active" : ""} onClick={() => setSettingsSection("advanced")}>高级</button>
           </nav>
@@ -3933,43 +4291,109 @@ export default function App() {
           <section className="work-panel settings-ai-panel" hidden={settingsSection !== "ai"}>
             <div className="panel-title-row">
               <div>
-                <h2>任务模板</h2>
+                <h2>AI 分析任务</h2>
+                <p>选择要诊断的内容。已连接的外部 AI 会通过 MCP 读取配置，并把有依据的下一步写入任务。</p>
               </div>
-              <label className="skill-import">
-                导入 SKILL.md
-                <input type="file" accept=".md,.markdown,.txt,text/markdown,text/plain" onChange={(event) => void handleAiSkillFile(event)} />
-              </label>
+              <span className="connection-state">外部 AI 执行</span>
             </div>
             {aiSettingsLoading ? (
-              <p className="panel-empty">正在读取任务模板…</p>
+              <p className="panel-empty">正在读取分析任务设置…</p>
             ) : (
-              <div className="skill-list">
-                {(aiSettings?.skills || []).map((skill) => {
-                  const enabled = aiSettings?.enabledSkillIds.includes(skill.id) ?? false;
-                  return (
-                    <article className={enabled ? "skill-row is-enabled" : "skill-row"} key={skill.id}>
+              <>
+                <div className="analysis-task-scope">
+                  <div>
+                    <span>分析对象</span>
+                    <strong>{trackedCustomerCount} 位客户 · {trackedGroupCount} 个群聊</strong>
+                    <small>只分析用户明确选择的跟踪对象。</small>
+                  </div>
+                  <button type="button" disabled={!activeWorkspaceAccount} onClick={() => activeWorkspaceAccount && void openTrackingSetup(activeWorkspaceAccount.id)}>管理跟踪对象</button>
+                </div>
+
+                <div className="analysis-task-list" aria-label="分析任务">
+                  {(aiSettings?.tasks || []).map((task) => {
+                    const outputLabels: Record<string, string> = { customer_profile: "更新画像", conversation_summary: "会话摘要", followup_task: "建立跟进任务", engagement_plan: "生成发送任务", group_insight: "群聊洞察" };
+                    return <article className={task.enabled ? "analysis-task-row is-enabled" : "analysis-task-row"} key={task.id}>
                       <label>
-                        <input type="checkbox" checked={enabled} disabled={aiSettingsSaving} onChange={() => void toggleAiSkill(skill.id)} />
+                        <input type="checkbox" checked={task.enabled} disabled={aiSettingsSaving} onChange={() => void toggleAnalysisTask(task.id)} />
                         <span>
-                          <strong>{skill.name}</strong>
-                          <small>{skill.description}</small>
+                          <strong>{task.name}</strong>
+                          <small>{task.instruction}</small>
                         </span>
                       </label>
-                      <div>
-                        <em>{skill.category}</em>
-                        {!skill.builtin && <button type="button" disabled={aiSettingsSaving} onClick={() => void removeCustomAiSkill(skill.id)}>移除</button>}
+                      <div className="analysis-task-result">
+                        <span>{task.targetKind === "direct" ? "客户" : "群聊"}</span>
+                        <p>{task.outputs.map((output) => outputLabels[output] || output).join(" · ")}</p>
+                        <small>{task.scheduleMode === "daily" ? `每天 ${task.preferredLocalTime}` : "手动运行"}</small>
                       </div>
-                    </article>
-                  );
-                })}
-              </div>
+                      <div className="task-row-actions">
+                        <button type="button" onClick={() => setAnalysisTaskEditor({ ...task, outputs: [...task.outputs] })}>编辑</button>
+                        <button type="button" className="quiet-action" disabled={aiSettingsSaving} onClick={() => void removeAnalysisTask(task.id)}>删除</button>
+                      </div>
+                    </article>;
+                  })}
+                </div>
+                <div className="analysis-task-actions"><button type="button" className="primary-cta" disabled={aiSettingsSaving || (aiSettings?.tasks.length || 0) >= 20} onClick={createAnalysisTask}>新建分析任务</button></div>
+
+                {analysisTaskEditor && (
+                  <section className="analysis-task-editor" aria-label="编辑分析任务">
+                    <header><h3>{aiSettings?.tasks.some((task) => task.id === analysisTaskEditor.id) ? "编辑任务" : "新建任务"}</h3><button type="button" onClick={() => setAnalysisTaskEditor(null)}>取消</button></header>
+                    <div className="analysis-task-editor-grid">
+                      <label><span>任务名称</span><input value={analysisTaskEditor.name} maxLength={60} onChange={(event) => setAnalysisTaskEditor({ ...analysisTaskEditor, name: event.target.value })} /></label>
+                      <label><span>分析对象</span><select value={analysisTaskEditor.targetKind} onChange={(event) => { const targetKind = event.target.value as UserAnalysisTask["targetKind"]; setAnalysisTaskEditor({ ...analysisTaskEditor, targetKind, outputs: targetKind === "group" ? ["group_insight"] : ["customer_profile"] }); }}><option value="direct">跟踪客户</option><option value="group">跟踪群聊</option></select></label>
+                      <label className="wide"><span>分析内容</span><textarea value={analysisTaskEditor.instruction} maxLength={2000} rows={3} onChange={(event) => setAnalysisTaskEditor({ ...analysisTaskEditor, instruction: event.target.value })} /></label>
+                      <label><span>消息范围</span><select value={analysisTaskEditor.analysisWindow} onChange={(event) => setAnalysisTaskEditor({ ...analysisTaskEditor, analysisWindow: event.target.value as AnalysisWindow })}><option value="since_last_run">上次分析后的新消息</option><option value="last_24_hours">最近 24 小时</option><option value="last_7_days">最近 7 天</option></select></label>
+                      <label><span>运行方式</span><select value={analysisTaskEditor.scheduleMode} onChange={(event) => { const scheduleMode = event.target.value as UserAnalysisTask["scheduleMode"]; setAnalysisTaskEditor({ ...analysisTaskEditor, scheduleMode, preferredLocalTime: scheduleMode === "daily" ? (analysisTaskEditor.preferredLocalTime || "09:00") : null }); }}><option value="daily">每天</option><option value="manual">手动</option></select></label>
+                      {analysisTaskEditor.scheduleMode === "daily" && <label><span>运行时间</span><input type="time" value={analysisTaskEditor.preferredLocalTime || "09:00"} onChange={(event) => setAnalysisTaskEditor({ ...analysisTaskEditor, preferredLocalTime: event.target.value })} /></label>}
+                    </div>
+                    <fieldset className="analysis-task-outputs"><legend>分析后执行</legend>
+                      {(analysisTaskEditor.targetKind === "direct" ? [["customer_profile", "更新客户画像"], ["conversation_summary", "保存会话摘要"], ["followup_task", "建立跟进任务"], ["engagement_plan", "生成待发送任务"]] : [["group_insight", "保存群聊洞察"], ["conversation_summary", "保存群聊摘要"]]).map(([value, label]) => <label key={value}><input type="checkbox" checked={analysisTaskEditor.outputs.includes(value)} onChange={(event) => { const outputs = event.target.checked ? [...analysisTaskEditor.outputs, value] : analysisTaskEditor.outputs.filter((item) => item !== value); setAnalysisTaskEditor({ ...analysisTaskEditor, outputs }); }} />{label}</label>)}
+                    </fieldset>
+                    {analysisTaskEditor.outputs.includes("engagement_plan") && <p className="muted compact">消息会先进入今日报告；用户整体确认后，再由本地执行器按时间发送。</p>}
+                    <div className="analysis-task-actions"><button type="button" className="primary-cta" disabled={aiSettingsSaving || !analysisTaskEditor.name.trim() || !analysisTaskEditor.instruction.trim() || analysisTaskEditor.outputs.length === 0} onClick={() => void saveAnalysisTaskEditor()}>保存任务</button></div>
+                  </section>
+                )}
+
+                <section className="analysis-output-flow" aria-label="诊断结果流向">
+                  <h3>诊断后如何安排</h3>
+                  <dl>
+                    <div><dt>完整诊断</dt><dd>汇总成今日报告，发布后更新客户画像和群聊洞察。</dd></div>
+                    <div><dt>明确下一步</dt><dd>直接建立跟进任务，带上对象、依据和建议动作。</dd></div>
+                    <div><dt>需要发消息</dt><dd>生成发送任务，随今日报告整体确认后自动进入执行队列。</dd></div>
+                  </dl>
+                </section>
+
+                {hasEnabledEngagementTask && <details className="writing-rules-settings">
+                  <summary><span><strong>回复与策略的写作规则</strong><small>只影响回复草稿，不参与画像诊断</small></span><em>{enabledWritingRules.length} 条启用</em></summary>
+                  <div className="writing-rules-head">
+                    <p>仅在 AI 生成回复或互动策略时使用。诊断结论仍必须来自消息证据。</p>
+                    <label className="skill-import">
+                      导入规则
+                      <input type="file" accept=".md,.markdown,.txt,text/markdown,text/plain" onChange={(event) => void handleAiSkillFile(event)} />
+                    </label>
+                  </div>
+                  <div className="skill-list">
+                    {(aiSettings?.writingRules || []).map((skill) => {
+                      const enabled = aiSettings?.enabledRuleIds.includes(skill.id) ?? false;
+                      return (
+                        <article className={enabled ? "skill-row is-enabled" : "skill-row"} key={skill.id}>
+                          <label>
+                            <input type="checkbox" checked={enabled} disabled={aiSettingsSaving} onChange={() => void toggleAiSkill(skill.id)} />
+                            <span><strong>{skill.name}</strong><small>{skill.description}</small></span>
+                          </label>
+                          <div>{!skill.builtin && <button type="button" disabled={aiSettingsSaving} onClick={() => void removeCustomAiSkill(skill.id)}>移除</button>}</div>
+                        </article>
+                      );
+                    })}
+                  </div>
+                </details>}
+              </>
             )}
             {aiSkillError && <p className="error-text">{humanizeRuntimeError(aiSkillError)}</p>}
             {aiSkillNotice && <p className="import-success">{aiSkillNotice}</p>}
             {aiSettingsError && <p className="error-text">{humanizeRuntimeError(aiSettingsError)}</p>}
             {connection && (
-              <section id="mcp" className="settings-mcp-block">
-                <div className="section-heading"><h2>MCP 连接</h2><span className="connection-state">仅本机</span></div>
+              <details id="mcp" className="settings-mcp-block">
+                <summary><span><strong>MCP 连接</strong><small>外部 AI 用此地址连接 wxflow</small></span><em>仅本机</em></summary>
                 <div className="connection-field"><span>Endpoint</span><code>{connection.endpoint}</code></div>
                 <div className="connection-field token-field">
                   <span>访问 Token</span>
@@ -3980,7 +4404,7 @@ export default function App() {
                     <button type="button" onClick={() => void copyAiText(JSON.stringify({ mcpServers: { wxflow: { type: "http", url: connection.endpoint, headers: { Authorization: "Bearer " + connection.token } } } }, null, 2), "mcp-config")}>{aiCopied === "mcp-config" ? "配置已复制" : "复制客户端配置"}</button>
                   </div>
                 </div>
-              </section>
+              </details>
             )}
           </section>
 
@@ -4020,7 +4444,6 @@ export default function App() {
                   <input type="checkbox" checked={reportNotificationSettings.includeContent} onChange={(event) => setReportNotificationSettings({ ...reportNotificationSettings, includeContent: event.target.checked })} />
                 </label>
                 <div className="notification-settings-actions">
-                  <button type="button" disabled={reportNotificationSaving || !reportNotificationSettings.enabled} onClick={() => void testReportNotification()}>发送测试</button>
                   <button type="button" className="primary-cta" disabled={reportNotificationSaving} onClick={() => void saveReportNotificationSettings()}>{reportNotificationSaving ? "保存中…" : "保存"}</button>
                 </div>
               </div>
@@ -4085,53 +4508,72 @@ export default function App() {
           <section id="native" className="status-panel providers-panel" hidden={settingsSection !== "wechat"}>
             <div className="section-heading">
               <div><h2>微信账号</h2></div>
-              <button type="button" disabled={discovering} onClick={scanWechatData}>
-                {discovering ? "扫描中…" : "重新扫描"}
-              </button>
-              <button type="button" disabled={cloningKey || capturingKey || encryptedDatabaseKeysReady} onClick={() => void captureWechatDatabaseKeyViaClone()}>
-                {cloningKey ? "自动捕获流程进行中…" : encryptedDatabaseKeysReady ? savedDatabaseKeyCount > 0 ? "本机密钥已加载，无需重新登录" : "数据库密钥已就绪" : "首次捕获并保存密钥"}
-              </button>
-            </div>
-            <p className="import-description">
-              密钥保存后会在后续启动时自动加载，无需重复登录。
-            </p>
-            <details className="key-capture-details" open={cloningKey}>
-              <summary>密钥捕获详情</summary>
-            <div className={`key-clone-flow${cloningKey ? " is-running" : ""}`}>
-              <div className="key-clone-flow-head">
-                <div>
-                  <strong>自动捕获流程</strong>
-                  <span>临时副本 · 用完即删 · 原版微信不改动</span>
-                </div>
-                <em>{cloningKey ? "运行中" : Object.keys(cloneProgress).length > 0 ? "已结束" : "待运行"}</em>
+              <div className="source-actions">
+                <button type="button" disabled={discovering} onClick={scanWechatData}>
+                  {discovering ? "扫描中…" : usesWindowsCurrentWechat ? "扫描当前微信" : "重新扫描"}
+                </button>
+                {usesMacCloneKeyCapture && (
+                  <button type="button" disabled={cloningKey || capturingKey || encryptedDatabaseKeysReady} onClick={() => void captureWechatDatabaseKeyViaClone()}>
+                    {cloningKey ? "自动捕获流程进行中…" : encryptedDatabaseKeysReady ? savedDatabaseKeyCount > 0 ? "本机密钥已加载，无需重新登录" : "数据库密钥已就绪" : "首次捕获并保存密钥"}
+                  </button>
+                )}
               </div>
-              <ol>
-                {KEY_CLONE_STEPS.map((step, index) => {
-                  const state = cloneProgress[step.stage];
-                  const status = state?.status ?? "pending";
-                  const marker = status === "done" ? "已" : status === "failed" ? "!" : String(index + 1);
-                  return (
-                    <li key={step.stage} className={`key-clone-step is-${status}`}>
-                      <span className="key-clone-step-marker">{marker}</span>
+            </div>
+            {usesMacCloneKeyCapture ? (
+              <>
+                <p className="import-description">密钥保存后会在后续启动时自动加载，无需重复登录。</p>
+                <details className="key-capture-details" open={cloningKey}>
+                  <summary>密钥捕获详情</summary>
+                  <div className={`key-clone-flow${cloningKey ? " is-running" : ""}`}>
+                    <div className="key-clone-flow-head">
                       <div>
-                        <strong>{step.label}</strong>
-                        {state?.detail && <small>{state.detail}</small>}
+                        <strong>自动捕获流程</strong>
+                        <span>临时副本 · 用完即删 · 原版微信不改动</span>
                       </div>
-                    </li>
-                  );
-                })}
-              </ol>
-              <p className="key-clone-hint">
-                仅首次捕获或密钥失效时需要完全退出微信（⌘Q）。自动点击需要 macOS 辅助功能授权。
-              </p>
-            </div>
-            <div className="key-clone-legacy">
-              <span>手动捕获</span>
-              <button type="button" disabled={capturingKey || cloningKey} onClick={() => void captureWechatDatabaseKey()}>
-                {capturingKey ? "等待管理员授权并捕获密钥…" : "管理员授权捕获"}
-              </button>
-            </div>
-            </details>
+                      <em>{cloningKey ? "运行中" : Object.keys(cloneProgress).length > 0 ? "已结束" : "待运行"}</em>
+                    </div>
+                    <ol>
+                      {KEY_CLONE_STEPS.map((step, index) => {
+                        const state = cloneProgress[step.stage];
+                        const status = state?.status ?? "pending";
+                        const marker = status === "done" ? "已" : status === "failed" ? "!" : String(index + 1);
+                        return (
+                          <li key={step.stage} className={`key-clone-step is-${status}`}>
+                            <span className="key-clone-step-marker">{marker}</span>
+                            <div>
+                              <strong>{step.label}</strong>
+                              {state?.detail && <small>{state.detail}</small>}
+                            </div>
+                          </li>
+                        );
+                      })}
+                    </ol>
+                    <p className="key-clone-hint">
+                      仅首次捕获或密钥失效时需要完全退出微信（⌘Q）。自动点击需要 macOS 辅助功能授权。
+                    </p>
+                  </div>
+                  <div className="key-clone-legacy">
+                    <span>手动捕获</span>
+                    <button type="button" disabled={capturingKey || cloningKey} onClick={() => void captureWechatDatabaseKey()}>
+                      {capturingKey ? "等待管理员授权并捕获密钥…" : "管理员授权捕获"}
+                    </button>
+                  </div>
+                </details>
+              </>
+            ) : usesWindowsCurrentWechat ? (
+              <div className="platform-scan-note">
+                <strong>直接读取当前官方微信</strong>
+                <p>只扫描当前用户的微信数据目录，不启动副本、不重签微信，也不要求重新登录。</p>
+                <small>已保存密钥会先校验并直接复用；只有首次使用或密钥失效时，才会在你点击后只读扫描当前微信进程。</small>
+                <button type="button" disabled={capturingKey || encryptedDatabaseKeysReady} onClick={() => void captureWechatDatabaseKey()}>
+                  {capturingKey ? "正在读取并校验密钥…" : encryptedDatabaseKeysReady ? savedDatabaseKeyCount > 0 ? "本机密钥已加载" : "数据库密钥已就绪" : "获取并保存数据库密钥"}
+                </button>
+              </div>
+            ) : hostPlatform ? (
+              <p className="import-description">当前平台只扫描已有微信数据，不会启动临时微信副本。</p>
+            ) : (
+              <p className="import-description">正在识别当前平台…</p>
+            )}
             <details className="native-diagnostics">
               <summary>诊断</summary>
               <div className="native-diagnostic-actions">

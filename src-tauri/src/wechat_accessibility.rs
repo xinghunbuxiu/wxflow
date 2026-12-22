@@ -214,6 +214,17 @@ mod macos_privacy_tests {
         assert!(macos_role_may_expose_label(Some("AXButton")));
         assert!(macos_role_may_expose_label(Some("AXWindow")));
     }
+
+    /// Local calibration probe: run with `--ignored --nocapture` on the
+    /// development Mac while WeChat is open to inspect the metadata-only tree.
+    #[test]
+    #[ignore = "requires local WeChat and Accessibility permission"]
+    fn dump_local_wechat_tree_for_calibration() {
+        match super::inspect_tree() {
+            Ok(tree) => println!("{}", serde_json::to_string_pretty(&tree).unwrap_or_default()),
+            Err(error) => panic!("accessibility inspection failed: {error}"),
+        }
+    }
 }
 
 #[cfg(all(test,target_os = "windows"))]

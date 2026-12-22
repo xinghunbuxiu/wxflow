@@ -1,15 +1,21 @@
-mod commands;
 mod analysis_skills;
 mod automation_readiness;
+mod commands;
 mod wechat_accessibility;
 mod wechat_key_store;
 mod wechat_process_lock;
 mod wechat_selector_profile;
+#[cfg(target_os = "macos")]
+mod wechat_outbound_macos;
+#[cfg(target_os = "macos")]
+mod wechat_ocr_driver;
+#[cfg(target_os = "macos")]
+mod wechat_greeting;
 
 use std::{
     fs,
     path::PathBuf,
-    sync::Mutex,
+    sync::{Arc, Mutex},
 };
 
 use tauri::Manager;
@@ -19,19 +25,23 @@ pub struct RuntimeState {
     database_ready: bool,
     endpoint: String,
     token: String,
+    app_data_dir: PathBuf,
     shutdown: Mutex<Option<oneshot::Sender<()>>>,
+    worker_shutdown: Mutex<Option<oneshot::Sender<()>>>,
+    dispatch_enabled: bool,
     sync_store: wxflow_core::sync::SyncStore,
     database_pool: sqlx::SqlitePool,
     outbound_transports: wxflow_core::outbound::OutboundTransportRegistry,
-    wechat_process_locks: wechat_process_lock::WeChatProcessLockRegistry,
+    wechat_selector_bindings: Arc<wechat_selector_profile::WeChatSelectorBindingRegistry>,
+    wechat_process_locks: Arc<wechat_process_lock::WeChatProcessLockRegistry>,
+    #[cfg(target_os = "macos")]
+    macos_outbound_transport:
+        Option<Arc<wechat_outbound_macos::MacosWeChatTransport>>,
 }
 
 impl RuntimeState {
     fn status(&self) -> wxflow_core::status::RuntimeStatus {
-        wxflow_core::status::RuntimeStatus::new(
-            self.database_ready,
-            Some(self.endpoint.clone()),
-        )
+        wxflow_core::status::RuntimeStatus::new(self.database_ready, Some(self.endpoint.clone()))
     }
 }
 
@@ -106,7 +116,11 @@ fn parse_key_helper_args(args: &[String]) -> Result<(u32, u64, bool), String> {
             "--pid" => {
                 index += 1;
                 let value = args.get(index).ok_or("--pid 缺少参数")?;
-                pid = Some(value.parse::<u32>().map_err(|_| format!("无效的 PID：{value}"))?);
+                pid = Some(
+                    value
+                        .parse::<u32>()
+                        .map_err(|_| format!("无效的 PID：{value}"))?,
+                );
             }
             "--timeout" => {
                 index += 1;
@@ -169,7 +183,8 @@ pub fn run_key_helper_cli(args: &[String]) -> i32 {
         Err(error) => KeyHelperResponse::failure(Some(pid), error.kind.code(), error.message),
     };
     let line = serde_json::to_string(&response).unwrap_or_else(|_| {
-        "{\"ok\":false,\"errorCode\":\"internal_error\",\"error\":\"无法序列化助手结果\"}".to_owned()
+        "{\"ok\":false,\"errorCode\":\"internal_error\",\"error\":\"无法序列化助手结果\"}"
+            .to_owned()
     });
     println!("{line}");
     0
@@ -194,13 +209,9 @@ mod key_helper_arg_tests {
     #[test]
     fn ready_signal_flag_is_parsed() {
         assert_eq!(
-            parse_key_helper_args(&args(&[
-                "--ready-signal",
-                "--pid",
-                "42",
-                "--timeout",
-                "30",
-            ])),
+            parse_key_helper_args(&args(
+                &["--ready-signal", "--pid", "42", "--timeout", "30",]
+            )),
             Ok((42, 30, true))
         );
     }
@@ -226,13 +237,22 @@ pub fn run() {
             commands::retry_reconciled_delivery_item,
             commands::get_wechat_automation_readiness,
             commands::inspect_wechat_accessibility_tree,
+            commands::get_wechat_selector_profile_status,
+            commands::save_wechat_selector_profile,
+            commands::clear_wechat_selector_profile,
+            commands::preflight_wechat_send,
+            commands::list_silence_candidates,
+            commands::set_customer_engagement_intent,
+            commands::get_pacing_config,
+            commands::inspect_ocr_execution,
+            commands::capture_ocr_frame,
+            commands::greet_contact,
             commands::control_engagement_plan,
             commands::list_engagement_notifications,
             commands::mark_engagement_notification_read,
             commands::list_pending_engagement_plans,
             commands::list_engagement_task_items,
             commands::get_engagement_plan_preview,
-            commands::review_engagement_plan,
             commands::read_local_conversation_timeline,
             commands::get_customer_analysis_workspace,
             commands::get_or_create_daily_report,
@@ -252,8 +272,8 @@ pub fn run() {
             commands::create_provider_instance,
             commands::set_provider_instance_enabled,
             commands::get_host_platform,
-            analysis_skills::get_analysis_skill_settings,
-            analysis_skills::save_analysis_skill_settings,
+            analysis_skills::get_analysis_task_settings,
+            analysis_skills::save_analysis_task_settings,
             commands::discover_wechat_accounts,
             commands::run_wechat_doctor,
             commands::get_wechat_key_acquisition_readiness,
@@ -276,27 +296,103 @@ pub fn run() {
             fs::create_dir_all(&app_data_dir)?;
 
             let database_path = app_data_dir.join("wxflow.sqlite3");
-            let database = tauri::async_runtime::block_on(
-                wxflow_core::LocalDatabase::connect(&database_path),
-            )
-            .map_err(|error| std::io::Error::other(error.to_string()))?;
+            let database =
+                tauri::async_runtime::block_on(wxflow_core::LocalDatabase::connect(&database_path))
+                    .map_err(|error| std::io::Error::other(error.to_string()))?;
 
             let token = load_or_create_token(&app_data_dir)?;
             let sync_store = wxflow_core::sync::SyncStore::new(database.pool());
-            let (address, shutdown) = tauri::async_runtime::block_on(
-                wxflow_mcp::start(database.pool(), sync_store.clone(), token.clone()),
-            )
+            let (address, shutdown) = tauri::async_runtime::block_on(wxflow_mcp::start(
+                database.pool(),
+                sync_store.clone(),
+                token.clone(),
+                app_data_dir.clone(),
+            ))
             .map_err(|error| std::io::Error::other(error.to_string()))?;
+
+            use crate::wechat_selector_profile::WeChatSelectorProfile;
+
+            let selector_bindings = Arc::new(
+                wechat_selector_profile::WeChatSelectorBindingRegistry::new(),
+            );
+            let saved_profile = WeChatSelectorProfile::load_from_dir(&app_data_dir)
+                .ok()
+                .flatten();
+            if let Some(profile) = &saved_profile {
+                if let Ok(pids) = wechat_accessibility::wechat_process_ids() {
+                    if let [pid] = pids.as_slice() {
+                        if let Ok(tree) = wechat_accessibility::inspect_tree() {
+                            if let Ok(counts) = profile.match_observed_tree(&tree) {
+                                let _ = selector_bindings.bind(profile, *pid, &counts);
+                            }
+                        }
+                    }
+                }
+            }
+
+            let process_locks = Arc::new(wechat_process_lock::WeChatProcessLockRegistry::new());
+            let transports = wxflow_core::outbound::OutboundTransportRegistry::new();
+            #[cfg(target_os = "macos")]
+            let macos_transport = {
+                let transport = Arc::new(wechat_outbound_macos::MacosWeChatTransport::new(
+                    saved_profile.clone(),
+                    Arc::clone(&selector_bindings),
+                    Arc::clone(&process_locks),
+                ));
+                transports
+                    .register(transport.clone())
+                    .map_err(|error| std::io::Error::other(error.to_string()))?;
+                Some(transport)
+            };
+            #[cfg(not(target_os = "macos"))]
+            let _ = saved_profile;
+
+            let (worker_tx, mut worker_rx) = oneshot::channel::<()>();
+            let worker_pool = database.pool();
+            let worker_transports = transports.clone();
+            tauri::async_runtime::spawn(async move {
+                let mut ticker = tokio::time::interval(std::time::Duration::from_secs(3));
+                ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+                loop {
+                    tokio::select! {
+                        _ = &mut worker_rx => break,
+                        _ = ticker.tick() => {
+                            match wxflow_core::outbound_dispatch::dispatch_one(
+                                &worker_pool,
+                                &worker_transports,
+                            ).await {
+                                Ok(wxflow_core::outbound_dispatch::DispatchOutcome::Sent { item_id, .. }) => {
+                                    eprintln!("wxflow outbound sent: {item_id}");
+                                }
+                                Ok(wxflow_core::outbound_dispatch::DispatchOutcome::Failed { item_id, reason }) => {
+                                    eprintln!("wxflow outbound failed: {item_id}: {reason}");
+                                }
+                                Ok(wxflow_core::outbound_dispatch::DispatchOutcome::OutcomeUnknown { item_id, reason }) => {
+                                    eprintln!("wxflow outbound quarantined: {item_id}: {reason}");
+                                }
+                                Err(error) => eprintln!("wxflow outbound dispatch error: {error}"),
+                                _ => {}
+                            }
+                        }
+                    }
+                }
+            });
 
             app.manage(RuntimeState {
                 database_ready: true,
                 endpoint: format!("http://{address}/mcp"),
                 token,
+                app_data_dir,
                 shutdown: Mutex::new(Some(shutdown)),
+                worker_shutdown: Mutex::new(Some(worker_tx)),
+                dispatch_enabled: true,
                 sync_store,
                 database_pool: database.pool(),
-                outbound_transports: wxflow_core::outbound::OutboundTransportRegistry::new(),
-                wechat_process_locks: wechat_process_lock::WeChatProcessLockRegistry::new(),
+                outbound_transports: transports,
+                wechat_selector_bindings: selector_bindings,
+                wechat_process_locks: Arc::clone(&process_locks),
+                #[cfg(target_os = "macos")]
+                macos_outbound_transport: macos_transport,
             });
 
             Ok(())
@@ -308,6 +404,11 @@ pub fn run() {
         if let tauri::RunEvent::Exit = event {
             if let Some(state) = handle.try_state::<RuntimeState>() {
                 if let Ok(mut guard) = state.shutdown.lock() {
+                    if let Some(shutdown) = guard.take() {
+                        let _ = shutdown.send(());
+                    }
+                }
+                if let Ok(mut guard) = state.worker_shutdown.lock() {
                     if let Some(shutdown) = guard.take() {
                         let _ = shutdown.send(());
                     }

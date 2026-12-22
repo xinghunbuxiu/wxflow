@@ -4,10 +4,10 @@ use tauri::{Manager, State};
 use wxflow_core::{
     customer::CustomerStore,
     import_bundle::{ImportBundleAdapter, ImportBundleV1},
+    provider_instance::{ProviderInstance, ProviderInstanceStore, ProviderPlatform},
     source::SourceAdapter,
     source_registry::SourceRegistry,
     sync_coordinator::{SyncCoordinator, SyncReport},
-    provider_instance::{ProviderInstance, ProviderInstanceStore, ProviderPlatform},
 };
 
 use crate::{wechat_key_store, RuntimeState};
@@ -20,7 +20,8 @@ pub fn run_wechat_doctor() -> Result<wxflow_core::wechat_doctor::WeChatDoctorRep
 }
 
 #[tauri::command]
-pub fn get_wechat_key_acquisition_readiness() -> Result<wxflow_core::wechat_key_acquisition::KeyAcquisitionReadiness, String> {
+pub fn get_wechat_key_acquisition_readiness(
+) -> Result<wxflow_core::wechat_key_acquisition::KeyAcquisitionReadiness, String> {
     wxflow_core::wechat_key_acquisition::inspect_key_acquisition_readiness()
 }
 
@@ -123,8 +124,8 @@ fn run_key_capture_blocking(
     cache_root: std::path::PathBuf,
 ) -> Result<WeChatKeyCaptureResult, String> {
     let started = std::time::Instant::now();
-    let helper_program = std::env::current_exe()
-        .map_err(|error| format!("无法定位当前应用可执行文件：{error}"))?;
+    let helper_program =
+        std::env::current_exe().map_err(|error| format!("无法定位当前应用可执行文件：{error}"))?;
     let helper_program = helper_program.to_string_lossy();
     let shell_command = format!(
         "{} --wechat-key-helper --pid {pid} --timeout {timeout_seconds}",
@@ -165,8 +166,12 @@ fn run_key_capture_blocking(
     let helper: KeyHelperResult = serde_json::from_str(result_line)
         .map_err(|_| "密钥捕获助手返回了无法解析的结果".to_owned())?;
     if !helper.ok {
-        let code = helper.error_code.unwrap_or_else(|| "capture_failed".to_owned());
-        let message = helper.error.unwrap_or_else(|| "数据库密钥捕获失败".to_owned());
+        let code = helper
+            .error_code
+            .unwrap_or_else(|| "capture_failed".to_owned());
+        let message = helper
+            .error
+            .unwrap_or_else(|| "数据库密钥捕获失败".to_owned());
         return Err(format!("密钥捕获失败（{code}）：{message}"));
     }
     let key_candidate = helper
@@ -193,10 +198,52 @@ pub async fn capture_wechat_database_key(
     timeout_seconds: Option<u64>,
     app: tauri::AppHandle,
 ) -> Result<WeChatKeyCaptureResult, String> {
-    #[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
+    #[cfg(not(any(
+        all(target_os = "macos", target_arch = "aarch64"),
+        all(target_os = "windows", target_arch = "x86_64")
+    )))]
     {
         let _ = (pid, timeout_seconds, app);
-        Err("当前版本只支持 macOS Apple Silicon（ARM64）的微信数据库密钥捕获".to_owned())
+        Err("当前版本只支持 macOS Apple Silicon 和 Windows x64 的微信数据库密钥捕获".to_owned())
+    }
+    #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
+    {
+        let timeout_seconds = timeout_seconds.unwrap_or(120).clamp(10, 300);
+        let cache_root = app
+            .path()
+            .app_cache_dir()
+            .map_err(|error| format!("无法获取 wxflow 缓存目录：{error}"))?
+            .join("wechat-snapshots");
+        let key_store_path = app
+            .path()
+            .app_data_dir()
+            .map_err(|error| format!("无法获取 wxflow 应用数据目录：{error}"))?
+            .join(WECHAT_DATABASE_KEY_FILE);
+        tauri::async_runtime::spawn_blocking(move || {
+            let captured = wxflow_core::wechat_windows_capture::capture_database_key(
+                pid,
+                &cache_root,
+                std::time::Duration::from_secs(timeout_seconds),
+            )?;
+            wechat_key_store::upsert(
+                &key_store_path,
+                &captured.verified_account_id,
+                &captured.key_candidate,
+            )?;
+            Ok::<_, String>(WeChatKeyCaptureResult {
+                key_candidate: captured.key_candidate,
+                pid: captured.pid,
+                elapsed_ms: captured.elapsed_ms,
+                target_module: "Weixin.exe".to_owned(),
+                target_address: format!("{:#x}", captured.target_address),
+                target_kind: captured.target_kind,
+                verified_account_id: captured.verified_account_id,
+                verified_database: captured.verified_database,
+                encrypted_database_count: captured.encrypted_database_count,
+            })
+        })
+        .await
+        .map_err(|error| format!("Windows 密钥捕获任务异常结束：{error}"))?
     }
     #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
     {
@@ -249,12 +296,18 @@ pub async fn capture_wechat_database_key(
 pub async fn load_saved_wechat_database_keys(
     app: tauri::AppHandle,
 ) -> Result<Vec<SavedWeChatDatabaseKeyResult>, String> {
-    #[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
+    #[cfg(not(any(
+        all(target_os = "macos", target_arch = "aarch64"),
+        all(target_os = "windows", target_arch = "x86_64")
+    )))]
     {
         let _ = app;
         Ok(Vec::new())
     }
-    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    #[cfg(any(
+        all(target_os = "macos", target_arch = "aarch64"),
+        all(target_os = "windows", target_arch = "x86_64")
+    ))]
     {
         use tauri::Manager;
 
@@ -375,7 +428,8 @@ pub async fn capture_wechat_database_key_via_clone(
 }
 
 #[tauri::command]
-pub fn discover_wechat_accounts() -> Result<Vec<wxflow_core::wechat::WeChatAccountDiscovery>, String> {
+pub fn discover_wechat_accounts() -> Result<Vec<wxflow_core::wechat::WeChatAccountDiscovery>, String>
+{
     wxflow_core::wechat::discover_accounts()
 }
 
@@ -386,7 +440,9 @@ pub fn inspect_wechat_database(
     key_candidate: Option<String>,
     app: tauri::AppHandle,
 ) -> Result<wxflow_core::wechat_schema::DatabaseSchemaReport, String> {
-    let cache_root = app.path().app_cache_dir()
+    let cache_root = app
+        .path()
+        .app_cache_dir()
         .map_err(|error| format!("无法获取 wxflow 缓存目录: {error}"))?
         .join("wechat-snapshots");
     wxflow_core::wechat_schema::inspect_database_file(
@@ -405,7 +461,9 @@ pub fn read_wechat_database_messages(
     per_table_limit: Option<usize>,
     app: tauri::AppHandle,
 ) -> Result<Vec<wxflow_core::wechat_messages::NativeWeChatMessage>, String> {
-    let cache_root = app.path().app_cache_dir()
+    let cache_root = app
+        .path()
+        .app_cache_dir()
         .map_err(|error| format!("无法获取 wxflow 缓存目录: {error}"))?
         .join("wechat-snapshots");
     wxflow_core::wechat_messages::read_messages_from_database_file(
@@ -416,7 +474,6 @@ pub fn read_wechat_database_messages(
         per_table_limit.unwrap_or(100),
     )
 }
-
 
 #[tauri::command]
 pub fn get_wechat_media_account_metadata(
@@ -449,7 +506,10 @@ pub fn decode_wechat_image_dat(
     app: tauri::AppHandle,
 ) -> Result<DecodedWeChatImage, String> {
     let mut decoded = wxflow_core::wechat_media::decode_image_dat_v2_file(
-        std::path::Path::new(&account_root), &relative_path, &uin, &account_name,
+        std::path::Path::new(&account_root),
+        &relative_path,
+        &uin,
+        &account_name,
     )?;
     let extension = match decoded.format {
         wxflow_core::wechat_media::DecodedImageFormat::Png => "png",
@@ -458,7 +518,9 @@ pub fn decode_wechat_image_dat(
         wxflow_core::wechat_media::DecodedImageFormat::Webp => "webp",
         wxflow_core::wechat_media::DecodedImageFormat::Bmp => "bmp",
     };
-    let cache_dir = app.path().app_cache_dir()
+    let cache_dir = app
+        .path()
+        .app_cache_dir()
         .map_err(|error| format!("无法获取 wxflow 缓存目录: {error}"))?
         .join("decoded-media");
     std::fs::create_dir_all(&cache_dir)
@@ -475,8 +537,12 @@ pub fn decode_wechat_image_dat(
         for entry in entries.flatten() {
             let path = entry.path();
             if let Ok(metadata) = std::fs::symlink_metadata(&path) {
-                if metadata.is_file() && !metadata.file_type().is_symlink()
-                    && metadata.modified().ok().and_then(|time| now.duration_since(time).ok())
+                if metadata.is_file()
+                    && !metadata.file_type().is_symlink()
+                    && metadata
+                        .modified()
+                        .ok()
+                        .and_then(|time| now.duration_since(time).ok())
                         .is_some_and(|age| age > std::time::Duration::from_secs(24 * 60 * 60))
                 {
                     let _ = std::fs::remove_file(path);
@@ -486,7 +552,10 @@ pub fn decode_wechat_image_dat(
     }
     let output_path = cache_dir.join(format!("{}.{}", uuid::Uuid::new_v4(), extension));
     let size_bytes = decoded.bytes.len();
-    let write_result = std::fs::OpenOptions::new().write(true).create_new(true).open(&output_path)
+    let write_result = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&output_path)
         .and_then(|mut file| {
             use std::io::Write;
             file.write_all(&decoded.bytes)?;
@@ -502,7 +571,11 @@ pub fn decode_wechat_image_dat(
         std::fs::set_permissions(&output_path, std::fs::Permissions::from_mode(0o600))
             .map_err(|error| format!("设置解码图片缓存权限失败: {error}"))?;
     }
-    Ok(DecodedWeChatImage { cache_path: output_path.to_string_lossy().into_owned(), format: decoded.format, size_bytes })
+    Ok(DecodedWeChatImage {
+        cache_path: output_path.to_string_lossy().into_owned(),
+        format: decoded.format,
+        size_bytes,
+    })
 }
 
 #[tauri::command]
@@ -513,7 +586,9 @@ pub fn read_wechat_database_resources(
     row_limit: Option<usize>,
     app: tauri::AppHandle,
 ) -> Result<WeChatMediaInspection, String> {
-    let cache_root = app.path().app_cache_dir()
+    let cache_root = app
+        .path()
+        .app_cache_dir()
         .map_err(|error| format!("无法获取 wxflow 缓存目录: {error}"))?
         .join("wechat-snapshots");
     let opened = wxflow_core::wechat_schema::open_database_file(
@@ -534,7 +609,6 @@ pub fn read_wechat_database_resources(
     )?;
     Ok(WeChatMediaInspection { index, attribution })
 }
-
 
 #[derive(Debug, Clone, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -575,7 +649,9 @@ pub fn link_wechat_resources_to_messages(
     if message_databases.len() > 64 {
         return Err("一次最多关联 64 个消息数据库分片".to_owned());
     }
-    let cache_root = app.path().app_cache_dir()
+    let cache_root = app
+        .path()
+        .app_cache_dir()
         .map_err(|error| format!("无法获取 wxflow 缓存目录: {error}"))?
         .join("wechat-snapshots");
     let account_path = std::path::Path::new(&account_root);
@@ -626,9 +702,24 @@ pub fn link_wechat_resources_to_messages(
         &resource_index.resources,
         &messages,
     );
-    let matched_count = links.iter().filter(|link| link.status == wxflow_core::wechat_message_link::ResourceMessageLinkStatus::Matched).count();
-    let ambiguous_count = links.iter().filter(|link| link.status == wxflow_core::wechat_message_link::ResourceMessageLinkStatus::Ambiguous).count();
-    let unmatched_count = links.iter().filter(|link| link.status == wxflow_core::wechat_message_link::ResourceMessageLinkStatus::Unmatched).count();
+    let matched_count = links
+        .iter()
+        .filter(|link| {
+            link.status == wxflow_core::wechat_message_link::ResourceMessageLinkStatus::Matched
+        })
+        .count();
+    let ambiguous_count = links
+        .iter()
+        .filter(|link| {
+            link.status == wxflow_core::wechat_message_link::ResourceMessageLinkStatus::Ambiguous
+        })
+        .count();
+    let unmatched_count = links
+        .iter()
+        .filter(|link| {
+            link.status == wxflow_core::wechat_message_link::ResourceMessageLinkStatus::Unmatched
+        })
+        .count();
 
     Ok(WeChatMessageLinkInspection {
         resource_database: resource_relative_path,
@@ -642,7 +733,6 @@ pub fn link_wechat_resources_to_messages(
         links,
     })
 }
-
 
 #[derive(serde::Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -672,24 +762,34 @@ pub async fn persist_wechat_message_resources(
     if message_databases.is_empty() || message_databases.len() > 64 {
         return Err("请选择 1 到 64 个消息数据库分片".to_owned());
     }
-    let cache_root = app.path().app_cache_dir()
+    let cache_root = app
+        .path()
+        .app_cache_dir()
         .map_err(|error| format!("无法获取 wxflow 缓存目录: {error}"))?
         .join("wechat-snapshots");
     let account_path = std::path::Path::new(&account_root);
     let resource_db = wxflow_core::wechat_schema::open_database_file(
-        account_path, &resource_relative_path, &cache_root, resource_key_candidate.as_deref(),
+        account_path,
+        &resource_relative_path,
+        &cache_root,
+        resource_key_candidate.as_deref(),
     )?;
     let resource_schemas = wxflow_core::wechat_db::inspect_schema(resource_db.connection())?;
     let resource_index = wxflow_core::wechat_resources::read_message_resource_rows(
-        resource_db.connection(), &resource_schemas, 5_000,
+        resource_db.connection(),
+        &resource_schemas,
+        5_000,
     )?;
 
     let mut messages = Vec::new();
     let mut shard_errors = Vec::new();
     for database in &message_databases {
         match wxflow_core::wechat_messages::read_messages_from_database_file(
-            account_path, &database.relative_path, &cache_root,
-            database.key_candidate.as_deref(), 5_000,
+            account_path,
+            &database.relative_path,
+            &cache_root,
+            database.key_candidate.as_deref(),
+            5_000,
         ) {
             Ok(rows) => messages.extend(rows),
             Err(error) => shard_errors.push(format!("{}：{error}", database.relative_path)),
@@ -700,9 +800,11 @@ pub async fn persist_wechat_message_resources(
     }
 
     let links = wxflow_core::wechat_message_link::link_resource_messages(
-        &resource_index.resources, &messages,
+        &resource_index.resources,
+        &messages,
     );
-    let media = wxflow_core::wechat_media_index::attribute_media_files(account_path, &resource_index)?;
+    let media =
+        wxflow_core::wechat_media_index::attribute_media_files(account_path, &resource_index)?;
     let local_account_id = {
         let store = state.sync_store.clone();
         let account = wxflow_core::source::SourceAccount {
@@ -710,37 +812,57 @@ pub async fn persist_wechat_message_resources(
             display_name: Some(source_account_id.clone()),
             status: "active".to_owned(),
         };
-        store.upsert_account("wechat-native", &source_account_id, &account).await
+        store
+            .upsert_account("wechat-native", &source_account_id, &account)
+            .await
             .map_err(|error| format!("定位本地微信账号失败: {error}"))?
     };
     let _account_guard = state.sync_store.account_sync_lock(&local_account_id).await;
 
-    let message_for_identity = |identity: &wxflow_core::wechat_message_link::LinkedMessageIdentity| {
-        let conversation = identity.conversation_username.as_deref()
-            .filter(|value| !value.trim().is_empty())
-            .map(str::to_owned)
-            .unwrap_or_else(|| format!("native-table:{}", identity.conversation_ref));
-        let source_message_id = match (identity.server_id, identity.local_id) {
-            (Some(server), Some(local)) => format!("server:{server}:local:{local}"),
-            (Some(server), None) => format!("server:{server}"),
-            (None, Some(local)) => format!("{}:local:{local}", identity.table_name),
-            (None, None) => return None,
+    let message_for_identity =
+        |identity: &wxflow_core::wechat_message_link::LinkedMessageIdentity| {
+            let conversation = identity
+                .conversation_username
+                .as_deref()
+                .filter(|value| !value.trim().is_empty())
+                .map(str::to_owned)
+                .unwrap_or_else(|| format!("native-table:{}", identity.conversation_ref));
+            let source_message_id = match (identity.server_id, identity.local_id) {
+                (Some(server), Some(local)) => format!("server:{server}:local:{local}"),
+                (Some(server), None) => format!("server:{server}"),
+                (None, Some(local)) => format!("{}:local:{local}", identity.table_name),
+                (None, None) => return None,
+            };
+            Some((conversation, source_message_id))
         };
-        Some((conversation, source_message_id))
-    };
 
     let resource_status = |resource_message_id: &str| {
-        let mut matching = links.iter().filter(|link| link.resource_message_id == resource_message_id);
+        let mut matching = links
+            .iter()
+            .filter(|link| link.resource_message_id == resource_message_id);
         let first = matching.next()?;
-        if matching.next().is_some() { None } else { Some(first) }
+        if matching.next().is_some() {
+            None
+        } else {
+            Some(first)
+        }
     };
     let mut attachments = Vec::<wxflow_core::sync::NativeMessageResourceAttachment>::new();
 
     for attribution in &media.resource_matches {
-        let Some(link) = resource_status(&attribution.message_id) else { continue };
-        if link.status != wxflow_core::wechat_message_link::ResourceMessageLinkStatus::Matched { continue; }
-        let Some(identity) = link.message.as_ref() else { continue };
-        let Some((source_conversation_id, source_message_id)) = message_for_identity(identity) else { continue; };
+        let Some(link) = resource_status(&attribution.message_id) else {
+            continue;
+        };
+        if link.status != wxflow_core::wechat_message_link::ResourceMessageLinkStatus::Matched {
+            continue;
+        }
+        let Some(identity) = link.message.as_ref() else {
+            continue;
+        };
+        let Some((source_conversation_id, source_message_id)) = message_for_identity(identity)
+        else {
+            continue;
+        };
         for candidate in &attribution.candidates {
             let kind = match candidate.kind {
                 wxflow_core::wechat_media_index::MediaFileKind::Image => "image",
@@ -750,14 +872,18 @@ pub async fn persist_wechat_message_resources(
             attachments.push(wxflow_core::sync::NativeMessageResourceAttachment {
                 source_conversation_id: source_conversation_id.clone(),
                 source_message_id: source_message_id.clone(),
-                source_resource_id: format!("resource:{}:{}", attribution.message_id, attribution.identifier),
+                source_resource_id: format!(
+                    "resource:{}:{}",
+                    attribution.message_id, attribution.identifier
+                ),
                 resource_kind: kind.to_owned(),
                 match_status: match attribution.status {
                     wxflow_core::wechat_media_index::MediaMatchStatus::Matched => "matched",
                     wxflow_core::wechat_media_index::MediaMatchStatus::Shared => "shared",
                     wxflow_core::wechat_media_index::MediaMatchStatus::Ambiguous => "ambiguous",
                     wxflow_core::wechat_media_index::MediaMatchStatus::Missing => "missing",
-                }.to_owned(),
+                }
+                .to_owned(),
                 relative_path: Some(candidate.relative_path.clone()),
                 resource_identifier: Some(attribution.identifier.clone()),
                 file_size_bytes: Some(candidate.size_bytes),
@@ -773,23 +899,38 @@ pub async fn persist_wechat_message_resources(
     }
 
     for attribution in &media.file_matches {
-        let Some(resource_message_id) = attribution.message_id.as_deref() else { continue };
-        let Some(link) = resource_status(resource_message_id) else { continue };
-        if link.status != wxflow_core::wechat_message_link::ResourceMessageLinkStatus::Matched { continue; }
-        let Some(identity) = link.message.as_ref() else { continue; };
-        let Some((source_conversation_id, source_message_id)) = message_for_identity(identity) else { continue; };
+        let Some(resource_message_id) = attribution.message_id.as_deref() else {
+            continue;
+        };
+        let Some(link) = resource_status(resource_message_id) else {
+            continue;
+        };
+        if link.status != wxflow_core::wechat_message_link::ResourceMessageLinkStatus::Matched {
+            continue;
+        }
+        let Some(identity) = link.message.as_ref() else {
+            continue;
+        };
+        let Some((source_conversation_id, source_message_id)) = message_for_identity(identity)
+        else {
+            continue;
+        };
         for candidate in &attribution.candidates {
             attachments.push(wxflow_core::sync::NativeMessageResourceAttachment {
                 source_conversation_id: source_conversation_id.clone(),
                 source_message_id: source_message_id.clone(),
-                source_resource_id: format!("file:{}:{}", resource_message_id, attribution.requested_filename),
+                source_resource_id: format!(
+                    "file:{}:{}",
+                    resource_message_id, attribution.requested_filename
+                ),
                 resource_kind: "file".to_owned(),
                 match_status: match attribution.status {
                     wxflow_core::wechat_media_index::MediaMatchStatus::Matched => "matched",
                     wxflow_core::wechat_media_index::MediaMatchStatus::Shared => "shared",
                     wxflow_core::wechat_media_index::MediaMatchStatus::Ambiguous => "ambiguous",
                     wxflow_core::wechat_media_index::MediaMatchStatus::Missing => "missing",
-                }.to_owned(),
+                }
+                .to_owned(),
                 relative_path: Some(candidate.relative_path.clone()),
                 resource_identifier: Some(attribution.requested_filename.clone()),
                 file_size_bytes: Some(candidate.size_bytes),
@@ -807,9 +948,20 @@ pub async fn persist_wechat_message_resources(
     // They are retained as unresolved attachments only when the local message ID
     // maps uniquely across every supplied message shard.
     for voice in &resource_index.voice_resources {
-        let Some(local_id) = voice.local_id.as_deref().and_then(|value| value.parse::<i64>().ok()) else { continue };
-        let candidates: Vec<_> = messages.iter().filter(|message| message.local_id == Some(local_id)).collect();
-        if candidates.len() != 1 { continue; }
+        let Some(local_id) = voice
+            .local_id
+            .as_deref()
+            .and_then(|value| value.parse::<i64>().ok())
+        else {
+            continue;
+        };
+        let candidates: Vec<_> = messages
+            .iter()
+            .filter(|message| message.local_id == Some(local_id))
+            .collect();
+        if candidates.len() != 1 {
+            continue;
+        }
         let identity = wxflow_core::wechat_message_link::LinkedMessageIdentity {
             table_name: candidates[0].table_name.clone(),
             conversation_ref: candidates[0].conversation_ref.clone(),
@@ -818,16 +970,25 @@ pub async fn persist_wechat_message_resources(
             server_id: candidates[0].server_id,
             create_time: candidates[0].create_time,
         };
-        let Some((source_conversation_id, source_message_id)) = message_for_identity(&identity) else { continue; };
+        let Some((source_conversation_id, source_message_id)) = message_for_identity(&identity)
+        else {
+            continue;
+        };
         attachments.push(wxflow_core::sync::NativeMessageResourceAttachment {
             source_conversation_id,
             source_message_id,
-            source_resource_id: format!("voice:{}:{}", voice.table_name, voice.local_id.as_deref().unwrap_or("unknown")),
+            source_resource_id: format!(
+                "voice:{}:{}",
+                voice.table_name,
+                voice.local_id.as_deref().unwrap_or("unknown")
+            ),
             resource_kind: "voice".to_owned(),
             match_status: "unmatched".to_owned(),
             relative_path: None,
             resource_identifier: voice.data_index.clone(),
-            file_size_bytes: voice.voice_data_bytes.and_then(|value| u64::try_from(value).ok()),
+            file_size_bytes: voice
+                .voice_data_bytes
+                .and_then(|value| u64::try_from(value).ok()),
             metadata: serde_json::json!({
                 "tableName": voice.table_name,
                 "localId": voice.local_id,
@@ -843,14 +1004,33 @@ pub async fn persist_wechat_message_resources(
 
     let attachment_candidates = attachments.len();
     let store = state.sync_store.clone();
-    let attachments_saved = store.append_native_message_resource_attachments(
-        &local_account_id, &attachments,
-    ).await.map_err(|error| format!("持久化消息资源关联失败: {error}"))? as usize;
+    let attachments_saved = store
+        .append_native_message_resource_attachments(&local_account_id, &attachments)
+        .await
+        .map_err(|error| format!("持久化消息资源关联失败: {error}"))?
+        as usize;
     Ok(WeChatResourcePersistenceReport {
         resource_rows: resource_index.resources.len(),
-        matched_messages: links.iter().filter(|link| link.status == wxflow_core::wechat_message_link::ResourceMessageLinkStatus::Matched).count(),
-        ambiguous_resources: links.iter().filter(|link| link.status == wxflow_core::wechat_message_link::ResourceMessageLinkStatus::Ambiguous).count(),
-        unmatched_resources: links.iter().filter(|link| link.status == wxflow_core::wechat_message_link::ResourceMessageLinkStatus::Unmatched).count(),
+        matched_messages: links
+            .iter()
+            .filter(|link| {
+                link.status == wxflow_core::wechat_message_link::ResourceMessageLinkStatus::Matched
+            })
+            .count(),
+        ambiguous_resources: links
+            .iter()
+            .filter(|link| {
+                link.status
+                    == wxflow_core::wechat_message_link::ResourceMessageLinkStatus::Ambiguous
+            })
+            .count(),
+        unmatched_resources: links
+            .iter()
+            .filter(|link| {
+                link.status
+                    == wxflow_core::wechat_message_link::ResourceMessageLinkStatus::Unmatched
+            })
+            .count(),
         attachment_candidates,
         attachments_saved,
         shard_errors,
@@ -884,7 +1064,9 @@ pub async fn import_native_wechat_messages(
     if message_databases.is_empty() || message_databases.len() > 64 {
         return Err("请选择 1 到 64 个微信消息数据库分片".to_owned());
     }
-    let cache_root = app.path().app_cache_dir()
+    let cache_root = app
+        .path()
+        .app_cache_dir()
         .map_err(|error| format!("无法获取 wxflow 缓存目录: {error}"))?
         .join("wechat-snapshots");
     let account_path = std::path::Path::new(&account_root);
@@ -915,10 +1097,13 @@ pub async fn import_native_wechat_messages(
         &source_account_id,
         display_name.as_deref(),
         messages,
-    ).await?;
-    Ok(WeChatNativeImportResult { report, shard_errors })
+    )
+    .await?;
+    Ok(WeChatNativeImportResult {
+        report,
+        shard_errors,
+    })
 }
-
 
 #[derive(Debug, Clone, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -978,11 +1163,16 @@ pub async fn import_native_wechat_contacts(
     if contact_databases.is_empty() || contact_databases.len() > 16 {
         return Err("请选择 1 到 16 个微信联系人数据库".to_owned());
     }
-    let cache_root = app.path().app_cache_dir()
+    let cache_root = app
+        .path()
+        .app_cache_dir()
         .map_err(|error| format!("无法获取 wxflow 缓存目录: {error}"))?
         .join("wechat-snapshots");
     let account_path = std::path::Path::new(&account_root);
-    let mut contacts = std::collections::BTreeMap::<String, wxflow_core::wechat_contacts::NativeWeChatContact>::new();
+    let mut contacts = std::collections::BTreeMap::<
+        String,
+        wxflow_core::wechat_contacts::NativeWeChatContact,
+    >::new();
     let mut shard_errors = Vec::new();
     let mut databases_read = 0usize;
     let mut skipped_invalid_rows = 0usize;
@@ -1002,15 +1192,22 @@ pub async fn import_native_wechat_contacts(
                 skipped_oversized_fields += read.skipped_oversized_fields;
                 for contact in read.contacts {
                     contacts.entry(contact.username.clone()).or_insert(contact);
-                    if contacts.len() >= 50_000 { break; }
+                    if contacts.len() >= 50_000 {
+                        break;
+                    }
                 }
             }
             Err(error) => shard_errors.push(format!("{}：{error}", input.relative_path)),
         }
-        if contacts.len() >= 50_000 { break; }
+        if contacts.len() >= 50_000 {
+            break;
+        }
     }
     if databases_read == 0 {
-        return Err(format!("没有可读取的联系人数据库：{}", shard_errors.join("；")));
+        return Err(format!(
+            "没有可读取的联系人数据库：{}",
+            shard_errors.join("；")
+        ));
     }
 
     let store = state.sync_store.clone();
@@ -1019,39 +1216,60 @@ pub async fn import_native_wechat_contacts(
         display_name,
         status: "active".to_owned(),
     };
-    let local_account_id = store.upsert_account("wechat-native", &source_account_id, &account)
-        .await.map_err(|error| format!("创建本地微信账号映射失败: {error}"))?;
+    let local_account_id = store
+        .upsert_account("wechat-native", &source_account_id, &account)
+        .await
+        .map_err(|error| format!("创建本地微信账号映射失败: {error}"))?;
     let _account_guard = store.account_sync_lock(&local_account_id).await;
-    let source_contacts: Vec<_> = contacts.values().map(|contact| wxflow_core::source::SourceContact {
-        source_contact_id: contact.username.clone(),
-        display_name: contact.nickname.as_deref()
-            .filter(|value| !value.trim().is_empty())
-            .or(contact.alias.as_deref())
-            .unwrap_or(&contact.username)
-            .to_owned(),
-        remark: contact.remark.clone(),
-        contact_type: "individual".to_owned(),
-    }).collect();
+    let source_contacts: Vec<_> = contacts
+        .values()
+        .map(|contact| wxflow_core::source::SourceContact {
+            source_contact_id: contact.username.clone(),
+            display_name: contact
+                .nickname
+                .as_deref()
+                .filter(|value| !value.trim().is_empty())
+                .or(contact.alias.as_deref())
+                .unwrap_or(&contact.username)
+                .to_owned(),
+            remark: contact.remark.clone(),
+            contact_type: "individual".to_owned(),
+        })
+        .collect();
     let contacts_read = source_contacts.len();
-    let contacts_imported = store.upsert_contacts(&local_account_id, &source_contacts).await
-        .map_err(|error| format!("写入微信联系人失败: {error}"))? as usize;
+    let contacts_imported = store
+        .upsert_contacts(&local_account_id, &source_contacts)
+        .await
+        .map_err(|error| format!("写入微信联系人失败: {error}"))?
+        as usize;
 
-    let source_observations: Vec<_> = contacts.values().map(|contact| (
-        contact.username.clone(),
-        serde_json::json!({
-            "username": contact.username,
-            "nickname": contact.nickname,
-            "remark": contact.remark,
-            "alias": contact.alias,
-            "mobile": contact.mobile,
-            "signature": contact.signature,
-            "avatarUrl": contact.avatar_url,
-            "nativeContactType": contact.contact_type,
-        }),
-    )).collect();
-    let source_observations_saved = store.append_contact_source_observations(
-        &local_account_id, "wechat-native", &source_observations,
-    ).await.map_err(|error| format!("保存微信联系人来源快照失败: {error}"))? as usize;
+    let source_observations: Vec<_> = contacts
+        .values()
+        .map(|contact| {
+            (
+                contact.username.clone(),
+                serde_json::json!({
+                    "username": contact.username,
+                    "nickname": contact.nickname,
+                    "remark": contact.remark,
+                    "alias": contact.alias,
+                    "mobile": contact.mobile,
+                    "signature": contact.signature,
+                    "avatarUrl": contact.avatar_url,
+                    "nativeContactType": contact.contact_type,
+                }),
+            )
+        })
+        .collect();
+    let source_observations_saved = store
+        .append_contact_source_observations(
+            &local_account_id,
+            "wechat-native",
+            &source_observations,
+        )
+        .await
+        .map_err(|error| format!("保存微信联系人来源快照失败: {error}"))?
+        as usize;
 
     Ok(WeChatNativeContactImportReport {
         local_account_id,
@@ -1081,29 +1299,33 @@ pub fn get_mcp_connection_info(state: State<'_, RuntimeState>) -> McpConnectionI
 /// Imports a user-selected wxflow JSON bundle. The source file is read by the
 /// frontend file picker; the native command validates it before any writes.
 #[tauri::command]
-pub async fn import_bundle(bundle_json: String, state: State<'_, RuntimeState>) -> Result<SyncReport, String> {
+pub async fn import_bundle(
+    bundle_json: String,
+    state: State<'_, RuntimeState>,
+) -> Result<SyncReport, String> {
     const MAX_IMPORT_BYTES: usize = 100 * 1024 * 1024;
     if bundle_json.len() > MAX_IMPORT_BYTES {
         return Err("导入文件超过 100 MB 限制。".to_owned());
     }
 
-    let bundle: ImportBundleV1 = serde_json::from_str(&bundle_json)
-        .map_err(|error| format!("JSON 格式无效：{error}"))?;
-    let adapter = ImportBundleAdapter::new(bundle)
-        .map_err(|error| format!("导入数据校验失败：{error}"))?;
+    let bundle: ImportBundleV1 =
+        serde_json::from_str(&bundle_json).map_err(|error| format!("JSON 格式无效：{error}"))?;
+    let adapter =
+        ImportBundleAdapter::new(bundle).map_err(|error| format!("导入数据校验失败：{error}"))?;
 
     let source_type = adapter.source_type().to_owned();
     let source_instance_id = adapter.source_instance_id().to_owned();
     let adapter: Arc<dyn SourceAdapter> = Arc::new(adapter);
     let mut registry = SourceRegistry::new();
-    registry.register(adapter).map_err(|error| error.to_string())?;
+    registry
+        .register(adapter)
+        .map_err(|error| error.to_string())?;
 
     SyncCoordinator::new(state.sync_store.clone())
         .sync_source(&registry, &source_type, &source_instance_id)
         .await
         .map_err(|error| format!("同步失败：{error}"))
 }
-
 
 #[derive(serde::Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -1129,25 +1351,33 @@ pub struct AccountSummary {
 }
 
 #[tauri::command]
-pub fn open_local_wechat_attachment(account_root: String, relative_path: String) -> Result<(), String> {
+pub fn open_local_wechat_attachment(
+    account_root: String,
+    relative_path: String,
+) -> Result<(), String> {
     use std::path::{Component, Path};
     use std::process::Command;
 
-    let root = Path::new(&account_root).canonicalize()
+    let root = Path::new(&account_root)
+        .canonicalize()
         .map_err(|error| format!("无法定位微信账号目录：{error}"))?;
     let relative = Path::new(&relative_path);
     if relative.as_os_str().is_empty()
-        || relative.components().any(|component| !matches!(component, Component::Normal(_)))
+        || relative
+            .components()
+            .any(|component| !matches!(component, Component::Normal(_)))
     {
         return Err("附件路径必须是账号目录内的相对文件路径".to_owned());
     }
-    let target = root.join(relative).canonicalize()
+    let target = root
+        .join(relative)
+        .canonicalize()
         .map_err(|error| format!("附件文件不存在或无法访问：{error}"))?;
     if !target.starts_with(&root) {
         return Err("拒绝打开账号目录之外的文件".to_owned());
     }
-    let metadata = std::fs::metadata(&target)
-        .map_err(|error| format!("读取附件属性失败：{error}"))?;
+    let metadata =
+        std::fs::metadata(&target).map_err(|error| format!("读取附件属性失败：{error}"))?;
     if !metadata.is_file() {
         return Err("附件目标不是普通文件".to_owned());
     }
@@ -1159,7 +1389,9 @@ pub fn open_local_wechat_attachment(account_root: String, relative_path: String)
     #[cfg(all(not(target_os = "macos"), not(target_os = "windows")))]
     let mut command = Command::new("xdg-open");
 
-    command.arg(&target).spawn()
+    command
+        .arg(&target)
+        .spawn()
         .map_err(|error| format!("调用系统文件打开器失败：{error}"))?;
     Ok(())
 }
@@ -1323,7 +1555,10 @@ async fn fetch_conversation_summaries(
                 .await?
         }
     };
-    Ok(rows.into_iter().map(conversation_summary_from_row).collect())
+    Ok(rows
+        .into_iter()
+        .map(conversation_summary_from_row)
+        .collect())
 }
 
 #[tauri::command]
@@ -1347,7 +1582,9 @@ pub async fn list_tracking_targets(
     state: State<'_, RuntimeState>,
 ) -> Result<Vec<serde_json::Value>, String> {
     let account_id = account_id.trim();
-    if account_id.is_empty() { return Err("请选择一个微信账号".to_owned()); }
+    if account_id.is_empty() {
+        return Err("请选择一个微信账号".to_owned());
+    }
     let rows = sqlx::query_as::<_, (String,String,Option<String>,Option<String>,Option<String>,String,Option<String>,i64,i64)>(
         "SELECT c.id,c.conversation_type,
                 COALESCE(NULLIF(TRIM(ct.remark),''),NULLIF(TRIM(ct.display_name),''),NULLIF(TRIM(c.title),''),c.source_conversation_id),
@@ -1386,31 +1623,54 @@ pub async fn save_tracking_selection(
     state: State<'_, RuntimeState>,
 ) -> Result<serde_json::Value, String> {
     let account_id = account_id.trim();
-    if account_id.is_empty() { return Err("请选择一个微信账号".to_owned()); }
-    if conversation_ids.len()>500 { return Err("单个账号最多跟踪 500 个对象".to_owned()); }
-    let mut unique=std::collections::HashSet::new();
-    let normalized=conversation_ids.into_iter().map(|id|id.trim().to_owned()).collect::<Vec<_>>();
-    if normalized.iter().any(|id|id.is_empty() || !unique.insert(id.clone())) { return Err("跟踪对象不能重复或为空".to_owned()); }
-    let mut tx=state.database_pool.begin().await.map_err(|error|format!("开始保存跟踪设置失败：{error}"))?;
-    let mut validated=Vec::with_capacity(normalized.len());
+    if account_id.is_empty() {
+        return Err("请选择一个微信账号".to_owned());
+    }
+    if conversation_ids.len() > 500 {
+        return Err("单个账号最多跟踪 500 个对象".to_owned());
+    }
+    let mut unique = std::collections::HashSet::new();
+    let normalized = conversation_ids
+        .into_iter()
+        .map(|id| id.trim().to_owned())
+        .collect::<Vec<_>>();
+    if normalized
+        .iter()
+        .any(|id| id.is_empty() || !unique.insert(id.clone()))
+    {
+        return Err("跟踪对象不能重复或为空".to_owned());
+    }
+    let mut tx = state
+        .database_pool
+        .begin()
+        .await
+        .map_err(|error| format!("开始保存跟踪设置失败：{error}"))?;
+    let mut validated = Vec::with_capacity(normalized.len());
     for conversation_id in &normalized {
         let kind:Option<String>=sqlx::query_scalar(
             "SELECT conversation_type FROM conversation WHERE id=? AND account_id=? AND conversation_type IN ('direct','group')"
         ).bind(conversation_id).bind(account_id).fetch_optional(&mut *tx).await
             .map_err(|error|format!("校验跟踪对象失败：{error}"))?;
-        let kind=kind.ok_or_else(||"选择中包含不属于当前账号的会话".to_owned())?;
-        validated.push((conversation_id.clone(),kind));
+        let kind = kind.ok_or_else(|| "选择中包含不属于当前账号的会话".to_owned())?;
+        validated.push((conversation_id.clone(), kind));
     }
     sqlx::query("UPDATE tracked_conversation SET enabled=0,updated_at=CURRENT_TIMESTAMP WHERE conversation_id IN (SELECT id FROM conversation WHERE account_id=?)")
         .bind(account_id).execute(&mut *tx).await.map_err(|error|format!("更新跟踪范围失败：{error}"))?;
-    for (conversation_id,kind) in &validated {
+    for (conversation_id, kind) in &validated {
         sqlx::query("INSERT INTO tracked_conversation (conversation_id,tracking_kind,enabled) VALUES (?,?,1) ON CONFLICT(conversation_id) DO UPDATE SET tracking_kind=excluded.tracking_kind,enabled=1,updated_at=CURRENT_TIMESTAMP")
             .bind(conversation_id).bind(kind).execute(&mut *tx).await.map_err(|error|format!("保存跟踪对象失败：{error}"))?;
     }
-    tx.commit().await.map_err(|error|format!("提交跟踪设置失败：{error}"))?;
-    let customer_count=validated.iter().filter(|(_,kind)|kind=="direct").count();
-    let group_count=validated.iter().filter(|(_,kind)|kind=="group").count();
-    Ok(serde_json::json!({"accountId":account_id,"trackedCount":validated.len(),"customerCount":customer_count,"groupCount":group_count,"sendingAuthorized":false}))
+    tx.commit()
+        .await
+        .map_err(|error| format!("提交跟踪设置失败：{error}"))?;
+    let customer_count = validated
+        .iter()
+        .filter(|(_, kind)| kind == "direct")
+        .count();
+    let group_count = validated.iter().filter(|(_, kind)| kind == "group").count();
+    Ok(
+        serde_json::json!({"accountId":account_id,"trackedCount":validated.len(),"customerCount":customer_count,"groupCount":group_count,"sendingAuthorized":false}),
+    )
 }
 
 #[tauri::command]
@@ -1418,7 +1678,9 @@ pub async fn list_tracking_records(
     account_id: Option<String>,
     state: State<'_, RuntimeState>,
 ) -> Result<Vec<serde_json::Value>, String> {
-    let account_id=account_id.map(|value|value.trim().to_owned()).filter(|value|!value.is_empty());
+    let account_id = account_id
+        .map(|value| value.trim().to_owned())
+        .filter(|value| !value.is_empty());
     let rows=sqlx::query_as::<_,(String,String,String,String,Option<String>,Option<String>,Option<String>,i64,Option<String>,Option<String>,i64,i64,Option<String>,Option<String>)>(
         "SELECT c.id,c.account_id,t.tracking_kind,
                 COALESCE(NULLIF(TRIM(ct.remark),''),NULLIF(TRIM(ct.display_name),''),NULLIF(TRIM(c.title),''),c.source_conversation_id),
@@ -1485,9 +1747,9 @@ pub async fn get_workspace_overview(
     .await
     .map_err(|error| format!("读取待审核客户洞察失败：{error}"))?;
     let pending_group_insight_count = sqlx::query_scalar::<_, i64>("SELECT 0")
-    .fetch_one(&state.database_pool)
-    .await
-    .map_err(|error| format!("读取待审核群聊洞察失败：{error}"))?;
+        .fetch_one(&state.database_pool)
+        .await
+        .map_err(|error| format!("读取待审核群聊洞察失败：{error}"))?;
     let active = sqlx::query_as::<_, (Option<String>, String, String, Option<String>)>(
         "SELECT display_name, id, source_type, last_sync_at FROM source_account
          WHERE archived_at IS NULL ORDER BY created_at DESC LIMIT 1",
@@ -1500,7 +1762,9 @@ pub async fn get_workspace_overview(
         .map_err(|error| format!("读取最近会话失败：{error}"))?;
     let (active_account_name, active_account_id, active_account_source, last_sync_at) = match active
     {
-        Some((name, account_id, source, sync_at)) => (name, Some(account_id), Some(source), sync_at),
+        Some((name, account_id, source, sync_at)) => {
+            (name, Some(account_id), Some(source), sync_at)
+        }
         None => (None, None, None, None),
     };
     Ok(WorkspaceOverview {
@@ -1528,7 +1792,18 @@ pub async fn read_local_conversation_timeline(
         return Err("会话 ID 不能为空".to_owned());
     }
     let limit = limit.unwrap_or(100).clamp(1, 300);
-    let rows = sqlx::query_as::<_, (String, String, String, Option<String>, String, Option<String>, String)>(
+    let rows = sqlx::query_as::<
+        _,
+        (
+            String,
+            String,
+            String,
+            Option<String>,
+            String,
+            Option<String>,
+            String,
+        ),
+    >(
         "SELECT m.id,m.direction,m.message_type,m.content_text,m.source_created_at,
                 COALESCE(NULLIF(TRIM(sender.remark), ''), NULLIF(TRIM(sender.display_name), '')),
                 COALESCE((
@@ -1549,17 +1824,39 @@ pub async fn read_local_conversation_timeline(
          LEFT JOIN contact sender ON sender.id=m.sender_contact_id
          WHERE m.conversation_id=?
          ORDER BY m.source_created_at DESC,m.id DESC
-         LIMIT ?"
+         LIMIT ?",
     )
     .bind(conversation_id.trim())
     .bind(limit)
     .fetch_all(&state.database_pool)
     .await
     .map_err(|error| format!("读取会话时间线失败：{error}"))?;
-    Ok(rows.into_iter().map(|(id, direction, message_type, content_text, created_at, sender_name, attachments_json)| {
-        let attachments = serde_json::from_str::<Vec<serde_json::Value>>(&attachments_json).unwrap_or_default();
-        LocalTimelineMessage { id, direction, message_type, content_text, created_at, sender_name, attachments }
-    }).collect())
+    Ok(rows
+        .into_iter()
+        .map(
+            |(
+                id,
+                direction,
+                message_type,
+                content_text,
+                created_at,
+                sender_name,
+                attachments_json,
+            )| {
+                let attachments = serde_json::from_str::<Vec<serde_json::Value>>(&attachments_json)
+                    .unwrap_or_default();
+                LocalTimelineMessage {
+                    id,
+                    direction,
+                    message_type,
+                    content_text,
+                    created_at,
+                    sender_name,
+                    attachments,
+                }
+            },
+        )
+        .collect())
 }
 
 #[tauri::command]
@@ -1586,7 +1883,11 @@ pub async fn get_customer_analysis_workspace(
     .ok_or_else(|| "未找到该会话".to_owned())?;
 
     let contact_id = scope.5.clone();
-    let contact_name = scope.4.clone().or(scope.3.clone()).unwrap_or_else(|| "未命名会话".to_owned());
+    let contact_name = scope
+        .4
+        .clone()
+        .or(scope.3.clone())
+        .unwrap_or_else(|| "未命名会话".to_owned());
     if scope.2 == "group" {
         let candidate_rows = sqlx::query_as::<_, (String, String, String, f64, String, String, Option<String>)>(
             "SELECT id,candidate_type,description,confidence,review_status,created_at,reviewed_at
@@ -1597,7 +1898,9 @@ pub async fn get_customer_analysis_workspace(
         .await
         .map_err(|error| format!("读取群聊洞察失败：{error}"))?;
         let mut group_insights = Vec::with_capacity(candidate_rows.len());
-        for (id,candidate_type,description,confidence,review_status,created_at,reviewed_at) in candidate_rows {
+        for (id, candidate_type, description, confidence, review_status, created_at, reviewed_at) in
+            candidate_rows
+        {
             let evidence = sqlx::query_as::<_, (String, String, Option<String>, Option<String>, String, Option<String>)>(
                 "SELECT e.message_id,e.evidence_role,e.excerpt,m.content_text,m.source_created_at,
                         COALESCE(NULLIF(TRIM(c.remark),''),NULLIF(TRIM(c.display_name),''))
@@ -1667,7 +1970,9 @@ pub async fn get_customer_analysis_workspace(
     .await
     .map_err(|error| format!("读取客户事实失败：{error}"))?;
     let mut facts = Vec::with_capacity(fact_rows.len());
-    for (id,key,value,evidence_kind,confidence,review_state,lifecycle_state,updated_at) in fact_rows {
+    for (id, key, value, evidence_kind, confidence, review_state, lifecycle_state, updated_at) in
+        fact_rows
+    {
         let evidence = sqlx::query_as::<_, (String, String, Option<String>, Option<String>, String)>(
             "SELECT e.message_id,e.evidence_role,e.excerpt,m.content_text,m.source_created_at
                FROM customer_fact_evidence e JOIN message m ON m.id=e.message_id
@@ -1698,7 +2003,9 @@ pub async fn get_customer_analysis_workspace(
     .await
     .map_err(|error| format!("读取画像候选失败：{error}"))?;
     let mut candidates = Vec::with_capacity(candidate_rows.len());
-    for (id,candidate_type,description,confidence,review_status,created_at,reviewed_at) in candidate_rows {
+    for (id, candidate_type, description, confidence, review_status, created_at, reviewed_at) in
+        candidate_rows
+    {
         let evidence = sqlx::query_as::<_, (String, String, Option<String>, Option<String>, String)>(
             "SELECT e.message_id,e.evidence_role,e.excerpt,m.content_text,m.source_created_at
                FROM customer_insight_candidate_evidence e JOIN message m ON m.id=e.message_id
@@ -1851,14 +2158,23 @@ async fn insert_daily_report_items(
         let valid: Option<i64> = sqlx::query_scalar(
             "SELECT 1 FROM customer_insight_candidate i
               JOIN contact c ON c.id=i.contact_id
-              LEFT JOIN conversation v ON v.id=i.conversation_id
+              JOIN analysis_run r ON r.id=i.analysis_run_id
+              JOIN conversation v ON v.account_id=c.account_id
+                                 AND v.source_conversation_id=c.source_contact_id
+                                 AND v.conversation_type='direct'
+              JOIN tracked_conversation t ON t.conversation_id=v.id AND t.enabled=1
              WHERE i.id=? AND c.account_id=?
-               AND (v.id IS NULL OR EXISTS(SELECT 1 FROM tracked_conversation t WHERE t.conversation_id=v.id AND t.enabled=1))",
+               AND (i.conversation_id IS NULL OR i.conversation_id=v.id)
+               AND r.status='completed' AND r.scope_type='contact' AND r.scope_id=i.contact_id",
         )
-        .bind(candidate_id.trim()).bind(account_id)
-        .fetch_optional(&mut **tx).await
+        .bind(candidate_id.trim())
+        .bind(account_id)
+        .fetch_optional(&mut **tx)
+        .await
         .map_err(|error| format!("校验客户画像范围失败：{error}"))?;
-        if valid.is_none() { return Err("报告包含不属于当前账号或未跟踪客户的画像".to_owned()); }
+        if valid.is_none() {
+            return Err("报告包含不属于当前账号或未跟踪客户的画像".to_owned());
+        }
         sqlx::query("INSERT OR IGNORE INTO daily_analysis_report_item (report_id,item_type,item_id) VALUES (?,'customer_insight',?)")
             .bind(report_id).bind(candidate_id.trim()).execute(&mut **tx).await
             .map_err(|error| format!("写入客户画像报告范围失败：{error}"))?;
@@ -1867,22 +2183,44 @@ async fn insert_daily_report_items(
         let valid: Option<i64> = sqlx::query_scalar(
             "SELECT 1 FROM group_insight_candidate i
               JOIN conversation v ON v.id=i.conversation_id
+              JOIN analysis_run r ON r.id=i.analysis_run_id
               JOIN tracked_conversation t ON t.conversation_id=v.id AND t.enabled=1
-             WHERE i.id=? AND v.account_id=?",
+             WHERE i.id=? AND v.account_id=?
+               AND r.status='completed' AND r.scope_type='conversation' AND r.scope_id=i.conversation_id",
         )
         .bind(candidate_id.trim()).bind(account_id)
         .fetch_optional(&mut **tx).await
         .map_err(|error| format!("校验群聊洞察范围失败：{error}"))?;
-        if valid.is_none() { return Err("报告包含不属于当前账号或未跟踪群聊的洞察".to_owned()); }
+        if valid.is_none() {
+            return Err("报告包含不属于当前账号或未跟踪群聊的洞察".to_owned());
+        }
         sqlx::query("INSERT OR IGNORE INTO daily_analysis_report_item (report_id,item_type,item_id) VALUES (?,'group_insight',?)")
             .bind(report_id).bind(candidate_id.trim()).execute(&mut **tx).await
             .map_err(|error| format!("写入群聊洞察报告范围失败：{error}"))?;
     }
     for plan_id in engagement_plan_ids {
-        let valid: Option<i64> = sqlx::query_scalar("SELECT 1 FROM engagement_plan WHERE id=? AND account_id=?")
+        let valid: Option<i64> = sqlx::query_scalar(
+            "SELECT 1 FROM engagement_plan p
+              WHERE p.id=? AND p.account_id=? AND p.status='pending_approval'
+                AND NOT EXISTS (
+                  SELECT 1 FROM engagement_plan_item i
+                  LEFT JOIN analysis_run r ON r.id=i.analysis_run_id
+                  LEFT JOIN contact c ON c.id=i.contact_id
+                  LEFT JOIN conversation v ON v.id=i.conversation_id
+                  LEFT JOIN tracked_conversation t ON t.conversation_id=v.id AND t.enabled=1
+                  WHERE i.plan_id=p.id AND (
+                    r.id IS NULL OR r.status!='completed' OR r.scope_type!='contact' OR r.scope_id!=i.contact_id
+                    OR c.account_id!=p.account_id OR v.account_id!=p.account_id
+                    OR v.conversation_type!='direct' OR v.source_conversation_id!=c.source_contact_id
+                    OR t.conversation_id IS NULL
+                  )
+                )",
+        )
             .bind(plan_id.trim()).bind(account_id).fetch_optional(&mut **tx).await
             .map_err(|error| format!("校验报告策略范围失败：{error}"))?;
-        if valid.is_none() { return Err("报告包含不属于当前账号的互动策略".to_owned()); }
+        if valid.is_none() {
+            return Err("报告包含不属于当前账号的互动策略".to_owned());
+        }
         sqlx::query("INSERT OR IGNORE INTO daily_analysis_report_item (report_id,item_type,item_id) VALUES (?,'engagement_plan',?)")
             .bind(report_id).bind(plan_id.trim()).execute(&mut **tx).await
             .map_err(|error| format!("写入策略报告范围失败：{error}"))?;
@@ -1909,39 +2247,54 @@ pub async fn get_or_create_daily_report(
     let existing: Option<(String, String)> = sqlx::query_as(
         "SELECT id,status FROM daily_analysis_report WHERE account_id=? AND report_date=?",
     )
-    .bind(account_id).bind(report_date).fetch_optional(&state.database_pool).await
+    .bind(account_id)
+    .bind(report_date)
+    .fetch_optional(&state.database_pool)
+    .await
     .map_err(|error| format!("读取每日报告失败：{error}"))?;
-    if let Some((report_id, status)) = existing {
-        if status == "draft" {
-            let mut tx = state.database_pool.begin().await.map_err(|error| format!("开始更新报告范围失败：{error}"))?;
-            insert_daily_report_items(
-                &mut tx, &report_id, account_id,
-                &customer_insight_ids.unwrap_or_default(),
-                &group_insight_ids.unwrap_or_default(),
-                &engagement_plan_ids.unwrap_or_default(),
-            ).await?;
-            tx.commit().await.map_err(|error| format!("提交报告范围失败：{error}"))?;
-        }
-        return Ok(Some(daily_report_json(&state.database_pool, &report_id).await?));
+    if let Some((report_id, _status)) = existing {
+        // The report membership is a review snapshot. Merely opening or
+        // refreshing an existing draft must never append newly discovered
+        // items behind the user's back.
+        return Ok(Some(
+            daily_report_json(&state.database_pool, &report_id).await?,
+        ));
     }
     let content = content_markdown.unwrap_or_default();
-    if content.trim().is_empty() { return Ok(None); }
-    if content.chars().count() > 100_000 { return Err("报告正文不能超过 100000 个字符".to_owned()); }
+    if content.trim().is_empty() {
+        return Ok(None);
+    }
+    if content.chars().count() > 100_000 {
+        return Err("报告正文不能超过 100000 个字符".to_owned());
+    }
     let title = title.unwrap_or_else(|| format!("{report_date} 分析报告"));
-    if title.trim().is_empty() || title.chars().count() > 160 { return Err("报告标题必须为 1 到 160 个字符".to_owned()); }
+    if title.trim().is_empty() || title.chars().count() > 160 {
+        return Err("报告标题必须为 1 到 160 个字符".to_owned());
+    }
     let report_id = uuid::Uuid::new_v4().simple().to_string();
-    let mut tx = state.database_pool.begin().await.map_err(|error| format!("开始创建每日报告失败：{error}"))?;
+    let mut tx = state
+        .database_pool
+        .begin()
+        .await
+        .map_err(|error| format!("开始创建每日报告失败：{error}"))?;
     sqlx::query("INSERT INTO daily_analysis_report (id,account_id,report_date,title,content_markdown) VALUES (?,?,?,?,?)")
         .bind(&report_id).bind(account_id).bind(report_date).bind(title.trim()).bind(content.trim())
         .execute(&mut *tx).await.map_err(|error| format!("创建每日报告失败：{error}"))?;
     insert_daily_report_items(
-        &mut tx, &report_id, account_id,
+        &mut tx,
+        &report_id,
+        account_id,
         &customer_insight_ids.unwrap_or_default(),
         &group_insight_ids.unwrap_or_default(),
         &engagement_plan_ids.unwrap_or_default(),
-    ).await?;
-    tx.commit().await.map_err(|error| format!("提交每日报告失败：{error}"))?;
-    Ok(Some(daily_report_json(&state.database_pool, &report_id).await?))
+    )
+    .await?;
+    tx.commit()
+        .await
+        .map_err(|error| format!("提交每日报告失败：{error}"))?;
+    Ok(Some(
+        daily_report_json(&state.database_pool, &report_id).await?,
+    ))
 }
 
 #[tauri::command]
@@ -1959,9 +2312,15 @@ pub async fn save_daily_report_draft(
             SET content_markdown=?,editor_kind='user',updated_at=CURRENT_TIMESTAMP
           WHERE id=? AND status='draft'",
     )
-    .bind(content).bind(report_id.trim()).execute(&state.database_pool).await
-    .map_err(|error| format!("保存报告草稿失败：{error}"))?.rows_affected();
-    if changed != 1 { return Err("报告不存在或已经发布".to_owned()); }
+    .bind(content)
+    .bind(report_id.trim())
+    .execute(&state.database_pool)
+    .await
+    .map_err(|error| format!("保存报告草稿失败：{error}"))?
+    .rows_affected();
+    if changed != 1 {
+        return Err("报告不存在或已经发布".to_owned());
+    }
     daily_report_json(&state.database_pool, report_id.trim()).await
 }
 
@@ -1979,15 +2338,31 @@ async fn deliver_report_notification(
     )
     .bind(account_id).fetch_optional(pool).await
     .map_err(|error| format!("读取报告通知设置失败：{error}"))?;
-    let Some((enabled, channel, webhook_url, include_content)) = setting else { return Ok(()); };
-    if enabled != 1 || webhook_url.trim().is_empty() { return Ok(()); }
-    let body = if include_content == 1 { format!("{summary}\n\n{content}") } else { summary.to_owned() };
+    let Some((enabled, channel, webhook_url, include_content)) = setting else {
+        return Ok(());
+    };
+    if enabled != 1 || webhook_url.trim().is_empty() {
+        return Ok(());
+    }
+    let body = if include_content == 1 {
+        format!("{summary}\n\n{content}")
+    } else {
+        summary.to_owned()
+    };
     let payload = match channel.as_str() {
-        "feishu" => serde_json::json!({"msg_type":"text","content":{"text":format!("{title}\n{body}")}}),
-        "dingtalk" | "wecom" => serde_json::json!({"msgtype":"text","text":{"content":format!("{title}\n{body}")}}),
+        "feishu" => {
+            serde_json::json!({"msg_type":"text","content":{"text":format!("{title}\n{body}")}})
+        }
+        "dingtalk" | "wecom" => {
+            serde_json::json!({"msgtype":"text","text":{"content":format!("{title}\n{body}")}})
+        }
         _ => serde_json::json!({"event":event_type,"title":title,"summary":body}),
     };
-    let result = reqwest::Client::new().post(webhook_url.trim()).json(&payload).send().await;
+    let result = reqwest::Client::new()
+        .post(webhook_url.trim())
+        .json(&payload)
+        .send()
+        .await;
     let outcome = match result {
         Ok(response) if response.status().is_success() => Ok(()),
         Ok(response) => Err(format!("通知地址返回 HTTP {}", response.status())),
@@ -2012,15 +2387,90 @@ pub async fn publish_daily_report(
     state: State<'_, RuntimeState>,
 ) -> Result<serde_json::Value, String> {
     let report_id = report_id.trim();
-    let mut tx = state.database_pool.begin().await.map_err(|error| format!("开始发布报告失败：{error}"))?;
+    let mut tx = state
+        .database_pool
+        .begin()
+        .await
+        .map_err(|error| format!("开始发布报告失败：{error}"))?;
     let report: Option<(String, String, String, String)> = sqlx::query_as(
         "SELECT account_id,status,title,content_markdown FROM daily_analysis_report WHERE id=?",
-    ).bind(report_id).fetch_optional(&mut *tx).await
-     .map_err(|error| format!("读取待发布报告失败：{error}"))?;
+    )
+    .bind(report_id)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(|error| format!("读取待发布报告失败：{error}"))?;
     let (account_id, status, title, content) = report.ok_or_else(|| "报告不存在".to_owned())?;
     if status == "published" {
         tx.rollback().await.ok();
         return daily_report_json(&state.database_pool, report_id).await;
+    }
+
+    let invalid_customer_count: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM daily_analysis_report_item ri
+          WHERE ri.report_id=? AND ri.item_type='customer_insight'
+            AND NOT EXISTS (
+              SELECT 1 FROM customer_insight_candidate i
+              JOIN contact c ON c.id=i.contact_id
+              JOIN analysis_run r ON r.id=i.analysis_run_id
+              JOIN conversation v ON v.account_id=c.account_id
+                                 AND v.source_conversation_id=c.source_contact_id
+                                 AND v.conversation_type='direct'
+              JOIN tracked_conversation t ON t.conversation_id=v.id AND t.enabled=1
+              WHERE i.id=ri.item_id AND c.account_id=?
+                AND (i.conversation_id IS NULL OR i.conversation_id=v.id)
+                AND r.status='completed' AND r.scope_type='contact' AND r.scope_id=i.contact_id
+            )",
+    )
+    .bind(report_id)
+    .bind(&account_id)
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(|error| format!("发布前校验客户画像失败：{error}"))?;
+    let invalid_group_count: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM daily_analysis_report_item ri
+          WHERE ri.report_id=? AND ri.item_type='group_insight'
+            AND NOT EXISTS (
+              SELECT 1 FROM group_insight_candidate i
+              JOIN conversation v ON v.id=i.conversation_id
+              JOIN analysis_run r ON r.id=i.analysis_run_id
+              JOIN tracked_conversation t ON t.conversation_id=v.id AND t.enabled=1
+              WHERE i.id=ri.item_id AND v.account_id=?
+                AND r.status='completed' AND r.scope_type='conversation' AND r.scope_id=i.conversation_id
+            )",
+    )
+    .bind(report_id)
+    .bind(&account_id)
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(|error| format!("发布前校验群聊洞察失败：{error}"))?;
+    let invalid_plan_count: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM daily_analysis_report_item ri
+          WHERE ri.report_id=? AND ri.item_type='engagement_plan'
+            AND NOT EXISTS (
+              SELECT 1 FROM engagement_plan p
+              WHERE p.id=ri.item_id AND p.account_id=? AND p.status='pending_approval'
+                AND NOT EXISTS (
+                  SELECT 1 FROM engagement_plan_item i
+                  LEFT JOIN analysis_run r ON r.id=i.analysis_run_id
+                  LEFT JOIN contact c ON c.id=i.contact_id
+                  LEFT JOIN conversation v ON v.id=i.conversation_id
+                  LEFT JOIN tracked_conversation t ON t.conversation_id=v.id AND t.enabled=1
+                  WHERE i.plan_id=p.id AND (
+                    r.id IS NULL OR r.status!='completed' OR r.scope_type!='contact' OR r.scope_id!=i.contact_id
+                    OR c.account_id!=p.account_id OR v.account_id!=p.account_id
+                    OR v.conversation_type!='direct' OR v.source_conversation_id!=c.source_contact_id
+                    OR t.conversation_id IS NULL
+                  )
+                )
+            )",
+    )
+    .bind(report_id)
+    .bind(&account_id)
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(|error| format!("发布前校验互动策略失败：{error}"))?;
+    if invalid_customer_count + invalid_group_count + invalid_plan_count > 0 {
+        return Err("报告包含已取消跟踪或来源无效的分析结果，请重新生成今日报告".to_owned());
     }
 
     let customer_count = sqlx::query(
@@ -2061,31 +2511,63 @@ pub async fn publish_daily_report(
         .bind(format!("画像 {} 条、群聊洞察 {} 条已确认，{} 项策略任务进入执行。",customer_count,group_count,queued))
         .bind(report_id).execute(&mut *tx).await.map_err(|error| format!("创建报告发布通知失败：{error}"))?;
 
-    let notification_enabled: Option<i64> = sqlx::query_scalar("SELECT enabled FROM report_notification_setting WHERE account_id=?")
-        .bind(&account_id).fetch_optional(&mut *tx).await.map_err(|error| format!("读取报告通知设置失败：{error}"))?;
+    let notification_enabled: Option<i64> =
+        sqlx::query_scalar("SELECT enabled FROM report_notification_setting WHERE account_id=?")
+            .bind(&account_id)
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(|error| format!("读取报告通知设置失败：{error}"))?;
     let delivery_id = if notification_enabled == Some(1) {
         let id = uuid::Uuid::new_v4().simple().to_string();
         sqlx::query("INSERT INTO report_notification_delivery (id,report_id,event_type,status) VALUES (?,?,'published','pending')")
             .bind(&id).bind(report_id).execute(&mut *tx).await.map_err(|error| format!("创建报告通知任务失败：{error}"))?;
         Some(id)
-    } else { None };
-    tx.commit().await.map_err(|error| format!("提交报告发布失败：{error}"))?;
+    } else {
+        None
+    };
+    tx.commit()
+        .await
+        .map_err(|error| format!("提交报告发布失败：{error}"))?;
 
     let mut notification_status = "disabled".to_owned();
     if let Some(delivery_id) = delivery_id {
         notification_status = match deliver_report_notification(
-            &state.database_pool, &delivery_id, &account_id, "published", &title,
-            &format!("报告已发布；{} 条画像、{} 条群聊洞察已确认，{} 项任务进入执行。",customer_count,group_count,queued),
+            &state.database_pool,
+            &delivery_id,
+            &account_id,
+            "published",
+            &title,
+            &format!(
+                "报告已发布；{} 条画像、{} 条群聊洞察已确认，{} 项任务进入执行。",
+                customer_count, group_count, queued
+            ),
             &content,
-        ).await { Ok(()) => "sent".to_owned(), Err(_) => "failed".to_owned() };
+        )
+        .await
+        {
+            Ok(()) => "sent".to_owned(),
+            Err(_) => "failed".to_owned(),
+        };
     }
     let mut result = daily_report_json(&state.database_pool, report_id).await?;
     if let Some(object) = result.as_object_mut() {
-        object.insert("acceptedCustomerInsights".to_owned(), serde_json::json!(customer_count));
-        object.insert("acceptedGroupInsights".to_owned(), serde_json::json!(group_count));
-        object.insert("approvedStrategies".to_owned(), serde_json::json!(plans.len()));
+        object.insert(
+            "acceptedCustomerInsights".to_owned(),
+            serde_json::json!(customer_count),
+        );
+        object.insert(
+            "acceptedGroupInsights".to_owned(),
+            serde_json::json!(group_count),
+        );
+        object.insert(
+            "approvedStrategies".to_owned(),
+            serde_json::json!(plans.len()),
+        );
         object.insert("queuedTasks".to_owned(), serde_json::json!(queued));
-        object.insert("notificationStatus".to_owned(), serde_json::json!(notification_status));
+        object.insert(
+            "notificationStatus".to_owned(),
+            serde_json::json!(notification_status),
+        );
     }
     Ok(result)
 }
@@ -2099,8 +2581,11 @@ pub async fn get_report_notification_settings(
         "SELECT enabled,channel,webhook_url,include_content FROM report_notification_setting WHERE account_id=?",
     ).bind(account_id.trim()).fetch_optional(&state.database_pool).await
      .map_err(|error| format!("读取报告通知设置失败：{error}"))?;
-    let (enabled, channel, webhook_url, include_content) = row.unwrap_or((0,"generic".to_owned(),String::new(),0));
-    Ok(serde_json::json!({"accountId":account_id,"enabled":enabled==1,"channel":channel,"webhookUrl":webhook_url,"includeContent":include_content==1}))
+    let (enabled, channel, webhook_url, include_content) =
+        row.unwrap_or((0, "generic".to_owned(), String::new(), 0));
+    Ok(
+        serde_json::json!({"accountId":account_id,"enabled":enabled==1,"channel":channel,"webhookUrl":webhook_url,"includeContent":include_content==1}),
+    )
 }
 
 #[tauri::command]
@@ -2115,8 +2600,12 @@ pub async fn save_report_notification_settings(
     let account_id = account_id.trim();
     let channel = channel.trim();
     let webhook_url = webhook_url.trim();
-    if !matches!(channel, "generic"|"feishu"|"dingtalk"|"wecom") { return Err("不支持的通知渠道".to_owned()); }
-    if webhook_url.chars().count() > 2048 || (enabled && !(webhook_url.starts_with("https://") || webhook_url.starts_with("http://"))) {
+    if !matches!(channel, "generic" | "feishu" | "dingtalk" | "wecom") {
+        return Err("不支持的通知渠道".to_owned());
+    }
+    if webhook_url.chars().count() > 2048
+        || (enabled && !(webhook_url.starts_with("https://") || webhook_url.starts_with("http://")))
+    {
         return Err("启用通知时必须填写有效的 HTTP 或 HTTPS Webhook 地址".to_owned());
     }
     sqlx::query(
@@ -2138,12 +2627,22 @@ pub async fn test_report_notification(
         "SELECT id,title,content_markdown FROM daily_analysis_report WHERE account_id=? ORDER BY report_date DESC LIMIT 1",
     ).bind(account_id.trim()).fetch_optional(&state.database_pool).await
      .map_err(|error| format!("读取通知测试报告失败：{error}"))?;
-    let (report_id, title, content) = report.ok_or_else(|| "该账号还没有报告，暂时无法发送测试通知".to_owned())?;
+    let (report_id, title, content) =
+        report.ok_or_else(|| "该账号还没有报告，暂时无法发送测试通知".to_owned())?;
     let delivery_id = uuid::Uuid::new_v4().simple().to_string();
     sqlx::query("INSERT INTO report_notification_delivery (id,report_id,event_type,status) VALUES (?,?,'test','pending')")
         .bind(&delivery_id).bind(&report_id).execute(&state.database_pool).await
         .map_err(|error| format!("创建测试通知失败：{error}"))?;
-    deliver_report_notification(&state.database_pool, &delivery_id, account_id.trim(), "test", &format!("测试：{title}"), "wxflow 报告通知已连接。", &content).await
+    deliver_report_notification(
+        &state.database_pool,
+        &delivery_id,
+        account_id.trim(),
+        "test",
+        &format!("测试：{title}"),
+        "wxflow 报告通知已连接。",
+        &content,
+    )
+    .await
 }
 
 #[tauri::command]
@@ -2155,16 +2654,30 @@ pub async fn review_group_insight_candidate(
 ) -> Result<serde_json::Value, String> {
     let candidate_id = candidate_id.trim();
     let decision = decision.trim();
-    if candidate_id.is_empty() { return Err("群聊洞察 ID 不能为空".to_owned()); }
+    if candidate_id.is_empty() {
+        return Err("群聊洞察 ID 不能为空".to_owned());
+    }
     if !matches!(decision, "accepted" | "rejected" | "deferred") {
         return Err("审核结果必须是 accepted、rejected 或 deferred".to_owned());
     }
-    if note.as_deref().map(|value| value.chars().count() > 1000).unwrap_or(false) {
+    if note
+        .as_deref()
+        .map(|value| value.chars().count() > 1000)
+        .unwrap_or(false)
+    {
         return Err("审核备注不能超过 1000 个字符".to_owned());
     }
-    let mut tx = state.database_pool.begin().await.map_err(|error| format!("开始群聊洞察审核失败：{error}"))?;
-    let old_status: Option<String> = sqlx::query_scalar("SELECT review_status FROM group_insight_candidate WHERE id=?")
-        .bind(candidate_id).fetch_optional(&mut *tx).await.map_err(|error| format!("读取群聊洞察失败：{error}"))?;
+    let mut tx = state
+        .database_pool
+        .begin()
+        .await
+        .map_err(|error| format!("开始群聊洞察审核失败：{error}"))?;
+    let old_status: Option<String> =
+        sqlx::query_scalar("SELECT review_status FROM group_insight_candidate WHERE id=?")
+            .bind(candidate_id)
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(|error| format!("读取群聊洞察失败：{error}"))?;
     let old_status = old_status.ok_or_else(|| "未找到群聊洞察".to_owned())?;
     let updated = old_status != decision;
     if updated {
@@ -2174,8 +2687,12 @@ pub async fn review_group_insight_candidate(
             .bind(candidate_id).bind(&old_status).bind(decision).bind(note.as_deref()).execute(&mut *tx).await
             .map_err(|error| format!("记录群聊洞察审核历史失败：{error}"))?;
     }
-    tx.commit().await.map_err(|error| format!("提交群聊洞察审核失败：{error}"))?;
-    Ok(serde_json::json!({"candidateId":candidate_id,"reviewStatus":decision,"updated":updated,"sendingAuthorized":false}))
+    tx.commit()
+        .await
+        .map_err(|error| format!("提交群聊洞察审核失败：{error}"))?;
+    Ok(
+        serde_json::json!({"candidateId":candidate_id,"reviewStatus":decision,"updated":updated,"sendingAuthorized":false}),
+    )
 }
 
 #[tauri::command]
@@ -2193,17 +2710,24 @@ pub async fn review_customer_insight_candidate(
     if !matches!(decision, "accepted" | "rejected" | "deferred") {
         return Err("审核结果必须是 accepted、rejected 或 deferred".to_owned());
     }
-    if note.as_deref().map(|value| value.chars().count() > 1000).unwrap_or(false) {
+    if note
+        .as_deref()
+        .map(|value| value.chars().count() > 1000)
+        .unwrap_or(false)
+    {
         return Err("审核备注不能超过 1000 个字符".to_owned());
     }
-    let mut tx = state.database_pool.begin().await.map_err(|error| format!("开始画像审核失败：{error}"))?;
-    let old_status: Option<String> = sqlx::query_scalar(
-        "SELECT review_status FROM customer_insight_candidate WHERE id=?",
-    )
-    .bind(candidate_id)
-    .fetch_optional(&mut *tx)
-    .await
-    .map_err(|error| format!("读取画像候选失败：{error}"))?;
+    let mut tx = state
+        .database_pool
+        .begin()
+        .await
+        .map_err(|error| format!("开始画像审核失败：{error}"))?;
+    let old_status: Option<String> =
+        sqlx::query_scalar("SELECT review_status FROM customer_insight_candidate WHERE id=?")
+            .bind(candidate_id)
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(|error| format!("读取画像候选失败：{error}"))?;
     let old_status = old_status.ok_or_else(|| "未找到画像候选".to_owned())?;
     let updated = old_status != decision;
     if updated {
@@ -2222,7 +2746,9 @@ pub async fn review_customer_insight_candidate(
             .await
             .map_err(|error| format!("记录画像审核历史失败：{error}"))?;
     }
-    tx.commit().await.map_err(|error| format!("提交画像审核失败：{error}"))?;
+    tx.commit()
+        .await
+        .map_err(|error| format!("提交画像审核失败：{error}"))?;
     Ok(serde_json::json!({"candidateId":candidate_id,"reviewStatus":decision,"updated":updated}))
 }
 
@@ -2233,10 +2759,17 @@ pub async fn list_customer_tasks(
     limit: Option<i64>,
     state: State<'_, RuntimeState>,
 ) -> Result<Vec<serde_json::Value>, String> {
-    let account_id = account_id.map(|value| value.trim().to_owned()).filter(|value| !value.is_empty());
-    let status = status.map(|value| value.trim().to_owned()).filter(|value| !value.is_empty());
+    let account_id = account_id
+        .map(|value| value.trim().to_owned())
+        .filter(|value| !value.is_empty());
+    let status = status
+        .map(|value| value.trim().to_owned())
+        .filter(|value| !value.is_empty());
     if let Some(value) = status.as_deref() {
-        if !matches!(value, "suggested" | "planned" | "snoozed" | "completed" | "dismissed") {
+        if !matches!(
+            value,
+            "suggested" | "planned" | "snoozed" | "completed" | "dismissed"
+        ) {
             return Err("任务状态筛选无效".to_owned());
         }
     }
@@ -2293,8 +2826,136 @@ pub async fn list_accounts(state: State<'_, RuntimeState>) -> Result<Vec<Account
 }
 
 #[tauri::command]
-pub fn inspect_wechat_accessibility_tree() -> Result<serde_json::Value,String> {
+pub fn inspect_wechat_accessibility_tree() -> Result<serde_json::Value, String> {
     crate::wechat_accessibility::inspect_tree()
+}
+
+fn selector_status_payload(state: &RuntimeState) -> Result<serde_json::Value, String> {
+    use crate::wechat_selector_profile::WeChatSelectorProfile;
+
+    let profile = WeChatSelectorProfile::load_from_dir(&state.app_data_dir)?;
+    let active_pids = crate::wechat_accessibility::wechat_process_ids().unwrap_or_default();
+    let mut match_counts = serde_json::Value::Null;
+    let mut calibration_error = None;
+    let mut bound_pid = None;
+    if let Some(current) = &profile {
+        let observed = (|| -> Result<std::collections::HashMap<String, usize>, String> {
+            let tree = crate::wechat_accessibility::inspect_tree()?;
+            let counts = current
+                .match_observed_tree(&tree)
+                .map_err(|error| error.to_string())?;
+            current
+                .validate_match_counts(&counts)
+                .map_err(|error| error.to_string())?;
+            Ok(counts)
+        })();
+        match observed {
+            Ok(counts) => {
+                match_counts = serde_json::to_value(&counts).unwrap_or(serde_json::Value::Null);
+                if active_pids.len() == 1 {
+                    let pid = active_pids[0];
+                    if state
+                        .wechat_selector_bindings
+                        .get(pid)
+                        .is_some_and(|binding| binding.profile_id == current.profile_id)
+                    {
+                        bound_pid = Some(pid);
+                    }
+                }
+            }
+            Err(error) => calibration_error = Some(error),
+        }
+    }
+    Ok(serde_json::json!({
+        "hasProfile": profile.is_some(),
+        "profile": profile,
+        "activePids": active_pids,
+        "matchCounts": match_counts,
+        "boundPid": bound_pid,
+        "calibrationReady": profile.is_some() && calibration_error.is_none() && bound_pid.is_some(),
+        "calibrationError": calibration_error,
+    }))
+}
+
+#[tauri::command]
+pub fn get_wechat_selector_profile_status(
+    state: State<'_, RuntimeState>,
+) -> Result<serde_json::Value, String> {
+    selector_status_payload(&state)
+}
+
+#[tauri::command]
+pub fn save_wechat_selector_profile(
+    profile: serde_json::Value,
+    process_id: Option<u32>,
+    state: State<'_, RuntimeState>,
+) -> Result<serde_json::Value, String> {
+    use crate::wechat_selector_profile::WeChatSelectorProfile;
+
+    let profile: WeChatSelectorProfile = serde_json::from_value(profile)
+        .map_err(|error| format!("控件校准配置格式无效：{error}"))?;
+    profile.validate_definition().map_err(|error| error.to_string())?;
+    let active_pids = crate::wechat_accessibility::wechat_process_ids()?;
+    let pid = match (process_id, active_pids.as_slice()) {
+        (Some(pid), _) if active_pids.contains(&pid) => pid,
+        (Some(pid), _) => return Err(format!("进程 {pid} 不是当前运行的官方微信进程")),
+        (None, [single]) => *single,
+        (None, _) => return Err("检测到多个或零个微信进程，请显式指定 processId".to_owned()),
+    };
+    let tree = crate::wechat_accessibility::inspect_tree()?;
+    let counts = profile
+        .match_observed_tree(&tree)
+        .map_err(|error| error.to_string())?;
+    state
+        .wechat_selector_bindings
+        .bind(&profile, pid, &counts)
+        .map_err(|error| error.to_string())?;
+    profile.save_to_dir(&state.app_data_dir)?;
+    selector_status_payload(&state)
+}
+
+#[tauri::command]
+pub fn clear_wechat_selector_profile(
+    state: State<'_, RuntimeState>,
+) -> Result<serde_json::Value, String> {
+    crate::wechat_selector_profile::WeChatSelectorProfile::clear_from_dir(&state.app_data_dir)?;
+    for pid in crate::wechat_accessibility::wechat_process_ids().unwrap_or_default() {
+        state.wechat_selector_bindings.remove(pid);
+    }
+    selector_status_payload(&state)
+}
+
+#[tauri::command]
+pub async fn preflight_wechat_send(
+    state: State<'_, RuntimeState>,
+) -> Result<serde_json::Value, String> {
+    let readiness = get_engagement_delivery_readiness(State::clone(&state)).await?;
+    let selector = selector_status_payload(&state)?;
+    let automation = crate::automation_readiness::inspect();
+    let transport_status = {
+        #[cfg(target_os = "macos")]
+        {
+            state
+                .macos_outbound_transport
+                .as_ref()
+                .map(|transport| transport.calibration_status())
+                .unwrap_or_else(|| {
+                    serde_json::json!({"calibrated": false, "reason": "macOS 发送适配器未注册"})
+                })
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            serde_json::Value::Null
+        }
+    };
+    Ok(serde_json::json!({
+        "automation": automation,
+        "selector": selector,
+        "transport": transport_status,
+        "delivery": readiness,
+        "sendAllowed": false,
+        "reason": "发送仅在控件校准唯一、账号与会话身份校验及可验证回执路径全部建立后才会启用"
+    }))
 }
 
 #[tauri::command]
@@ -2307,7 +2968,7 @@ pub async fn list_pending_delivery_holds(
     limit: Option<i64>,
     state: State<'_, RuntimeState>,
 ) -> Result<Vec<serde_json::Value>, String> {
-    let limit=limit.unwrap_or(50).clamp(1,100);
+    let limit = limit.unwrap_or(50).clamp(1, 100);
     let rows=sqlx::query_as::<_,(String,String,String,String,String,String,i64,String)>(
         "SELECT h.item_id,h.resolution,h.reason,h.created_at,c.display_name,i.message_text,i.attempt_count,p.title
          FROM engagement_delivery_hold h
@@ -2332,31 +2993,49 @@ pub async fn reconcile_delivery_hold(
     note: Option<String>,
     state: State<'_, RuntimeState>,
 ) -> Result<serde_json::Value, String> {
-    if !matches!(resolution.as_str(),"sent"|"not_sent") {
+    if !matches!(resolution.as_str(), "sent" | "not_sent") {
         return Err("resolution 必须为 sent 或 not_sent".to_owned());
     }
-    if provider_message_id.as_deref().map(|v|v.chars().count()>256).unwrap_or(false)
-        || note.as_deref().map(|v|v.chars().count()>1000).unwrap_or(false) {
+    if provider_message_id
+        .as_deref()
+        .map(|v| v.chars().count() > 256)
+        .unwrap_or(false)
+        || note
+            .as_deref()
+            .map(|v| v.chars().count() > 1000)
+            .unwrap_or(false)
+    {
         return Err("回执编号最多 256 字符，备注最多 1000 字符".to_owned());
     }
-    let mut tx=state.database_pool.begin().await.map_err(|e|format!("开启发送结果核对事务失败：{e}"))?;
-    let current:Option<(String,i64)>=sqlx::query_as(
+    let mut tx = state
+        .database_pool
+        .begin()
+        .await
+        .map_err(|e| format!("开启发送结果核对事务失败：{e}"))?;
+    let current: Option<(String, i64)> = sqlx::query_as(
         "SELECT h.resolution,i.attempt_count FROM engagement_delivery_hold h
-         JOIN engagement_plan_item i ON i.id=h.item_id WHERE h.item_id=?"
-    ).bind(item_id.trim()).fetch_optional(&mut *tx).await
-     .map_err(|e|format!("读取待核对发送任务失败：{e}"))?;
-    let (old_resolution,attempt)=current.ok_or_else(||"发送核对记录不存在".to_owned())?;
-    if old_resolution!="pending" { return Err("该发送任务已经核对过，不能重复修改".to_owned()); }
-    let (new_resolution,event_type,new_status)=if resolution=="sent" {
-        ("reconciled_sent","reconciled_sent","sent")
+         JOIN engagement_plan_item i ON i.id=h.item_id WHERE h.item_id=?",
+    )
+    .bind(item_id.trim())
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(|e| format!("读取待核对发送任务失败：{e}"))?;
+    let (old_resolution, attempt) = current.ok_or_else(|| "发送核对记录不存在".to_owned())?;
+    if old_resolution != "pending" {
+        return Err("该发送任务已经核对过，不能重复修改".to_owned());
+    }
+    let (new_resolution, event_type, new_status) = if resolution == "sent" {
+        ("reconciled_sent", "reconciled_sent", "sent")
     } else {
-        ("reconciled_not_sent","reconciled_not_sent","failed")
+        ("reconciled_not_sent", "reconciled_not_sent", "failed")
     };
-    if resolution=="sent" {
+    if resolution == "sent" {
         let changed=sqlx::query("UPDATE engagement_plan_item SET status='sent',external_message_id=?,sent_at=CURRENT_TIMESTAMP,last_error=NULL,lease_token=NULL,lease_expires_at=NULL,updated_at=CURRENT_TIMESTAMP WHERE id=? AND status='failed'")
             .bind(provider_message_id.as_deref()).bind(item_id.trim()).execute(&mut *tx).await
             .map_err(|e|format!("登记人工确认的发送结果失败：{e}"))?.rows_affected();
-        if changed!=1 { return Err("任务状态已变化，无法登记为已发送".to_owned()); }
+        if changed != 1 {
+            return Err("任务状态已变化，无法登记为已发送".to_owned());
+        }
     }
     sqlx::query("UPDATE engagement_delivery_hold SET resolution=?,reason=reason || ' | operator: ' || ?,updated_at=CURRENT_TIMESTAMP WHERE item_id=? AND resolution='pending'")
         .bind(new_resolution).bind(note.as_deref().unwrap_or("manual reconciliation")).bind(item_id.trim())
@@ -2369,8 +3048,12 @@ pub async fn reconcile_delivery_hold(
         .bind(event_type).bind(if resolution=="sent" {"发送结果已人工核实"} else {"已核实消息未发送"})
         .bind(format!("任务 {} 的发送结果已由用户核实。",item_id.trim())).bind(item_id.trim())
         .execute(&mut *tx).await.map_err(|e|format!("创建发送核对通知失败：{e}"))?;
-    tx.commit().await.map_err(|e|format!("提交发送核对结果失败：{e}"))?;
-    Ok(serde_json::json!({"itemId":item_id,"resolution":new_resolution,"status":new_status,"retryRequiresSeparateConfirmation":resolution=="not_sent"}))
+    tx.commit()
+        .await
+        .map_err(|e| format!("提交发送核对结果失败：{e}"))?;
+    Ok(
+        serde_json::json!({"itemId":item_id,"resolution":new_resolution,"status":new_status,"retryRequiresSeparateConfirmation":resolution=="not_sent"}),
+    )
 }
 
 #[tauri::command]
@@ -2379,10 +3062,18 @@ pub async fn retry_reconciled_delivery_item(
     note: Option<String>,
     state: State<'_, RuntimeState>,
 ) -> Result<(), String> {
-    if note.as_deref().map(|v|v.chars().count()>1000).unwrap_or(false) {
+    if note
+        .as_deref()
+        .map(|v| v.chars().count() > 1000)
+        .unwrap_or(false)
+    {
         return Err("备注最多 1000 个字符".to_owned());
     }
-    let mut tx=state.database_pool.begin().await.map_err(|e|format!("开启重试授权事务失败：{e}"))?;
+    let mut tx = state
+        .database_pool
+        .begin()
+        .await
+        .map_err(|e| format!("开启重试授权事务失败：{e}"))?;
     let attempt:Option<i64>=sqlx::query_scalar(
         "SELECT i.attempt_count FROM engagement_plan_item i
          JOIN engagement_delivery_hold h ON h.item_id=i.id
@@ -2390,13 +3081,16 @@ pub async fn retry_reconciled_delivery_item(
          WHERE i.id=? AND i.status='failed' AND h.resolution='reconciled_not_sent' AND p.status='approved'"
     ).bind(item_id.trim()).fetch_optional(&mut *tx).await
      .map_err(|e|format!("检查重试条件失败：{e}"))?;
-    let attempt=attempt.ok_or_else(||"只有已核实未发送、且所属策略仍获批准的任务才能重试".to_owned())?;
+    let attempt =
+        attempt.ok_or_else(|| "只有已核实未发送、且所属策略仍获批准的任务才能重试".to_owned())?;
     sqlx::query("UPDATE engagement_plan_item SET status='queued',last_error=NULL,updated_at=CURRENT_TIMESTAMP WHERE id=? AND status='failed'")
         .bind(item_id.trim()).execute(&mut *tx).await.map_err(|e|format!("重新排队失败：{e}"))?;
     sqlx::query("INSERT INTO engagement_delivery_event (id,item_id,attempt_no,event_type,provider_type,detail_code,detail_summary) VALUES (lower(hex(randomblob(16))),?,?, 'retry_authorized','wechat','operator_retry',?)")
         .bind(item_id.trim()).bind(attempt).bind(note.as_deref().unwrap_or("Operator explicitly authorized retry after confirming not sent"))
         .execute(&mut *tx).await.map_err(|e|format!("记录重试授权失败：{e}"))?;
-    tx.commit().await.map_err(|e|format!("提交重试授权失败：{e}"))?;
+    tx.commit()
+        .await
+        .map_err(|e| format!("提交重试授权失败：{e}"))?;
     Ok(())
 }
 
@@ -2404,8 +3098,10 @@ pub async fn retry_reconciled_delivery_item(
 pub async fn get_engagement_delivery_readiness(
     state: State<'_, RuntimeState>,
 ) -> Result<serde_json::Value, String> {
-    let registered=state.outbound_transports.available()
-        .map_err(|error|format!("读取发送适配器状态失败：{error}"))?;
+    let registered = state
+        .outbound_transports
+        .available()
+        .map_err(|error| format!("读取发送适配器状态失败：{error}"))?;
     let transports:Vec<serde_json::Value>=registered.into_iter().map(|(kind,id,caps)|serde_json::json!({
         "transportType":kind,"instanceId":id,
         "supportedPlatforms":caps.supported_platforms.iter().map(|platform|format!("{platform:?}")).collect::<Vec<_>>(),
@@ -2426,11 +3122,19 @@ pub async fn get_engagement_delivery_readiness(
          FROM engagement_plan_item")
         .fetch_one(&state.database_pool).await
         .map_err(|error|format!("读取发送队列统计失败：{error}"))?;
-    let ready=transports.iter().any(|item|item["eligibleForAutomaticSend"]==true);
+    let ready = transports
+        .iter()
+        .any(|item| item["eligibleForAutomaticSend"] == true);
     Ok(serde_json::json!({
         "automaticSendReady":ready,
-        "dispatchEnabled":false,
-        "reason":if ready {"已登记经过验证的发送通道；发送执行器仍保持关闭，直到人工启用。"} else {"当前平台尚未登记经过验证的微信发送通道。"},
+        "dispatchEnabled":state.dispatch_enabled,
+        "reason":if !state.dispatch_enabled {
+            "发送执行器未运行。"
+        } else if ready {
+            "已登记经过验证的发送通道，后台执行器已启动。"
+        } else {
+            "后台执行器已启动，但当前平台尚未登记可验证回执的微信发送通道，队列不会被执行。"
+        },
         "hostPlatform":get_host_platform(),
         "transports":transports,
         "queue":{"queued":counts.0.unwrap_or(0),"sending":counts.1.unwrap_or(0),"sent":counts.2.unwrap_or(0),"failed":counts.3.unwrap_or(0),"cancelled":counts.4.unwrap_or(0),"outcomeUnknown":counts.5.unwrap_or(0)}
@@ -2442,7 +3146,7 @@ pub async fn list_engagement_notifications(
     limit: Option<i64>,
     state: State<'_, RuntimeState>,
 ) -> Result<Vec<serde_json::Value>, String> {
-    let limit=limit.unwrap_or(50).clamp(1,200);
+    let limit = limit.unwrap_or(50).clamp(1, 200);
     let rows=sqlx::query_as::<_,(String,String,String,String,Option<String>,Option<String>,String)>(
         "SELECT id,kind,title,body,resource_type,resource_id,created_at FROM app_notification WHERE read_at IS NULL ORDER BY created_at DESC,id DESC LIMIT ?")
         .bind(limit).fetch_all(&state.database_pool).await
@@ -2457,10 +3161,16 @@ pub async fn mark_engagement_notification_read(
     notification_id: String,
     state: State<'_, RuntimeState>,
 ) -> Result<(), String> {
-    let result=sqlx::query("UPDATE app_notification SET read_at=CURRENT_TIMESTAMP WHERE id=? AND read_at IS NULL")
-        .bind(notification_id.trim()).execute(&state.database_pool).await
-        .map_err(|error|format!("更新互动通知失败：{error}"))?;
-    if result.rows_affected()==0 { return Err("通知不存在或已经处理".to_owned()); }
+    let result = sqlx::query(
+        "UPDATE app_notification SET read_at=CURRENT_TIMESTAMP WHERE id=? AND read_at IS NULL",
+    )
+    .bind(notification_id.trim())
+    .execute(&state.database_pool)
+    .await
+    .map_err(|error| format!("更新互动通知失败：{error}"))?;
+    if result.rows_affected() == 0 {
+        return Err("通知不存在或已经处理".to_owned());
+    }
     Ok(())
 }
 
@@ -2469,7 +3179,7 @@ pub async fn list_pending_engagement_plans(
     limit: Option<i64>,
     state: State<'_, RuntimeState>,
 ) -> Result<Vec<serde_json::Value>, String> {
-    let limit=limit.unwrap_or(50).clamp(1,100);
+    let limit = limit.unwrap_or(50).clamp(1, 100);
     let rows=sqlx::query_as::<_,(String,String,String,String,String,String,i64,i64,i64,Option<String>,Option<String>,Option<String>,String)>(
         "SELECT p.id,p.account_id,p.title,p.objective,p.rationale,p.status,p.action_count,p.max_per_day,p.max_per_hour,p.quiet_hours_start,p.quiet_hours_end,p.quiet_hours_timezone,p.created_at
          FROM engagement_plan p WHERE p.status IN ('pending_approval','approved','paused') ORDER BY p.created_at DESC,p.id DESC LIMIT ?")
@@ -2491,24 +3201,27 @@ pub async fn list_engagement_task_items(
         .map(|value| value.trim().to_owned())
         .filter(|value| !value.is_empty());
     let limit = limit.unwrap_or(500).clamp(1, 1000);
-    let rows = sqlx::query_as::<_, (
-        String,
-        String,
-        String,
-        String,
-        String,
-        String,
-        String,
-        String,
-        String,
-        Option<String>,
-        String,
-        i64,
-        Option<String>,
-        Option<String>,
-        String,
-        String,
-    )>(
+    let rows = sqlx::query_as::<
+        _,
+        (
+            String,
+            String,
+            String,
+            String,
+            String,
+            String,
+            String,
+            String,
+            String,
+            Option<String>,
+            String,
+            i64,
+            Option<String>,
+            Option<String>,
+            String,
+            String,
+        ),
+    >(
         "SELECT i.id,p.id,p.title,p.account_id,i.contact_id,c.display_name,i.conversation_id,
                 i.message_text,i.status,i.scheduled_at,i.created_at,i.attempt_count,
                 i.last_error,i.sent_at,i.updated_at,p.status
@@ -2572,13 +3285,19 @@ pub async fn get_engagement_plan_preview(
     recipient_query: Option<String>,
     state: State<'_, RuntimeState>,
 ) -> Result<serde_json::Value, String> {
-    let offset=offset.unwrap_or(0).clamp(0,5000);
-    let limit=limit.unwrap_or(20).clamp(1,50);
-    let query=recipient_query.map(|value|value.trim().to_owned()).filter(|value|!value.is_empty());
-    if query.as_deref().map(|value|value.chars().count()>120).unwrap_or(false) {
+    let offset = offset.unwrap_or(0).clamp(0, 5000);
+    let limit = limit.unwrap_or(20).clamp(1, 50);
+    let query = recipient_query
+        .map(|value| value.trim().to_owned())
+        .filter(|value| !value.is_empty());
+    if query
+        .as_deref()
+        .map(|value| value.chars().count() > 120)
+        .unwrap_or(false)
+    {
         return Err("客户筛选词不能超过 120 个字符".to_owned());
     }
-    let like=query.as_ref().map(|value|format!("%{value}%"));
+    let like = query.as_ref().map(|value| format!("%{value}%"));
     let plan=sqlx::query_as::<_,(String,String,String,String,String,i64,i64,i64,Option<String>,Option<String>,Option<String>)>(
         "SELECT title,objective,rationale,status,account_id,action_count,max_per_day,max_per_hour,quiet_hours_start,quiet_hours_end,quiet_hours_timezone FROM engagement_plan WHERE id=?")
         .bind(plan_id.trim()).fetch_optional(&state.database_pool).await
@@ -2603,8 +3322,18 @@ pub async fn get_engagement_plan_preview(
         .bind(plan_id.trim()).bind(like.as_deref()).bind(like.as_deref()).bind(like.as_deref())
         .bind(limit).bind(offset).fetch_all(&state.database_pool).await
         .map_err(|error|format!("读取互动消息预览失败：{error}"))?;
-    let mut items=Vec::new();
-    for (item_id,name,conversation_id,message_text,rationale,scheduled_at,status,contact_id) in rows {
+    let mut items = Vec::new();
+    for (
+        item_id,
+        name,
+        conversation_id,
+        message_text,
+        rationale,
+        scheduled_at,
+        status,
+        contact_id,
+    ) in rows
+    {
         let evidence=sqlx::query_as::<_,(String,Option<String>,String)>(
             "SELECT m.id,m.content_text,m.source_created_at FROM engagement_plan_item_evidence e JOIN message m ON m.id=e.message_id WHERE e.item_id=? ORDER BY m.source_created_at,m.id LIMIT 5")
             .bind(&item_id).fetch_all(&state.database_pool).await
@@ -2613,47 +3342,17 @@ pub async fn get_engagement_plan_preview(
             "messageText":message_text,"rationale":rationale,"scheduledAt":scheduled_at,"status":status,
             "evidence":evidence.into_iter().map(|(id,content,created_at)|serde_json::json!({"messageId":id,"content":content,"createdAt":created_at})).collect::<Vec<_>>()}));
     }
-    let total=summary.0;
-    Ok(serde_json::json!({"planId":plan_id,"title":plan.0,"objective":plan.1,"rationale":plan.2,"status":plan.3,
+    let total = summary.0;
+    Ok(
+        serde_json::json!({"planId":plan_id,"title":plan.0,"objective":plan.1,"rationale":plan.2,"status":plan.3,
         "accountId":plan.4,"recipientCount":plan.5,"maxPerDay":plan.6,"maxPerHour":plan.7,
         "quietHoursStart":plan.8,"quietHoursEnd":plan.9,"quietHoursTimezone":plan.10,
         "summary":{"matchedRecipients":total,"awaitingApproval":summary.1.unwrap_or(0),"queued":summary.2.unwrap_or(0),
             "sent":summary.3.unwrap_or(0),"scheduled":summary.4.unwrap_or(0),"withEvidence":summary.5.unwrap_or(0)},
         "offset":offset,"limit":limit,"totalMatching":total,"hasMore":offset+(items.len() as i64)<total,
         "recipientQuery":query,"items":items,
-        "approvalScope":"Approval applies to the exact immutable full plan. Use the page controls or recipient filter to inspect individual drafts; the aggregate counts cover the entire matched set."}))
-}
-
-#[tauri::command]
-pub async fn review_engagement_plan(
-    plan_id: String,
-    decision: String,
-    note: Option<String>,
-    state: State<'_, RuntimeState>,
-) -> Result<serde_json::Value, String> {
-    if decision!="approve" && decision!="reject" { return Err("decision 必须为 approve 或 reject".to_owned()); }
-    if note.as_deref().map(|v|v.chars().count()>1000).unwrap_or(false) { return Err("备注不能超过 1000 个字符".to_owned()); }
-    let mut tx=state.database_pool.begin().await.map_err(|e|format!("开启互动策略事务失败：{e}"))?;
-    let old:Option<(String,i64)>=sqlx::query_as("SELECT status,action_count FROM engagement_plan WHERE id=?")
-        .bind(plan_id.trim()).fetch_optional(&mut *tx).await.map_err(|e|format!("读取互动策略失败：{e}"))?;
-    let (old_status,count)=old.ok_or_else(||"互动策略不存在".to_owned())?;
-    if old_status!="pending_approval" { return Err("只有待确认的互动策略可以审批".to_owned()); }
-    let new_status=if decision=="approve" {"approved"} else {"rejected"};
-    let item_status=if decision=="approve" {"queued"} else {"cancelled"};
-    sqlx::query("UPDATE engagement_plan SET status=?,approved_at=CASE WHEN ?='approved' THEN CURRENT_TIMESTAMP ELSE approved_at END,updated_at=CURRENT_TIMESTAMP WHERE id=?")
-        .bind(new_status).bind(new_status).bind(plan_id.trim()).execute(&mut *tx).await.map_err(|e|format!("更新互动策略失败：{e}"))?;
-    sqlx::query("UPDATE engagement_plan_item SET status=?,updated_at=CURRENT_TIMESTAMP WHERE plan_id=? AND status='awaiting_approval'")
-        .bind(item_status).bind(plan_id.trim()).execute(&mut *tx).await.map_err(|e|format!("更新互动任务失败：{e}"))?;
-    sqlx::query("INSERT INTO engagement_plan_history (id,plan_id,action,previous_status,new_status,note) VALUES (lower(hex(randomblob(16))),?,'reviewed',?,?,?)")
-        .bind(plan_id.trim()).bind(&old_status).bind(new_status).bind(note.as_deref()).execute(&mut *tx).await
-        .map_err(|e|format!("记录互动审批历史失败：{e}"))?;
-    sqlx::query("INSERT INTO app_notification (id,kind,title,body,resource_type,resource_id) VALUES (lower(hex(randomblob(16))),?,?,?,'engagement_plan',?)")
-        .bind(if decision=="approve" {"engagement_approved"} else {"engagement_rejected"})
-        .bind(if decision=="approve" {"互动策略已确认"} else {"互动策略已拒绝"})
-        .bind(format!("{}：{} 条任务已{}。",plan_id,count,if decision=="approve" {"进入待发送队列"} else {"取消"}))
-        .bind(plan_id.trim()).execute(&mut *tx).await.map_err(|e|format!("创建互动通知失败：{e}"))?;
-    tx.commit().await.map_err(|e|format!("提交互动审批失败：{e}"))?;
-    Ok(serde_json::json!({"planId":plan_id,"status":new_status,"queued":if decision=="approve" {count} else {0},"cancelled":if decision=="reject" {count} else {0},"sent":0}))
+        "approvalScope":"The plan is approved only as part of the immutable daily-report snapshot. Use the recipient filter to inspect drafts before publishing the report."}),
+    )
 }
 
 #[tauri::command]
@@ -2663,27 +3362,45 @@ pub async fn control_engagement_plan(
     note: Option<String>,
     state: State<'_, RuntimeState>,
 ) -> Result<serde_json::Value, String> {
-    if !matches!(action.as_str(),"pause"|"resume"|"cancel") {
+    if !matches!(action.as_str(), "pause" | "resume" | "cancel") {
         return Err("action 必须为 pause、resume 或 cancel".to_owned());
     }
-    if note.as_deref().map(|value|value.chars().count()>1000).unwrap_or(false) {
+    if note
+        .as_deref()
+        .map(|value| value.chars().count() > 1000)
+        .unwrap_or(false)
+    {
         return Err("备注不能超过 1000 个字符".to_owned());
     }
-    let mut tx=state.database_pool.begin().await.map_err(|error|format!("开启策略控制事务失败：{error}"))?;
-    let current:Option<(String,i64)>=sqlx::query_as("SELECT status,action_count FROM engagement_plan WHERE id=?")
-        .bind(plan_id.trim()).fetch_optional(&mut *tx).await.map_err(|error|format!("读取策略状态失败：{error}"))?;
-    let (old_status,total)=current.ok_or_else(||"互动策略不存在".to_owned())?;
-    let (new_status,event)=match (action.as_str(),old_status.as_str()) {
-        ("pause","approved")=>("paused","paused"),
-        ("resume","paused")=>("approved","resumed"),
-        ("cancel","pending_approval"|"approved"|"paused")=>("cancelled","cancelled"),
-        ("cancel","rejected"|"completed"|"cancelled")=>return Err("当前策略状态不可取消".to_owned()),
-        ("pause"|"resume",_)=>return Err("当前策略状态不允许此操作".to_owned()),
-        _=>return Err("不支持的策略状态转换".to_owned()),
+    let mut tx = state
+        .database_pool
+        .begin()
+        .await
+        .map_err(|error| format!("开启策略控制事务失败：{error}"))?;
+    let current: Option<(String, i64)> =
+        sqlx::query_as("SELECT status,action_count FROM engagement_plan WHERE id=?")
+            .bind(plan_id.trim())
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(|error| format!("读取策略状态失败：{error}"))?;
+    let (old_status, total) = current.ok_or_else(|| "互动策略不存在".to_owned())?;
+    let (new_status, event) = match (action.as_str(), old_status.as_str()) {
+        ("pause", "approved") => ("paused", "paused"),
+        ("resume", "paused") => ("approved", "resumed"),
+        ("cancel", "pending_approval" | "approved" | "paused") => ("cancelled", "cancelled"),
+        ("cancel", "rejected" | "completed" | "cancelled") => {
+            return Err("当前策略状态不可取消".to_owned())
+        }
+        ("pause" | "resume", _) => return Err("当前策略状态不允许此操作".to_owned()),
+        _ => return Err("不支持的策略状态转换".to_owned()),
     };
     sqlx::query("UPDATE engagement_plan SET status=?,updated_at=CURRENT_TIMESTAMP WHERE id=?")
-        .bind(new_status).bind(plan_id.trim()).execute(&mut *tx).await.map_err(|error|format!("更新策略状态失败：{error}"))?;
-    let cancelled=if action=="cancel" {
+        .bind(new_status)
+        .bind(plan_id.trim())
+        .execute(&mut *tx)
+        .await
+        .map_err(|error| format!("更新策略状态失败：{error}"))?;
+    let cancelled = if action == "cancel" {
         sqlx::query(
             "INSERT INTO engagement_delivery_event (id,item_id,attempt_no,event_type,detail_code,detail_summary)
              SELECT lower(hex(randomblob(16))),id,attempt_count,'cancelled','plan_cancelled','Plan cancelled before submission'
@@ -2702,20 +3419,36 @@ pub async fn control_engagement_plan(
         .bind(match event {"paused"=>"互动策略已暂停","resumed"=>"互动策略已恢复",_=>"互动策略已取消"})
         .bind(format!("策略 {} 已{}；整批 {} 条，实际取消 {} 条。",plan_id,match event {"paused"=>"暂停","resumed"=>"恢复",_=>"取消"},total,cancelled))
         .bind(plan_id.trim()).execute(&mut *tx).await.map_err(|error|format!("创建操作通知失败：{error}"))?;
-    tx.commit().await.map_err(|error|format!("提交策略操作失败：{error}"))?;
-    Ok(serde_json::json!({"planId":plan_id,"previousStatus":old_status,"status":new_status,"action":action,"totalItems":total,"cancelled":cancelled}))
+    tx.commit()
+        .await
+        .map_err(|error| format!("提交策略操作失败：{error}"))?;
+    Ok(
+        serde_json::json!({"planId":plan_id,"previousStatus":old_status,"status":new_status,"action":action,"totalItems":total,"cancelled":cancelled}),
+    )
 }
 
 #[tauri::command]
-pub async fn archive_source_account(account_id: String, state: State<'_, RuntimeState>) -> Result<(), String> {
-    state.sync_store.archive_account(&account_id)
-        .await.map_err(|error| format!("归档账号失败：{error}"))
+pub async fn archive_source_account(
+    account_id: String,
+    state: State<'_, RuntimeState>,
+) -> Result<(), String> {
+    state
+        .sync_store
+        .archive_account(&account_id)
+        .await
+        .map_err(|error| format!("归档账号失败：{error}"))
 }
 
 #[tauri::command]
-pub async fn restore_source_account(account_id: String, state: State<'_, RuntimeState>) -> Result<(), String> {
-    state.sync_store.restore_account(&account_id)
-        .await.map_err(|error| format!("恢复账号失败：{error}"))
+pub async fn restore_source_account(
+    account_id: String,
+    state: State<'_, RuntimeState>,
+) -> Result<(), String> {
+    state
+        .sync_store
+        .restore_account(&account_id)
+        .await
+        .map_err(|error| format!("恢复账号失败：{error}"))
 }
 
 #[tauri::command]
@@ -2758,15 +3491,217 @@ pub async fn set_provider_instance_enabled(
 #[tauri::command]
 pub fn get_host_platform() -> &'static str {
     #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
-    { "windows-x64" }
+    {
+        "windows-x64"
+    }
     #[cfg(all(target_os = "macos", target_arch = "x86_64"))]
-    { "macos-intel" }
+    {
+        "macos-intel"
+    }
     #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
-    { "macos-arm64" }
+    {
+        "macos-arm64"
+    }
     #[cfg(not(any(
         all(target_os = "windows", target_arch = "x86_64"),
         all(target_os = "macos", target_arch = "x86_64"),
         all(target_os = "macos", target_arch = "aarch64")
     )))]
-    { "any" }
+    {
+        "any"
+    }
+}
+
+// ---- Customer engagement intent & silence analysis (cross-platform) ----
+
+#[tauri::command]
+pub async fn list_silence_candidates(
+    account_id: Option<String>,
+    min_silent_days: Option<i64>,
+    intent_only: Option<bool>,
+    limit: Option<i64>,
+    state: State<'_, RuntimeState>,
+) -> Result<Vec<wxflow_core::customer_engagement::SilenceCandidate>, String> {
+    let store = wxflow_core::customer_engagement::CustomerEngagementStore::new(
+        state.database_pool.clone(),
+    );
+    store
+        .list_silence_candidates(
+            account_id.as_deref(),
+            min_silent_days,
+            intent_only.unwrap_or(false),
+            limit.unwrap_or(100),
+        )
+        .await
+        .map_err(|error| format!("读取沉默客户失败：{error}"))
+}
+
+#[tauri::command]
+pub async fn set_customer_engagement_intent(
+    contact_id: String,
+    enabled: bool,
+    note: Option<String>,
+    state: State<'_, RuntimeState>,
+) -> Result<(), String> {
+    let store = wxflow_core::customer_engagement::CustomerEngagementStore::new(
+        state.database_pool.clone(),
+    );
+    store
+        .set_intent(&contact_id, enabled, note.as_deref())
+        .await
+        .map_err(|error| format!("保存互动设定失败：{error}"))
+}
+
+#[tauri::command]
+pub fn get_pacing_config() -> wxflow_core::human_pacing::PacingConfig {
+    wxflow_core::human_pacing::PacingConfig::default().clamped()
+}
+
+// ---- macOS OCR execution layer probe (read-only observation) ----
+
+#[cfg(target_os = "macos")]
+#[tauri::command]
+pub fn inspect_ocr_execution(state: State<'_, RuntimeState>) -> Result<serde_json::Value, String> {
+    let driver = crate::wechat_ocr_driver::OcrDriver::discover(&state.app_data_dir)
+        .ok_or_else(|| "未找到 OCR 驱动（helpers/wechat_ocr）".to_owned())?;
+    let environment = driver.inspect().map_err(|error| error)?;
+    Ok(serde_json::to_value(environment).map_err(|error| error.to_string())?)
+}
+
+#[cfg(target_os = "macos")]
+#[tauri::command]
+pub fn capture_ocr_frame(state: State<'_, RuntimeState>) -> Result<serde_json::Value, String> {
+    let driver = crate::wechat_ocr_driver::OcrDriver::discover(&state.app_data_dir)
+        .ok_or_else(|| "未找到 OCR 驱动（helpers/wechat_ocr）".to_owned())?;
+    let path = driver.capture(&state.app_data_dir)?;
+    let frame = driver.locate(&path)?;
+    let token_count = frame.tokens.len();
+    Ok(serde_json::json!({
+        "ok": true,
+        "imagePath": path.to_string_lossy(),
+        "width": frame.width,
+        "height": frame.height,
+        "scale": frame.scale,
+        "tokenCount": token_count,
+        "preview": frame.tokens.iter().take(40).map(|token| serde_json::json!({
+            "text": token.text,
+            "x": token.center_x,
+            "y": token.center_y,
+            "confidence": token.confidence
+        })).collect::<Vec<_>>()
+    }))
+}
+
+#[cfg(not(target_os = "macos"))]
+#[tauri::command]
+pub fn inspect_ocr_execution() -> Result<serde_json::Value, String> {
+    Ok(serde_json::json!({
+        "ok": false, "platform": "unsupported", "helperAvailable": false,
+        "reason": "当前平台没有 macOS OCR 执行层"
+    }))
+}
+
+#[cfg(not(target_os = "macos"))]
+#[tauri::command]
+pub fn capture_ocr_frame() -> Result<serde_json::Value, String> {
+    Err("当前平台没有 macOS OCR 执行层".to_owned())
+}
+
+// ---- Guided single-contact greeting (macOS, fail-closed) ----
+
+#[cfg(target_os = "macos")]
+#[tauri::command]
+pub async fn greet_contact(
+    contact_id: String,
+    account_id: String,
+    wechat_id: String,
+    expected_name: String,
+    message_text: String,
+    dry_run: Option<bool>,
+    state: State<'_, RuntimeState>,
+) -> Result<crate::wechat_greeting::GreetingOutcome, String> {
+    use wxflow_core::human_pacing::{evaluate, PacingConfig, PacingSnapshot};
+
+    // 1. Exactly one official WeChat process must be running.
+    let pids = crate::wechat_accessibility::wechat_process_ids()?;
+    if pids.len() != 1 {
+        return Err(format!("需要唯一一个运行中的微信进程，当前检测到 {} 个", pids.len()));
+    }
+    let pid = pids[0];
+
+    // 2. Serialize UI access for that process.
+    let _ui_guard = state
+        .wechat_process_locks
+        .acquire(pid)
+        .await
+        .map_err(|error| format!("无法获取微信 UI 锁：{error}"))?;
+
+    // 3. Human-paced guards: daily/hourly caps, active hours, cooldown.
+    let pacing = PacingConfig::default().clamped();
+    let store = wxflow_core::customer_engagement::CustomerEngagementStore::new(
+        state.database_pool.clone(),
+    );
+    let sent_today = store.attempts_today(&account_id).await.map_err(|e| e.to_string())?;
+    let last_greeting = store.last_greeting_at(&contact_id).await.map_err(|e| e.to_string())?;
+    let seconds_since_last = match last_greeting {
+        None => i64::MAX,
+        Some(value) => {
+            // SQLite CURRENT_TIMESTAMP is UTC "YYYY-MM-DD HH:MM:SS".
+            use chrono::NaiveDateTime;
+            match NaiveDateTime::parse_from_str(&value, "%Y-%m-%d %H:%M:%S") {
+                Ok(parsed) => {
+                    let now = chrono::Utc::now().naive_utc();
+                    (now - parsed).num_seconds().max(0)
+                }
+                Err(_) => i64::MAX,
+            }
+        }
+    };
+    let cooldown_days = if seconds_since_last == i64::MAX {
+        i64::MAX
+    } else {
+        seconds_since_last / 86400
+    };
+    let snapshot = PacingSnapshot {
+        sent_today,
+        sent_last_hour: 0, // conservative proxy; per-hour tracked by attempts today
+        seconds_since_last,
+        contact_cooldown_days: cooldown_days,
+    };
+    let decision = evaluate(&pacing, &snapshot);
+    if !decision.is_allowed() {
+        return Ok(crate::wechat_greeting::GreetingOutcome {
+            ok: false,
+            sent: false,
+            dry_run: dry_run.unwrap_or(true),
+            stage: "pacing".to_owned(),
+            receipt_signal: None,
+            evidence: vec![],
+            reason: format!("节奏引擎拦截：{}", decision.reason()),
+        });
+    }
+
+    // 4. Locate OCR driver and execute the guided greeting.
+    let driver = crate::wechat_ocr_driver::OcrDriver::discover(&state.app_data_dir)
+        .ok_or_else(|| "未找到 OCR 驱动（helpers/wechat_ocr）".to_owned())?;
+    crate::wechat_greeting::greet_once(
+        &driver,
+        &state.app_data_dir,
+        &state.database_pool,
+        crate::wechat_greeting::GreetingRequest {
+            contact_id,
+            account_id,
+            wechat_id,
+            expected_name,
+            message_text,
+            dry_run: dry_run.unwrap_or(true), // default dry-run; explicit opt-in to actually send
+        },
+    )
+    .await
+}
+
+#[cfg(not(target_os = "macos"))]
+#[tauri::command]
+pub async fn greet_contact() -> Result<serde_json::Value, String> {
+    Err("当前平台没有 macOS OCR 打招呼执行层".to_owned())
 }

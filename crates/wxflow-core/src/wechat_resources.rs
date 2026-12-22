@@ -565,8 +565,9 @@ mod tests {
             &[schema("MessageResourceInfo", &["message_id", "packed_info"])],
             10,
         ).unwrap();
-        assert_eq!(report.resources.len(), 1);
+        // Four 4 MiB rows fill the 16 MiB total budget; the fifth is skipped.
+        assert_eq!(report.resources.len(), MAX_TOTAL_PACKED_INFO_BYTES / MAX_PACKED_INFO_BYTES);
         assert_eq!(report.skipped_oversized_rows, 1);
-        assert_eq!(report.total_packed_info_bytes, MAX_PACKED_INFO_BYTES);
+        assert_eq!(report.total_packed_info_bytes, MAX_TOTAL_PACKED_INFO_BYTES);
     }
 }

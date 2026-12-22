@@ -7,9 +7,9 @@
 //! not a derived SQLCipher key.
 
 use serde::Serialize;
-use std::process::Command;
 #[cfg(target_os = "macos")]
 use std::io::Read;
+use std::process::Command;
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -67,14 +67,15 @@ pub fn inspect_key_acquisition_readiness() -> Result<KeyAcquisitionReadiness, St
                 ],
             ),
             "windows-x64" => (
-                "windows-process-hook",
+                "windows-wcdb-memory-scan",
+                true,
                 false,
-                true,
-                true,
-                "已支持平台识别；Windows x64 密钥捕获后端尚未接入。",
+                false,
+                "已支持 Windows x64：仅在用户点击捕获后读取当前已登录的官方微信进程，候选必须通过本机加密数据库校验后才会保存。不会启动第二个微信，也不要求重新登录。",
                 vec![
-                    "不能把第三方 wx_key DLL 当作 wxflow 的运行依赖。",
-                    "捕获结果必须是 32 字节原始主密钥，并逐数据库验证。",
+                    "不会在启动时或后台自动扫描；密钥有效时直接复用本机保存值。",
+                    "只申请进程查询和只读内存权限，不注入 DLL、不 Hook、不修改微信进程。",
+                    "微信升级可能改变 WCDB 配置对象布局；此时会明确报告未找到可验证候选。",
                 ],
             ),
             _ => (
@@ -101,17 +102,25 @@ pub fn inspect_key_acquisition_readiness() -> Result<KeyAcquisitionReadiness, St
 
 fn host_platform() -> &'static str {
     #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
-    { "macos-arm64" }
+    {
+        "macos-arm64"
+    }
     #[cfg(all(target_os = "macos", target_arch = "x86_64"))]
-    { "macos-intel" }
+    {
+        "macos-intel"
+    }
     #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
-    { "windows-x64" }
+    {
+        "windows-x64"
+    }
     #[cfg(not(any(
         all(target_os = "macos", target_arch = "aarch64"),
         all(target_os = "macos", target_arch = "x86_64"),
         all(target_os = "windows", target_arch = "x86_64")
     )))]
-    { "unsupported" }
+    {
+        "unsupported"
+    }
 }
 
 pub fn discover_wechat_processes() -> Result<Vec<WeChatProcessInfo>, String> {
@@ -147,7 +156,12 @@ pub fn discover_wechat_processes() -> Result<Vec<WeChatProcessInfo>, String> {
             if !is_primary_wechat_process(name) {
                 continue;
             }
-            let (bundle_version, binary_architectures, target_has_get_task_allow, target_hardened_runtime) = inspect_macos_executable(&executable_path);
+            let (
+                bundle_version,
+                binary_architectures,
+                target_has_get_task_allow,
+                target_hardened_runtime,
+            ) = inspect_macos_executable(&executable_path);
             found.push(WeChatProcessInfo {
                 pid,
                 process_name: name.to_owned(),
@@ -181,19 +195,40 @@ pub fn discover_wechat_processes() -> Result<Vec<WeChatProcessInfo>, String> {
                 continue;
             }
             if let Ok(pid) = fields[1].replace(',', "").parse::<u32>() {
-                found.push(WeChatProcessInfo {
-                    pid,
-                    process_name: fields[0].clone(),
-                    executable_path: None,
-                    bundle_version: None,
-                    binary_architectures: Vec::new(),
-                    target_has_get_task_allow: None,
-                    target_hardened_runtime: None,
-                });
+                let memory_kb = fields
+                    .get(4)
+                    .map(|value| {
+                        value
+                            .bytes()
+                            .filter(|byte| byte.is_ascii_digit())
+                            .fold(0u64, |total, digit| {
+                                total
+                                    .saturating_mul(10)
+                                    .saturating_add(u64::from(digit - b'0'))
+                            })
+                    })
+                    .unwrap_or(0);
+                found.push((
+                    memory_kb,
+                    WeChatProcessInfo {
+                        pid,
+                        process_name: fields[0].clone(),
+                        executable_path: None,
+                        bundle_version: None,
+                        binary_architectures: Vec::new(),
+                        target_has_get_task_allow: None,
+                        target_hardened_runtime: None,
+                    },
+                ));
             }
         }
-        found.sort_by_key(|process| process.pid);
-        Ok(found)
+        found.sort_by(|left, right| {
+            right
+                .0
+                .cmp(&left.0)
+                .then_with(|| left.1.pid.cmp(&right.1.pid))
+        });
+        Ok(found.into_iter().map(|(_, process)| process).collect())
     }
 
     #[cfg(not(any(target_os = "macos", target_os = "windows")))]
@@ -201,8 +236,6 @@ pub fn discover_wechat_processes() -> Result<Vec<WeChatProcessInfo>, String> {
         Ok(Vec::new())
     }
 }
-
-
 
 #[cfg(target_os = "macos")]
 #[link(name = "proc")]
@@ -233,7 +266,9 @@ fn macos_process_path(pid: u32) -> Option<String> {
 /// Inspect bundle metadata and the Mach-O file header only. This does not
 /// attach to WeChat or read its process memory.
 #[cfg(target_os = "macos")]
-fn inspect_macos_executable(executable_path: &str) -> (Option<String>, Vec<String>, Option<bool>, Option<bool>) {
+fn inspect_macos_executable(
+    executable_path: &str,
+) -> (Option<String>, Vec<String>, Option<bool>, Option<bool>) {
     let bundle_version = macos_app_bundle_path(executable_path).and_then(|bundle| {
         let plist = bundle.join("Contents").join("Info.plist");
         let output = Command::new("/usr/libexec/PlistBuddy")
@@ -262,7 +297,8 @@ fn inspect_macos_executable(executable_path: &str) -> (Option<String>, Vec<Strin
         .arg(executable_path)
         .output()
         .ok();
-    let target_has_get_task_allow = entitlement_output.as_ref()
+    let target_has_get_task_allow = entitlement_output
+        .as_ref()
         .filter(|output| output.status.success())
         .and_then(|output| {
             let combined = format!(
@@ -278,7 +314,8 @@ fn inspect_macos_executable(executable_path: &str) -> (Option<String>, Vec<Strin
         .arg(executable_path)
         .output()
         .ok();
-    let target_hardened_runtime = signature_output.as_ref()
+    let target_hardened_runtime = signature_output
+        .as_ref()
         .filter(|output| output.status.success())
         .and_then(|output| {
             let combined = format!(
@@ -289,11 +326,18 @@ fn inspect_macos_executable(executable_path: &str) -> (Option<String>, Vec<Strin
             parse_hardened_runtime_flag(&combined)
         });
 
-    (bundle_version, architectures, target_has_get_task_allow, target_hardened_runtime)
+    (
+        bundle_version,
+        architectures,
+        target_has_get_task_allow,
+        target_hardened_runtime,
+    )
 }
 
 #[cfg(not(target_os = "macos"))]
-fn inspect_macos_executable(_executable_path: &str) -> (Option<String>, Vec<String>, Option<bool>, Option<bool>) {
+fn inspect_macos_executable(
+    _executable_path: &str,
+) -> (Option<String>, Vec<String>, Option<bool>, Option<bool>) {
     (None, Vec::new(), None, None)
 }
 
@@ -321,22 +365,29 @@ fn parse_hardened_runtime_flag(signature_text: &str) -> Option<bool> {
         let trimmed = line.trim();
         trimmed.strip_prefix("flags=")
     })?;
-    Some(flags.split(|ch: char| !ch.is_ascii_alphanumeric() && ch != '_')
-        .any(|flag| flag == "runtime"))
+    Some(
+        flags
+            .split(|ch: char| !ch.is_ascii_alphanumeric() && ch != '_')
+            .any(|flag| flag == "runtime"),
+    )
 }
 
 #[cfg(target_os = "macos")]
 fn macos_app_bundle_path(executable_path: &str) -> Option<std::path::PathBuf> {
     let marker = ".app/Contents/MacOS/";
     let index = executable_path.find(marker)?;
-    Some(std::path::PathBuf::from(&executable_path[..index + ".app".len()]))
+    Some(std::path::PathBuf::from(
+        &executable_path[..index + ".app".len()],
+    ))
 }
 
 /// Parse thin and universal Mach-O headers without invoking external tools.
 fn parse_macho_architectures(bytes: &[u8]) -> Vec<String> {
     const CPU_TYPE_X86_64: u32 = 0x0100_0007;
     const CPU_TYPE_ARM64: u32 = 0x0100_000c;
-    if bytes.len() < 8 { return Vec::new(); }
+    if bytes.len() < 8 {
+        return Vec::new();
+    }
 
     let magic = u32::from_be_bytes(bytes[0..4].try_into().expect("four bytes"));
     let mut result = Vec::new();
@@ -355,7 +406,9 @@ fn parse_macho_architectures(bytes: &[u8]) -> Vec<String> {
             let count = read_u32(&bytes[4..8], little).unwrap_or(0).min(64) as usize;
             for index in 0..count {
                 let offset = 8 + index * 20;
-                let Some(record) = bytes.get(offset..offset + 20) else { break };
+                let Some(record) = bytes.get(offset..offset + 20) else {
+                    break;
+                };
                 let cpu = read_u32(record, little).unwrap_or(0);
                 push_macho_architecture(&mut result, cpu, CPU_TYPE_ARM64, CPU_TYPE_X86_64);
             }
@@ -365,7 +418,9 @@ fn parse_macho_architectures(bytes: &[u8]) -> Vec<String> {
             let count = read_u32(&bytes[4..8], little).unwrap_or(0).min(64) as usize;
             for index in 0..count {
                 let offset = 8 + index * 32;
-                let Some(record) = bytes.get(offset..offset + 32) else { break };
+                let Some(record) = bytes.get(offset..offset + 32) else {
+                    break;
+                };
                 let cpu = read_u32(record, little).unwrap_or(0);
                 push_macho_architecture(&mut result, cpu, CPU_TYPE_ARM64, CPU_TYPE_X86_64);
             }
@@ -377,7 +432,11 @@ fn parse_macho_architectures(bytes: &[u8]) -> Vec<String> {
 
 fn read_u32(bytes: &[u8], little_endian: bool) -> Option<u32> {
     let value: [u8; 4] = bytes.get(..4)?.try_into().ok()?;
-    Some(if little_endian { u32::from_le_bytes(value) } else { u32::from_be_bytes(value) })
+    Some(if little_endian {
+        u32::from_le_bytes(value)
+    } else {
+        u32::from_be_bytes(value)
+    })
 }
 
 fn push_macho_architecture(result: &mut Vec<String>, cpu_type: u32, arm64: u32, x86_64: u32) {
@@ -472,19 +531,39 @@ mod tests {
 
     #[test]
     fn parses_get_task_allow_entitlement_without_guessing() {
-        let enabled = "<plist><dict><key>com.apple.security.get-task-allow</key><true/></dict></plist>";
-        let disabled = "<plist><dict><key>com.apple.security.get-task-allow</key><false/></dict></plist>";
+        let enabled =
+            "<plist><dict><key>com.apple.security.get-task-allow</key><true/></dict></plist>";
+        let disabled =
+            "<plist><dict><key>com.apple.security.get-task-allow</key><false/></dict></plist>";
         let absent = "<plist><dict><key>com.apple.security.app-sandbox</key><true/></dict></plist>";
-        assert_eq!(parse_boolean_entitlement(enabled, "com.apple.security.get-task-allow"), Some(true));
-        assert_eq!(parse_boolean_entitlement(disabled, "com.apple.security.get-task-allow"), Some(false));
-        assert_eq!(parse_boolean_entitlement(absent, "com.apple.security.get-task-allow"), Some(false));
-        assert_eq!(parse_boolean_entitlement("codesign failed", "com.apple.security.get-task-allow"), None);
+        assert_eq!(
+            parse_boolean_entitlement(enabled, "com.apple.security.get-task-allow"),
+            Some(true)
+        );
+        assert_eq!(
+            parse_boolean_entitlement(disabled, "com.apple.security.get-task-allow"),
+            Some(false)
+        );
+        assert_eq!(
+            parse_boolean_entitlement(absent, "com.apple.security.get-task-allow"),
+            Some(false)
+        );
+        assert_eq!(
+            parse_boolean_entitlement("codesign failed", "com.apple.security.get-task-allow"),
+            None
+        );
     }
 
     #[test]
     fn detects_hardened_runtime_signature_flag() {
-        assert_eq!(parse_hardened_runtime_flag("Identifier=app\nflags=0x10000(runtime)"), Some(true));
-        assert_eq!(parse_hardened_runtime_flag("Identifier=app\nflags=0x0"), Some(false));
+        assert_eq!(
+            parse_hardened_runtime_flag("Identifier=app\nflags=0x10000(runtime)"),
+            Some(true)
+        );
+        assert_eq!(
+            parse_hardened_runtime_flag("Identifier=app\nflags=0x0"),
+            Some(false)
+        );
         assert_eq!(parse_hardened_runtime_flag("codesign failed"), None);
     }
 

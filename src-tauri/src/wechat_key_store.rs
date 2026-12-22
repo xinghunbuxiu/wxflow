@@ -77,14 +77,53 @@ pub fn upsert(path: &Path, account_id: &str, key_candidate: &str) -> Result<(), 
     ));
     let write_result = (|| {
         write_private_file(&temporary, &bytes)?;
-        std::fs::rename(&temporary, path)
-            .map_err(|error| format!("无法原子更新本机微信数据库密钥：{error}"))?;
+        replace_file(&temporary, path)?;
         set_file_permissions(path)
     })();
     if write_result.is_err() {
         let _ = std::fs::remove_file(&temporary);
     }
     write_result
+}
+
+#[cfg(not(windows))]
+fn replace_file(temporary: &Path, destination: &Path) -> Result<(), String> {
+    std::fs::rename(temporary, destination)
+        .map_err(|error| format!("无法原子更新本机微信数据库密钥：{error}"))
+}
+
+#[cfg(windows)]
+fn replace_file(temporary: &Path, destination: &Path) -> Result<(), String> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Storage::FileSystem::{
+        MoveFileExW, MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH,
+    };
+
+    let source: Vec<u16> = temporary
+        .as_os_str()
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
+    let target: Vec<u16> = destination
+        .as_os_str()
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
+    let moved = unsafe {
+        MoveFileExW(
+            source.as_ptr(),
+            target.as_ptr(),
+            MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH,
+        )
+    };
+    if moved == 0 {
+        Err(format!(
+            "无法原子更新本机微信数据库密钥：{}",
+            std::io::Error::last_os_error()
+        ))
+    } else {
+        Ok(())
+    }
 }
 
 fn write_private_file(path: &Path, bytes: &[u8]) -> Result<(), String> {

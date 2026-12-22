@@ -141,6 +141,7 @@ mod tests {
             local_id: Some(local_id),
             server_id: Some(server_id),
             local_type: Some(1),
+            raw_local_type: Some(1),
             sort_seq: Some(local_id),
             create_time: Some(1_700_000_000),
             real_sender_id: None,
