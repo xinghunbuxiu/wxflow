@@ -2,11 +2,6 @@ name: Local Test Build - macos-arm64
 
 on:
   workflow_dispatch:
-  push:
-    branches:
-      - main
-    paths:
-      - .github/build-triggers/macos-arm64.txt
 
 permissions:
   contents: read
