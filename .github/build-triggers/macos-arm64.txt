@@ -1,2 +1,0 @@
-Build request: macOS Apple Silicon
-Request revision: 2
